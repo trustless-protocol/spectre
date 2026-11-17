@@ -46,8 +46,9 @@ set -euxo pipefail
 #                                       config; defaults to Base follower vars
 #                                       when present, otherwise L2_RPC/L2_WS
 #   L2_DEPLOYER_PRIVATE_KEY / _ADDRESS  deployer funded on the L2 (defaults to the
-#                                       well-known devnet key, prefunded on Kurtosis
-#                                       OP + Arbitrum local stacks)
+#                                       well-known devnet key, which run_arbitrum_node.sh
+#                                       and run_base_node.sh fund; on the OP devnet fund
+#                                       it first, see docs/runbooks/E2E_LOCAL.md)
 #   PERMIT2                             optional Permit2 address (default: unset)
 #
 # All internal paths (scripts/E2ETestDeployL2.s.sol, relayer/) are repo-root relative.
@@ -128,7 +129,7 @@ fi
 # like an unfunded signer until you run `cast run` on the tx and see canCall -> false.
 # Funding the wrong address does not fix it.
 #
-# Default is the well-known devnet key, prefunded on both stacks; override for a real L2.
+# Default is the well-known devnet key (funded on L2 as described above); override for a real L2.
 L2_DEPLOYER_ADDRESS=${L2_DEPLOYER_ADDRESS:-0x8943545177806ED17B9F23F0a21ee5948eCaa776}
 L2_DEPLOYER_PRIVATE_KEY=${L2_DEPLOYER_PRIVATE_KEY:-bcdf20249abf0ed6d944c0288fad489e33f66b3960d9e6229c1cd214ed3bbe31}
 
