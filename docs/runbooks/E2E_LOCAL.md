@@ -335,11 +335,17 @@ to msg.sender, and without that role every updateApplicationState reverts. The v
 the devnet-only key that `relayer/.env` ships as `ETH_PRIVATE_KEY`: change BOTH together or they
 drift apart. The account also needs an L2 balance (the L1 devnet faucet address has none there),
 but funding alone does NOT fix the role. Fund it by depositing through the OptimismPortal
-(`OPTIMISM_PORTAL` in `.op-devnet-run/attestor.env`). The script first runs
+(`OPTIMISM_PORTAL` in `.op-devnet-run/attestor.env`): ETH sent to the portal on L1 is credited to
+the same address on L2 within about 20 s. The script first runs
 `check_prover_pairing.sh` and stops when `pk.bin` does not belong to `Groth16Verifier_N4.sol` --
 see "Prover key and verifier must be a pair".
 
 ```bash
+. .op-devnet-run/attestor.env
+cast send "$OPTIMISM_PORTAL" --value 100ether --rpc-url "$L1_RPC_URL" \
+  --private-key bcdf20249abf0ed6d944c0288fad489e33f66b3960d9e6229c1cd214ed3bbe31
+cast balance 0x8943545177806ED17B9F23F0a21ee5948eCaa776 --ether --rpc-url "$L2_RPC_URL"  # repeat until non-zero
+
 DST_CHAIN=opstack \
 L2_DEPLOYER_ADDRESS=0x8943545177806ED17B9F23F0a21ee5948eCaa776 \
 L2_DEPLOYER_PRIVATE_KEY=bcdf20249abf0ed6d944c0288fad489e33f66b3960d9e6229c1cd214ed3bbe31 \

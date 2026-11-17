@@ -520,6 +520,10 @@ ENV_FILE=$RUN_DIR/attestor.env
     # derived root per gap, so the gap IS the latency floor. Named
     # DERIVED_GAP_BLOCKS to match the other two stacks.
     printf 'export DERIVED_GAP_BLOCKS=%q\n' 5
+    # The same head the other two stacks hand off and config.arbitrum.example.json's
+    # head_kind names. Without it the attestor took its `finalized` default, and
+    # `relayer start` refuses a head_kind the attestor does not gate on.
+    printf 'export ATTESTATION_HEAD=%q\n' unsafe
 } >"$ENV_FILE"
 chmod 600 "$ENV_FILE"
 
