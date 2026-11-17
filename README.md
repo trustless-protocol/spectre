@@ -63,6 +63,7 @@ The commands that prove (`start` with a Cosmos-sourced path, `update-client`,
 | Flag / variable | Value |
 |---|---|
 | `--prover-addr` / `PROVER_ADDR` | `host:port` of `proverd`, for example `127.0.0.1:50060`. No scheme: the connection is plaintext gRPC with no authentication, so keep `proverd` on loopback or a private network |
+| `--prover-vk-sha256` / `PROVER_VK_SHA256` | Optional. `N=<sha256>` per bucket (comma-separated in the variable): the prover's verifying key must have this digest, or the command refuses it. Take it from `n{N}_verifying_key` in the `provenance.json` of the build whose verifier is deployed; `scripts/local/check_prover_pairing.sh` prints the line. Unset, the relayer warns and does not check |
 
 Such a command stops at startup, naming the address, when it is not set or when
 nothing answers there within 30 seconds.
@@ -75,6 +76,9 @@ covers building and running it. In this repository:
   `just build-prover-artifacts` published.
 - `scripts/check-prover-proto-sync.sh` checks that the API copy the relayer
   builds from (`relayer/proverclient/proverpb/proto`) matches spectre-prover's.
+- `scripts/check-prover-copies-sync.sh` checks the relayer's copies of
+  spectre-prover's `CheckCircuitEncoding` and padding-key derivation.
+  `just check-prover-sync` runs both.
 
 spectre-prover pins two private forks, `decentrio/gnark` and
 `decentrio/ecip-gnark`, which the Go proxy and the checksum database cannot

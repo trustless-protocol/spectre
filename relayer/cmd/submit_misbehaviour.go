@@ -120,10 +120,17 @@ func SubmitMisbehaviour(logger *zap.Logger) *cobra.Command {
 		Use:   "submit-misbehaviour",
 		Short: "prove and submit two independently observed conflicting Cosmos headers",
 		Args:  cobra.ExactArgs(0),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
+			defer func() { err = explainProofTimeout(err, cmd) }()
+			defer withSignalContext(cmd)()
+
 			configPath, err := cmd.Flags().GetString(flagConfigPath)
 			if err != nil {
 				return fmt.Errorf("get config flag: %w", err)
+			}
+			proofBudget, err := proofTimeout(cmd)
+			if err != nil {
+				return err
 			}
 			evidencePath, err := cmd.Flags().GetString(flagEvidence)
 			if err != nil {
@@ -186,8 +193,9 @@ func SubmitMisbehaviour(logger *zap.Logger) *cobra.Command {
 				proverSvc,
 				txHandler,
 				buildCosmosToEthSourceOptions{
-					ids:         effectiveRelayIDs(cfg.CosmosToEthConfig),
-					roleManager: effectiveRoleManager(cfg.CosmosToEthConfig),
+					ids:          effectiveRelayIDs(cfg.CosmosToEthConfig),
+					roleManager:  effectiveRoleManager(cfg.CosmosToEthConfig),
+					proofTimeout: proofBudget,
 				},
 			)
 			if err != nil {
@@ -220,6 +228,7 @@ func SubmitMisbehaviour(logger *zap.Logger) *cobra.Command {
 	cmd.Flags().String(flagEvidence, "", "path to ibc.lightclients.tendermint.v1.Misbehaviour JSON evidence")
 	cmd.Flags().Bool(flagDryRun, false, "generate proofs and print transaction calldata without submitting")
 	registerProverFlag(cmd)
+	registerProofTimeoutFlag(cmd)
 	_ = cmd.MarkFlagRequired(flagEvidence)
 	return cmd
 }

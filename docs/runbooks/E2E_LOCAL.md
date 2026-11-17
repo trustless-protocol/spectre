@@ -1019,7 +1019,8 @@ is a different setup, even though it looks identical.
 # build-prover-artifacts.sh published together (.artifacts/solidity/prover/provenance.json).
 # r1cs/pk/vk are read from where proverd will load them: PROVER_BIN_DIR from the
 # environment, else ./bin in the spectre-prover checkout (PROVER_REPO, default ../prover).
-# The script reads keys on this disk, so it cannot check a prover on another machine.
+# The script reads keys on this disk. For a prover on another machine, set the
+# PROVER_VK_SHA256 line it prints on the relayer host: the relayer then refuses that prover's keys if they differ.
 # deploy_eth_contracts.sh and deploy_l2_contracts.sh already run this and stop on a mismatch.
 ./scripts/local/check_prover_pairing.sh
 

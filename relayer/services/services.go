@@ -47,12 +47,18 @@ type TransactionHandler interface {
 // the relayer's own cadence, WaitProof is the blocking convenience for
 // one-shot CLI flows. Retry/timeout policy belongs to the caller — see
 // submitAndAwaitProof for the relay-side mapping of the error taxonomy.
+//
+// Every call takes the caller's context: the prover is a remote process, and a
+// call stuck on it must end when the relay loop is cancelled, not when the
+// client's own call timeout (longer than the shutdown drain) runs out.
 type Prover interface {
-	SubmitProof(sigs []proverclient.ValidatorSignature) (proverclient.ProofID, error)
-	// MaxBucket is the largest bucket the engine can prove — the ceiling
-	// signature selection must respect.
+	SubmitProof(ctx context.Context, sigs []proverclient.ValidatorSignature) (proverclient.ProofID, error)
+	// MaxBucket is the largest bucket the prover served at its last Info — the
+	// ceiling signature selection must respect. It can change under a running
+	// relayer (the client re-reads Info before every submit), so read it per
+	// selection, never cache it.
 	MaxBucket() int
-	GetProof(id proverclient.ProofID) (proverclient.ProofJob, error)
+	GetProof(ctx context.Context, id proverclient.ProofID) (proverclient.ProofJob, error)
 	WaitProof(ctx context.Context, id proverclient.ProofID) (proverclient.ProofResult, error)
 }
 
@@ -97,11 +103,12 @@ func New(txHandler TransactionHandler, prover Prover, cosmosConfig Config, recov
 	return svc
 }
 
-// NewOneShot builds Services for operator commands. Proof jobs use WaitProof;
-// long-running relay services use New and poll GetProof on their own cadence.
-func NewOneShot(txHandler TransactionHandler, prover Prover, cosmosConfig Config) *Services {
+// NewOneShot builds Services for operator commands. Proof jobs use WaitProof,
+// each bounded by proofTimeout (see oneShotAwaitProof); long-running relay
+// services use New and poll GetProof on their own cadence.
+func NewOneShot(txHandler TransactionHandler, prover Prover, cosmosConfig Config, proofTimeout time.Duration) *Services {
 	svc := New(txHandler, prover, cosmosConfig)
-	svc.worker.awaitProof = submitAndWaitProof
+	svc.worker.awaitProof = oneShotAwaitProof(proofTimeout)
 	return svc
 }
 
@@ -263,11 +270,12 @@ func NewWorker(txHandler TransactionHandler, prover Prover) *Worker {
 }
 
 // NewOneShotWorker is the operator-command variant: it blocks through
-// WaitProof rather than inheriting the relay loop's polling cadence.
-func NewOneShotWorker(txHandler TransactionHandler, prover Prover) *Worker {
+// WaitProof rather than inheriting the relay loop's polling cadence, and gives
+// each proof at most proofTimeout (see oneShotAwaitProof).
+func NewOneShotWorker(txHandler TransactionHandler, prover Prover, proofTimeout time.Duration) *Worker {
 	return &Worker{
 		TxHandler:  txHandler,
 		Prover:     prover,
-		awaitProof: submitAndWaitProof,
+		awaitProof: oneShotAwaitProof(proofTimeout),
 	}
 }

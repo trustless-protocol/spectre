@@ -4,7 +4,8 @@ package proverclient
 // dummySeedFmt, dummyKey and SupportedBuckets) so the relayer can warn about a
 // validator that registered one, before anything is sent. The prover proves such a
 // batch (#579 item 4), so this only decides whom to warn about. Change the two
-// together: TestDummyKeySlotKnownAnswers pins the same keys in both repositories.
+// together: TestDummyKeySlotKnownAnswers pins the same keys in both repositories, and
+// scripts/check-prover-copies-sync.sh fails when the seed, buckets or keys differ.
 
 import (
 	"crypto/ed25519"

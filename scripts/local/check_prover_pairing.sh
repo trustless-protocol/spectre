@@ -29,6 +29,9 @@
 #       --signature-verifier defaults to .l2-deployment.json (.signatureVerifier),
 #       which deploy_l2_contracts.sh writes; pass it explicitly for an L1 deploy.
 #
+# On success it prints the PROVER_VK_SHA256 line for the relayer: the keys checked here
+# are pinned there, which is how a relayer on another host checks this prover.
+#
 # Exit 1 on any mismatch. PROVER_PAIRING=warn prints the same banner but exits 0.
 # Fix for a mismatch: regenerate the set with scripts/solidity/build-prover-artifacts.sh
 # --force, then REDEPLOY the verifier (deploy_*_contracts.sh) and create the
@@ -150,6 +153,8 @@ fi
 
 if [ ${#PROBLEMS[@]} -eq 0 ]; then
     echo "check_prover_pairing: OK (buckets: $(echo $BUCKETS | tr '\n' ' '); keys from $BIN_DIR)"
+    pins=$(jq -r '[.supported_buckets[] as $n | "\($n)=\(.artifacts["n\($n)_verifying_key"].sha256)"] | join(",")' "$PROVENANCE")
+    echo "check_prover_pairing: set on the relayer host so it checks this prover's keys: PROVER_VK_SHA256=$pins"
     exit 0
 fi
 

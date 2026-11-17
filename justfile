@@ -80,6 +80,14 @@ install-go-relayer:
 build-prover-artifacts:
 	scripts/solidity/build-prover-artifacts.sh
 
+# Check the relayer's copies of spectre-prover code (the gRPC proto, CheckCircuitEncoding,
+# the padding-key derivation) against a spectre-prover checkout (PROVER_DIR, default ../prover).
+# Not part of `lint`: it needs that checkout.
+[group('lint')]
+check-prover-sync:
+	scripts/check-prover-proto-sync.sh
+	scripts/check-prover-copies-sync.sh
+
 # Run all linters
 [group('lint')]
 lint:

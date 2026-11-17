@@ -25,6 +25,8 @@ const (
 //	ErrInvalidInput      → permanent: same input fails the same way
 //	ErrQueueFull         → backoff and resubmit
 //	ErrStoreUnavailable  → backoff and resubmit
+//	ErrNoBucketFits,     → return, not permanent: the next attempt selects
+//	ErrVKMismatch          again, or finds the prover fixed
 //	failed{transient}    → resubmit (deterministic id, no duplicate prove)
 //	failed{internal}     → permanent: circuit/artifact bug, a human must look
 //	not_found            → resubmit (TTL collected it, or the prover restarted)
@@ -52,7 +54,12 @@ func submitAndAwaitProofWithTiming(
 	defer ticker.Stop()
 	unreachable := false
 	for {
-		job, err := p.GetProof(id)
+		job, err := p.GetProof(ctx, id)
+		if err != nil && ctx.Err() != nil {
+			// Cancelled (shutdown) or out of time, possibly mid-RPC: that is the
+			// answer, not "prover unreachable".
+			return proverclient.ProofResult{}, ctx.Err()
+		}
 		if unreachable && !errors.Is(err, proverclient.ErrStoreUnavailable) {
 			unreachable = false
 			log.Printf("[prover] proof_id=%s prover reachable again", id)
@@ -119,6 +126,34 @@ func submitAndWaitProof(ctx context.Context, p Prover, sigs []proverclient.Valid
 	}
 }
 
+// ErrProofTimeout marks a one-shot command that gave up waiting for a proof.
+var ErrProofTimeout = errors.New("no proof within the proof timeout")
+
+// oneShotAwaitProof bounds submitAndWaitProof by budget, for operator commands.
+//
+// Those commands run on a context with no deadline, and submitAndWaitProof waits
+// out an unreachable prover, so a prover that died mid-proof and never came back
+// left the command waiting forever while it held the signer lock. The budget
+// covers the proof alone, not the transaction after it: a deadline around the
+// whole command could end it after a transaction was broadcast, reporting a
+// failure for a transaction that still lands.
+//
+// A budget <= 0 means no bound, for a worker that never proves.
+func oneShotAwaitProof(budget time.Duration) func(context.Context, Prover, []proverclient.ValidatorSignature) (proverclient.ProofResult, error) {
+	return func(ctx context.Context, p Prover, sigs []proverclient.ValidatorSignature) (proverclient.ProofResult, error) {
+		if budget <= 0 {
+			return submitAndWaitProof(ctx, p, sigs)
+		}
+		proofCtx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		result, err := submitAndWaitProof(proofCtx, p, sigs)
+		if err != nil && ctx.Err() == nil && errors.Is(proofCtx.Err(), context.DeadlineExceeded) {
+			return proverclient.ProofResult{}, fmt.Errorf("%w (%s): %w", ErrProofTimeout, budget, err)
+		}
+		return result, err
+	}
+}
+
 func submitProofWithBackoff(ctx context.Context, p Prover, sigs []proverclient.ValidatorSignature) (proverclient.ProofID, error) {
 	return submitProofWithBackoffTiming(ctx, p, sigs, proofRetryBackoff)
 }
@@ -130,7 +165,10 @@ func submitProofWithBackoffTiming(
 	retryBackoff time.Duration,
 ) (proverclient.ProofID, error) {
 	for {
-		id, err := p.SubmitProof(sigs)
+		id, err := p.SubmitProof(ctx, sigs)
+		if err != nil && ctx.Err() != nil {
+			return proverclient.ProofID{}, ctx.Err()
+		}
 		var invalid *proverclient.ErrInvalidInput
 		switch {
 		case err == nil:
@@ -138,6 +176,12 @@ func submitProofWithBackoffTiming(
 		case errors.As(err, &invalid):
 			// Deterministic rejection — retrying the same input is useless.
 			return proverclient.ProofID{}, fmt.Errorf("submit proof: %v: %w", err, ErrPermanentRelayFailure)
+		case errors.Is(err, proverclient.ErrNoBucketFits), errors.Is(err, proverclient.ErrVKMismatch):
+			// The prover changed under a running relayer (SubmitProof re-reads Info).
+			// The same signatures fail the same way, so do not loop here; nor is
+			// anything wrong with the packets. The caller's next attempt selects under
+			// the new MaxBucket, or re-checks the keys and resumes once they match.
+			return proverclient.ProofID{}, fmt.Errorf("submit proof: %w", err)
 		case errors.Is(err, proverclient.ErrQueueFull), errors.Is(err, proverclient.ErrStoreUnavailable):
 			log.Printf("WARN [prover] submit backing off: %v", err)
 			select {

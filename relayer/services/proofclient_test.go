@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,14 +21,14 @@ type proofClientFake struct {
 	waitCalls   int
 }
 
-func (f *proofClientFake) SubmitProof([]proverclient.ValidatorSignature) (proverclient.ProofID, error) {
+func (f *proofClientFake) SubmitProof(context.Context, []proverclient.ValidatorSignature) (proverclient.ProofID, error) {
 	f.submitCalls++
 	return f.submit(f.submitCalls)
 }
 
 func (*proofClientFake) MaxBucket() int { return 4 }
 
-func (f *proofClientFake) GetProof(id proverclient.ProofID) (proverclient.ProofJob, error) {
+func (f *proofClientFake) GetProof(_ context.Context, id proverclient.ProofID) (proverclient.ProofJob, error) {
 	f.getCalls++
 	return f.get(f.getCalls, id)
 }
@@ -43,10 +45,11 @@ func TestSubmitAndAwaitProof_RetryTable(t *testing.T) {
 	id := proverclient.ProofID{1}
 	done := proverclient.ProofResult{Bucket: 4}
 	tests := []struct {
-		name        string
-		fake        *proofClientFake
-		wantErr     error
-		wantSubmits int
+		name             string
+		fake             *proofClientFake
+		wantErr          error
+		wantNotPermanent bool
+		wantSubmits      int
 	}{
 		{
 			name: "invalid input is permanent",
@@ -58,6 +61,30 @@ func TestSubmitAndAwaitProof_RetryTable(t *testing.T) {
 			},
 			wantErr:     ErrPermanentRelayFailure,
 			wantSubmits: 1,
+		},
+		{
+			name: "no bucket fits returns at once, not permanent",
+			fake: &proofClientFake{
+				submit: func(int) (proverclient.ProofID, error) {
+					return proverclient.ProofID{}, fmt.Errorf("%w: 6 signatures", proverclient.ErrNoBucketFits)
+				},
+				get: func(int, proverclient.ProofID) (proverclient.ProofJob, error) { return proverclient.ProofJob{}, nil },
+			},
+			wantErr:          proverclient.ErrNoBucketFits,
+			wantNotPermanent: true,
+			wantSubmits:      1,
+		},
+		{
+			name: "a key mismatch returns at once, not permanent",
+			fake: &proofClientFake{
+				submit: func(int) (proverclient.ProofID, error) {
+					return proverclient.ProofID{}, fmt.Errorf("%w: bucket 4", proverclient.ErrVKMismatch)
+				},
+				get: func(int, proverclient.ProofID) (proverclient.ProofJob, error) { return proverclient.ProofJob{}, nil },
+			},
+			wantErr:          proverclient.ErrVKMismatch,
+			wantNotPermanent: true,
+			wantSubmits:      1,
 		},
 		{
 			name: "queue full backs off and resubmits",
@@ -150,6 +177,9 @@ func TestSubmitAndAwaitProof_RetryTable(t *testing.T) {
 				if !errors.Is(err, tt.wantErr) {
 					t.Fatalf("error = %v, want %v", err, tt.wantErr)
 				}
+				if tt.wantNotPermanent && errors.Is(err, ErrPermanentRelayFailure) {
+					t.Fatalf("error = %v is permanent", err)
+				}
 			} else if err != nil || result.Bucket != done.Bucket {
 				t.Fatalf("result=%+v err=%v", result, err)
 			}
@@ -171,7 +201,7 @@ func TestNewOneShotWorker_UsesWaitProof(t *testing.T) {
 			return proverclient.ProofResult{Bucket: 4}, nil
 		},
 	}
-	worker := NewOneShotWorker(nil, fake)
+	worker := NewOneShotWorker(nil, fake, time.Minute)
 	result, err := worker.generateProof(context.Background(), nil)
 	if err != nil || result.Bucket != 4 {
 		t.Fatalf("result=%+v err=%v", result, err)
@@ -203,5 +233,89 @@ func TestSubmitAndWaitProof_TransientFailureResubmits(t *testing.T) {
 	}
 	if fake.submitCalls != 2 || fake.waitCalls != 2 {
 		t.Fatalf("SubmitProof/WaitProof calls = %d/%d, want 2/2", fake.submitCalls, fake.waitCalls)
+	}
+}
+
+// wedgedProver accepts a submit and never answers a poll until the caller's
+// context ends, then fails the way the real client does when the transport gives
+// up: as an unreachable prover.
+type wedgedProver struct{ proofClientFake }
+
+func (*wedgedProver) GetProof(ctx context.Context, _ proverclient.ProofID) (proverclient.ProofJob, error) {
+	<-ctx.Done()
+	return proverclient.ProofJob{}, proverclient.ErrStoreUnavailable
+}
+
+// Shutdown cancels the relay context; a poll stuck on the prover must end with it,
+// and say so, rather than look like an outage to wait out (#594 item 4).
+func TestSubmitAndAwaitProof_EndsWithTheRelayContext(t *testing.T) {
+	p := &wedgedProver{proofClientFake{submit: func(int) (proverclient.ProofID, error) { return proverclient.ProofID{1}, nil }}}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	done := make(chan error, 1)
+	go func() {
+		_, err := submitAndAwaitProofWithTiming(ctx, p, nil, time.Millisecond, time.Millisecond)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the poll outlived the cancelled relay context")
+	}
+}
+
+// A prover that never delivers must not hold a one-shot command (and its signer
+// lock) forever: the proof budget ends the wait with ErrProofTimeout (#594 item 2).
+func TestOneShotAwaitProof_GivesUpAfterTheBudget(t *testing.T) {
+	p := &proofClientFake{
+		submit: func(int) (proverclient.ProofID, error) { return proverclient.ProofID{1}, nil },
+		wait: func(ctx context.Context, _ proverclient.ProofID) (proverclient.ProofResult, error) {
+			<-ctx.Done()
+			return proverclient.ProofResult{}, ctx.Err()
+		},
+	}
+	start := time.Now()
+	_, err := oneShotAwaitProof(100*time.Millisecond)(context.Background(), p, nil)
+	if !errors.Is(err, ErrProofTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want ErrProofTimeout wrapping context.DeadlineExceeded", err)
+	}
+	if !strings.Contains(err.Error(), "100ms") {
+		t.Errorf("err = %v, want the budget in the message", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("returned after %s", d)
+	}
+}
+
+// Ctrl-C is the operator's choice, not a timeout: it must not read as one.
+func TestOneShotAwaitProof_ACancelledCommandIsNotATimeout(t *testing.T) {
+	p := &proofClientFake{
+		submit: func(int) (proverclient.ProofID, error) { return proverclient.ProofID{1}, nil },
+		wait: func(ctx context.Context, _ proverclient.ProofID) (proverclient.ProofResult, error) {
+			<-ctx.Done()
+			return proverclient.ProofResult{}, ctx.Err()
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	_, err := oneShotAwaitProof(time.Minute)(ctx, p, nil)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrProofTimeout) {
+		t.Fatalf("err = %v, want context.Canceled and not ErrProofTimeout", err)
+	}
+}
+
+func TestOneShotAwaitProof_AProofWithinTheBudgetIsReturned(t *testing.T) {
+	p := &proofClientFake{
+		submit: func(int) (proverclient.ProofID, error) { return proverclient.ProofID{1}, nil },
+		wait: func(context.Context, proverclient.ProofID) (proverclient.ProofResult, error) {
+			return proverclient.ProofResult{Bucket: 4}, nil
+		},
+	}
+	result, err := oneShotAwaitProof(time.Minute)(context.Background(), p, nil)
+	if err != nil || result.Bucket != 4 {
+		t.Fatalf("result=%+v err=%v", result, err)
 	}
 }
