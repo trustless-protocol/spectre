@@ -241,6 +241,39 @@ func TestBuildEthClientUpdateHeaders_CrossingFallbackAsksTheFinalizedCheckpoint(
 	}
 }
 
+// The finality update's header had the same problem as the crossing header: its
+// fallback asked the signature slot, whose block is not a finalized checkpoint. In
+// sync-committee period 0 there is no preceding update to take the committee from,
+// so the fallback is the only source, and every client update on a fresh chain
+// failed with a 404 (ETH -> Cosmos stalled on a local devnet). The finalized slot
+// is a checkpoint and, when it is in the signature slot's period, has the same
+// committee.
+func TestBuildEthClientUpdateHeaders_FinalUpdateFallbackAsksTheFinalizedCheckpoint(t *testing.T) {
+	// Trusted at slot 8; finality finalizes the checkpoint at 16 and is signed at 22,
+	// all in period 0 (slots 0-31).
+	finality := finalityJSON(21, 16, 22, 600)
+	beacon := &crossingBeacon{
+		finality:    finality,
+		checkpoints: map[string]bool{"16": true},
+		updates: func(string, string) (string, int) {
+			// The period 0 update: the same period as the trusted state, so the
+			// builder adds no crossing header and goes straight to the finality update.
+			return "[" + updateJSON(16, 22, 600, false) + "]", http.StatusOK
+		},
+	}
+	url := beacon.start(t)
+	build, err := buildCrossing(t, url, crossingTestState(8), 16, finality)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if len(build.headers) != 1 {
+		t.Fatalf("headers = %d, want the finality update's header alone", len(build.headers))
+	}
+	if asked := beacon.asked(); len(asked) != 1 || asked[0] != "16" {
+		t.Fatalf("bootstrap block roots asked = %v, want [16], the finalized checkpoint", asked)
+	}
+}
+
 // When the one-period lookup fails, the error used to be dropped and only the
 // bootstrap failure was reported.
 func TestSyncCommitteeForPeriod_KeepsTheLookupError(t *testing.T) {

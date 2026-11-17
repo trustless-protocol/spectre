@@ -171,8 +171,11 @@ func TestStart_AProvingPathRequiresAProverAddress(t *testing.T) {
 
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
+	// Endpoints on a port nothing listens on: the startup probes tolerate an address
+	// that does not answer, while a local devnet on the default ports would answer
+	// with its own chain id and fail validation before the prover is reached.
 	config := `{"modules":[{"name":"cosmos_to_eth","src_chain":"cosmoshub-1","config":{` +
-		`"tm_rpc_url":"http://127.0.0.1:26657","eth_rpc_url":"http://127.0.0.1:8545",` +
+		`"tm_rpc_url":"http://127.0.0.1:1","eth_rpc_url":"http://127.0.0.1:1",` +
 		`"ics26_address":"0x80741a37e3644612f0465145c9709a90b6d77ee3","ics26_client_id":"cosmoshub-1"}}]}`
 	if err := os.WriteFile(configPath, []byte(config), configFilePerm); err != nil {
 		t.Fatal(err)
