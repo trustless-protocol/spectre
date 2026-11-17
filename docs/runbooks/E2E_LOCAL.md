@@ -314,9 +314,12 @@ cp relayer/config.op.example.json relayer/config.json
 **Step 2.** Attestor: independent verifier over the replica op-node; serves gRPC :3001. Sources
 `attestor.env` automatically. Every attestor script defaults to `GRPC_PORT=3001`, so a host
 running several needs distinct ports; the `config.example.json` modules expect op :3001,
-arbitrum :3002, base :3003.
+arbitrum :3002, base :3003. The attestor binds its state file to one deployment, so after the
+devnet is recreated it refuses to start (`bind OP attestor state identity: ... does not match
+configured ...`) until you delete the old state.
 
 ```bash
+rm -f .op-attestor-run/opdev.attested-roots.json   # only after recreating the devnet
 ./scripts/local/run_op_attestor.sh
 ```
 
