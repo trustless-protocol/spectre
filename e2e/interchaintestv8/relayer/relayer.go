@@ -43,17 +43,19 @@ func binaryPath() string {
 	panic("relayer binary not found: set $RELAYER_BINARY or run `just install-go-relayer`")
 }
 
-// proverEnv exposes the per-bucket prover artifact directory to the spawned relayer process.
+// proverEnv exposes the prover's address to the spawned relayer process.
 //
-// The relayer loads artifacts via gnark.NewFromEnv(binDir) (relayer/cmd/main.go, buildProverService),
-// which serves every bucket whose $PROVER_BIN_DIR/n{N}/ directory holds r1cs.bin, pk.bin and vk.bin.
-// Run `just build-prover-artifacts` to populate it.
+// The relayer does not prove in-process: it calls the spectre-prover service (proverd) over gRPC
+// (relayer/cmd/prover.go, dialProver). proverd loads the per-bucket r1cs/pk/vk artifacts itself;
+// `just build-prover-artifacts` populates them and `scripts/local/run_prover.sh --` starts proverd
+// around the test run and sets PROVER_ADDR, which is why running the suite outside `just test-e2e`
+// needs a proverd you started yourself.
 func proverEnv() []string {
-	dir := os.Getenv("PROVER_BIN_DIR")
-	if dir == "" {
-		panic("PROVER_BIN_DIR not set: must point to relayer/bin with n{N}/ subdirs (run `just build-prover-artifacts`)")
+	addr := os.Getenv("PROVER_ADDR")
+	if addr == "" {
+		panic("PROVER_ADDR not set: start proverd (scripts/local/run_prover.sh) and point PROVER_ADDR at it, or run through `just test-e2e`")
 	}
-	return []string{"PROVER_BIN_DIR=" + dir}
+	return []string{"PROVER_ADDR=" + addr}
 }
 
 // spendingCapVars are the caps `relayer start` refuses to boot without.
@@ -98,8 +100,7 @@ func StartRelayer(configPath string) (*os.Process, error) {
 		exited <- cmd.Wait()
 	}()
 
-	// Wait long enough for the relayer to finish loading the gnark prover artifacts
-	// (per-bucket r1cs/pk ~200MB, takes ~20s on first read) AND set up both Cosmos and
+	// Wait long enough for the relayer to reach the prover and set up both Cosmos and
 	// Ethereum event subscriptions. If the test sends a SendPacket tx before WatchSendPacket
 	// is active, the event is missed (Watch defaults to fromBlock=latest).
 	select {

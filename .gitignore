@@ -1,9 +1,8 @@
 
-# Prover binary artifacts (large files, regenerate with `go run relayer/prover/cmd/main.go`)
-relayer/prover/bin/pk.bin
-relayer/prover/bin/r1cs.bin
-relayer/prover/data/pk.bin
-relayer/prover/data/r1cs.bin
+# Generated Groth16 verifiers. The circuit and its setup tool live in the spectre-prover
+# repository; scripts/solidity/build-prover-artifacts.sh drives it, publishes the keys to
+# the prover's directory and only Groth16Verifier_N{N}.sol here. relayer/bin/ below keeps
+# ignoring keys left there by the layout from before the prover had its own repository.
 contracts/verifiers/Groth16Verifier_N4.sol
 contracts/verifiers/Groth16Verifier_N8.sol
 contracts/verifiers/Groth16Verifier_N16.sol

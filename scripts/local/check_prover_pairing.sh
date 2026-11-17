@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Checks that the Groth16 proving key the relayer will use belongs to the
+# Checks that the Groth16 proving key the prover will use belongs to the
 # Groth16Verifier_N{N}.sol that is (or will be) deployed. A pk from one setup
 # against a verifier from another does not fail loudly: every Cosmos -> EVM
 # updateApplicationState / updateConsensusState reverts with a bare
@@ -12,15 +12,15 @@
 #       BEFORE DEPLOY. Local files only: r1cs/pk/vk/verifier all exist and their
 #       sha256 equals the set that scripts/solidity/build-prover-artifacts.sh
 #       published together (.artifacts/solidity/prover/provenance.json). The
-#       r1cs/pk/vk are read from the directory the relayer will actually load them
+#       r1cs/pk/vk are read from the directory proverd will actually load them
 #       from, not from the path recorded in provenance: PROVER_BIN_DIR from the
-#       environment, else from the .env in the relayer's working directory, else
-#       ./bin (the same order `relayer start` resolves it; a relative value is
-#       taken against the relayer's working directory, relayer/ by default,
-#       override with --relayer-dir).
+#       environment, else ./bin in the spectre-prover checkout (PROVER_REPO,
+#       default ../prover next to this repository), which is where
+#       build-prover-artifacts.sh publishes the keys and run_prover.sh points
+#       proverd. A relative PROVER_BIN_DIR is taken against that checkout.
 #
 #   check_prover_pairing.sh --rpc <evm-rpc> [--signature-verifier <addr>]
-#       BEFORE SENDING PACKETS (and before `relayer start`). Everything above, plus
+#       BEFORE SENDING PACKETS (and before starting the prover and the relayer). Everything above, plus
 #       the verifier registered in SignatureVerifier.buckets(N) on that chain
 #       must carry exactly the runtime bytecode forge compiled from the local
 #       Groth16Verifier_N{N}.sol (out/ is matched to the source by content hash,
@@ -42,12 +42,10 @@ PROVENANCE=$REPO_ROOT/.artifacts/solidity/prover/provenance.json
 
 RPC=""
 SIG_VERIFIER=""
-RELAYER_DIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --rpc) RPC=${2:?--rpc needs a URL}; shift 2 ;;
         --signature-verifier) SIG_VERIFIER=${2:?--signature-verifier needs an address}; shift 2 ;;
-        --relayer-dir) RELAYER_DIR=${2:?--relayer-dir needs a path}; shift 2 ;;
         -h | --help) sed -n '3,/^$/p' "$0" | sed -e '/^$/d' -e 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -74,27 +72,19 @@ else
     BUCKETS=$(jq -r '.supported_buckets[]' "$PROVENANCE")
 fi
 
-# The directory `relayer start` / `update-client` / `submit-misbehaviour` load keys from.
-# Mirrors cmd: godotenv.Load() reads .env from the working directory and never overrides
-# a variable already present in the environment; envOrDefault then treats "" as unset.
-RELAYER_DIR=${RELAYER_DIR:-$REPO_ROOT/relayer}
-env_file_value() {
-    [ -f "$1" ] || return 0
-    grep -E '^[[:space:]]*(export[[:space:]]+)?PROVER_BIN_DIR[[:space:]]*=' "$1" | tail -1 |
-        sed -E 's/^[^=]*=[[:space:]]*//; s/^"([^"]*)".*$/\1/; s/^'"'"'([^'"'"']*)'"'"'.*$/\1/; s/[[:space:]]+#.*$//; s/[[:space:]]+$//'
-}
-if [ -n "${PROVER_BIN_DIR+x}" ]; then
-    BIN_DIR=$PROVER_BIN_DIR
+# The directory proverd loads keys from. The relayer no longer loads any: the circuit
+# artifacts belong to the spectre-prover checkout. build-prover-artifacts.sh publishes them
+# to $PROVER_BIN_DIR, default ./bin there, and run_prover.sh starts proverd on the same
+# directory (an empty value counts as unset in all three).
+PROVER_REPO=${PROVER_REPO:-$REPO_ROOT/../prover}
+BIN_DIR=${PROVER_BIN_DIR:-}
+if [ -n "$BIN_DIR" ]; then
     BIN_DIR_SRC="PROVER_BIN_DIR in the environment"
 else
-    BIN_DIR=$(env_file_value "$RELAYER_DIR/.env")
-    BIN_DIR_SRC="PROVER_BIN_DIR in ${RELAYER_DIR#"$REPO_ROOT/"}/.env"
-fi
-if [ -z "$BIN_DIR" ]; then
     BIN_DIR=./bin
-    BIN_DIR_SRC="the relayer default ./bin"
+    BIN_DIR_SRC="the default ./bin in the spectre-prover checkout at $PROVER_REPO (PROVER_REPO)"
 fi
-case "$BIN_DIR" in /*) ;; *) BIN_DIR=$RELAYER_DIR/${BIN_DIR#./} ;; esac
+case "$BIN_DIR" in /*) ;; *) BIN_DIR=$PROVER_REPO/${BIN_DIR#./} ;; esac
 
 # Local files vs the set that was published together.
 for N in $BUCKETS; do
@@ -109,7 +99,7 @@ for N in $BUCKETS; do
         if [ -z "$want" ]; then
             problem "n${N}_${key}: not recorded in provenance"
         elif [ ! -s "$file" ]; then
-            problem "$file is missing or empty (the relayer reads keys from $BIN_DIR, set by $BIN_DIR_SRC; pk.bin is git-ignored and cannot be recovered, so the set must be regenerated together)"
+            problem "$file is missing or empty (proverd reads keys from $BIN_DIR, set by $BIN_DIR_SRC; pk.bin is git-ignored and cannot be recovered, so the set must be regenerated together)"
         else
             got=$(sha256_of "$file")
             [ "$got" = "$want" ] || problem "$file sha256 ${got:0:16}... differs from the published set (${want:0:16}...): it did not come from the same build-prover-artifacts.sh run as the other files"
