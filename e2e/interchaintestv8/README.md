@@ -19,7 +19,8 @@ On top of the toolchain in the [repo root README](../../README.md#requirements):
 
 - **Docker** daemon running
 - **[Kurtosis CLI](https://docs.kurtosis.com/install/)** installed
-- Access to the private gnark forks (`GOPRIVATE`), per [gnark forks](../../README.md#gnark-forks)
+- A spectre-prover checkout (`PROVER_REPO`, default `../prover`) and access to the private
+  gnark forks it builds from (`GOPRIVATE`), per [Prover service](../../README.md#prover-service)
 
 The suite only exercises bucket 4 (single-validator simd chain), which is what the
 prover's `-buckets` flag builds by default. The full bucket family takes far longer
@@ -30,8 +31,9 @@ to build and is not needed here.
 - `clean-foundry` — wipes `cache/`, `out/`, `broadcast/`
 - `install-go-relayer` — `go build -o $GOPATH/bin/relayer ./cmd`
 - `build-prover-artifacts` — `scripts/solidity/build-prover-artifacts.sh`
-  (generates the configured buckets, N=4 by default, as `relayer/bin/n{N}/{r1cs,pk,vk}.bin`
-  and `contracts/verifiers/Groth16Verifier_N{N}.sol`)
+  (runs the spectre-prover checkout's setup tool; generates the configured buckets, N=4 by
+  default, as `$PROVER_REPO/bin/n{N}/{r1cs,pk,vk}.bin` and
+  `contracts/verifiers/Groth16Verifier_N{N}.sol`)
 
 When every configured artifact already exists the script exits without regenerating
 anything, so later runs reuse them. `scripts/solidity/build-prover-artifacts.sh --force`
@@ -52,8 +54,11 @@ just test-e2e-relayer Test_5_RecvPacketToEth
 just test-e2e-multichain Test_Deploy
 ```
 
-The recipe sets `ETH_TESTNET_TYPE=pos`, `RELAYER_BINARY=$GOPATH/bin/relayer`,
-and `PROVER_BIN_DIR=<repo>/relayer/bin` for you.
+The recipe sets `ETH_TESTNET_TYPE=pos` and `RELAYER_BINARY=$GOPATH/bin/relayer`, and
+runs the test inside `scripts/local/run_prover.sh --`, which builds and starts `proverd`
+from the spectre-prover checkout (`PROVER_REPO`, default `../prover`) and sets
+`PROVER_ADDR` for the relayer. Running a test outside the recipe needs a `proverd` you
+started yourself and `PROVER_ADDR` pointing at it.
 
 ## `EthCosmosTestSuite` daemon cases
 

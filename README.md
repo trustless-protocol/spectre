@@ -13,7 +13,7 @@ Spectre is built to drop in cleanly: it **integrates into the IBC stack you alre
 - [Architecture](#architecture)
 - [Build](#build)
 - [Runbooks](#runbooks)
-- [GPU proving](#gpu-proving)
+- [Prover artifacts](#prover-artifacts)
 - [Logging](#logging)
 - [Benchmark mode](#benchmark-mode)
 
@@ -45,38 +45,46 @@ Details are in the [Spectre documentation](https://docs.trustless.link/docs/spec
 
 | Tool | Version | Needed for |
 |---|---|---|
-| [Go](https://golang.org/) | The version in `relayer/go.mod` | Relayer and prover |
+| [Go](https://golang.org/) | The version in `relayer/go.mod` | Relayer |
 | [Foundry](https://getfoundry.sh/) | | Contracts |
 | [Bun](https://bun.sh/) | | Solidity dependencies (never npm or yarn) |
 | [Just](https://github.com/casey/just) | | Build recipes |
-| ICICLE runtime libraries | | GPU proving only; see [GPU proving](#gpu-proving) |
+| A [spectre-prover](https://github.com/decentrio/spectre-prover) checkout | | The prover service and the prover artifacts; see [Prover service](#prover-service) |
 
-### gnark forks
+### Prover service
 
-The relayer and the prover depend on two private forks, pinned as ordinary Go
-modules in `relayer/go.mod`:
+The relayer does not prove. It sends the signatures it selected to the prover
+service, `proverd` from the
+[spectre-prover](https://github.com/decentrio/spectre-prover) repository, over
+gRPC, and waits for the proof. The relayer links neither gnark nor ecip-gnark.
+The commands that prove (`start` with a Cosmos-sourced path, `update-client`,
+`submit-misbehaviour`) need the prover's address:
 
-```
-require github.com/decentrio/ecip-gnark v0.1.0-rc.4
-
-replace github.com/consensys/gnark => github.com/decentrio/gnark v0.16.4-decentrio-fork.5
-```
-
-| Fork | Content |
+| Flag / variable | Value |
 |---|---|
-| [`decentrio/ecip-gnark`](https://github.com/decentrio/ecip-gnark) | Ed25519 operations inside the circuit. Pure Go: the relayer and prover build with `CGO_ENABLED=0` |
-| [`decentrio/gnark`](https://github.com/decentrio/gnark) | Fork of consensys/gnark with changes to the generated verifier |
+| `--prover-addr` / `PROVER_ADDR` | `host:port` of `proverd`, for example `127.0.0.1:50060`. No scheme: the connection is plaintext gRPC with no authentication, so keep `proverd` on loopback or a private network |
 
-Both repositories are private, so the Go proxy and the checksum database cannot
-serve them. Set this up once:
+Such a command stops at startup, naming the address, when it is not set or when
+nothing answers there within 30 seconds.
+
+The circuit, the keys and the GPU backend belong to spectre-prover; its README
+covers building and running it. In this repository:
+
+- `scripts/local/run_prover.sh` builds and runs `proverd` from a spectre-prover
+  checkout (`PROVER_REPO`, default `../prover`) with the keys
+  `just build-prover-artifacts` published.
+- `scripts/check-prover-proto-sync.sh` checks that the API copy the relayer
+  builds from (`relayer/proverclient/proverpb/proto`) matches spectre-prover's.
+
+spectre-prover pins two private forks, `decentrio/gnark` and
+`decentrio/ecip-gnark`, which the Go proxy and the checksum database cannot
+serve. Building it, which `just build-prover-artifacts` and `run_prover.sh` do,
+needs this once:
 
 ```bash
 go env -w GOPRIVATE='github.com/decentrio/*'
 gh auth setup-git        # or any other git credential for github.com/decentrio
 ```
-
-To work on a fork, point a local `replace` at your checkout and never commit it:
-machine-local paths do not belong in `go.mod`.
 
 ### Build and test
 
@@ -84,11 +92,12 @@ Run the build steps in this order on a fresh clone:
 
 1. `bun install`: Solidity dependencies.
 2. `just build-go-relayer`: `go build ./...` in `relayer/`.
-3. `just build-prover-artifacts`: generates the **prover artifacts** of each
-   bucket (`r1cs`, `pk`, `vk`) into `relayer/bin/n{N}/` and writes
-   `contracts/verifiers/Groth16Verifier_N4.sol` plus the smoke proof used by
-   `Groth16OnchainProofTest`. Only N=4 is built by default,
-   and `relayer/bin/` is gitignored, so a fresh clone has none.
+3. `just build-prover-artifacts`: runs the setup tool of the spectre-prover
+   checkout (`PROVER_REPO`, default `../prover`), which generates the **prover
+   artifacts** of each bucket (`r1cs`, `pk`, `vk`) into `$PROVER_REPO/bin/n{N}/`,
+   and writes `contracts/verifiers/Groth16Verifier_N4.sol` plus the smoke proof
+   used by `Groth16OnchainProofTest`. Only N=4 is built by default, and the keys
+   are gitignored there, so a fresh clone has none.
 4. `just build-contracts`: `forge build`. This step needs the verifier from
    step 3, which is not checked in. The deploy scripts
    (`scripts/E2ETestDeploy.s.sol`, `scripts/E2ETestDeployL2.s.sol`) and two
@@ -118,48 +127,10 @@ services and Slither.
 | [docs/runbooks/MISBEHAVIOUR.md](docs/runbooks/MISBEHAVIOUR.md) | Responding to misbehaviour (equivocation) on the Cosmos chain |
 | [docs/runbooks/ERC20_LOCKBOX_ADAPTER.md](docs/runbooks/ERC20_LOCKBOX_ADAPTER.md) | Deploying and operating an ERC20 lockbox adapter |
 
-## GPU proving
+## Prover artifacts
 
-The prover runs on the CPU by default. GPU proving needs a build with
-`-tags=icicle` and is then switched on per run.
-
-| Requirement | Detail |
-|---|---|
-| GPU | NVIDIA, with a working CUDA driver and toolkit |
-| ICICLE runtime libraries | `libicicle_device`, `libicicle_field_bn254`, `libicicle_curve_bn254`, visible to the linker and the loader |
-| Build tag | The relayer and the artifact generator are built or run with `-tags=icicle` |
-
-If the libraries are not in a default loader path, export `LD_LIBRARY_PATH`
-before building or running:
-
-```bash
-export LD_LIBRARY_PATH=/usr/local/lib:${LD_LIBRARY_PATH}
-```
-
-| Backend | Selected by |
-|---|---|
-| CPU | Default |
-| GPU | `GPU_PROVE=1` or `--gpu-prove` |
-
-```bash
-# Generate prover artifacts with the GPU backend
-cd relayer
-go run -tags=icicle ./prover/cmd -gpu-prove ./bin ../contracts/verifiers
-
-# Build a relayer binary with ICICLE support
-go build -tags=icicle -o relayer ./cmd
-
-# Run the relayer on GPU
-./relayer start --config config.json --gpu-prove
-
-# The same, with the environment variable
-GPU_PROVE=1 ./relayer start --config config.json
-```
-
-If the ICICLE runtime is missing, the `icicle` build fails at link time or at
-startup with an error such as `library 'icicle_device' not found`. Install the
-ICICLE shared libraries and make sure `LD_LIBRARY_PATH` covers the directory
-that holds the `libicicle_*` files.
+GPU proving is a setting of the prover service, not of the relayer: see the
+spectre-prover README.
 
 ### Regenerating prover artifacts
 
@@ -171,17 +142,7 @@ on-chain. Do not regenerate for a live deployment before that redeploy is agreed
 | Path | Behavior |
 |---|---|
 | `just build-prover-artifacts` (`scripts/solidity/build-prover-artifacts.sh`) | The supported path. Covers the configured buckets (N4 by default). Generates into ignored staging (`.artifacts/solidity/prover`), smoke-tests it, checks that the staged set is complete, publishes it (including the smoke proof used by `Groth16OnchainProofTest`) and records provenance. Does nothing when every artifact exists, unless `--force` is passed. It does not pass `-tags=icicle`, so it cannot use the GPU backend |
-| `go run ./prover/cmd …` (the example above) | Writes straight into `relayer/bin` and `contracts/verifiers` |
-
-### ICICLE environment
-
-Optional tuning variables, read by `relayer/prover/gnark/backend_icicle.go`:
-
-| Variable | Meaning | Example |
-|---|---|---|
-| `GNARK_ICICLE_DEVICE_ID` | GPU device index | `0` |
-| `GNARK_ICICLE_BACKEND_LIBS` | Backend library location passed to ICICLE | `/usr/local/lib` |
-| `GNARK_ICICLE_PIN_KEYS` | Whether proving keys are pinned to GPU memory | `true` |
+| spectre-prover's `cmd/setup-circuits <keys> <verifiers>`, run directly | Writes into the directories it is given. Keeps a bucket that already has keys unless `-force` is passed |
 
 ## Logging
 
@@ -205,7 +166,7 @@ URLs in log lines are reduced to `scheme://host`: providers put API keys in the
 path or query.
 
 The notes for operators (where the variables are read from, the JSON fields,
-failed commands, gnark lines) are in
+failed commands) are in
 [docs/runbooks/E2E_LOCAL.md](docs/runbooks/E2E_LOCAL.md#relayer-logs).
 
 ## Benchmark mode
@@ -230,9 +191,12 @@ At startup the relayer logs
 | `[bench] cosmos batch` | Per confirmed Cosmos transaction (`relayer/transaction/cosmos.go`) | `msgs`, `gasWanted`, `gasUsed`, `broadcast`, `height`, `hash` |
 | `[bench] cosmos batch` | Per `SendCosmosTxBatch` call, which can split into several transactions | `msgs`, `total` |
 
-The `[prover]` lines do not depend on benchmark mode. The prover
-(`relayer/prover/prover.go`) logs `proof_id`, `bucket` and `witness` when a
-proof job is queued, and `done in <duration>` when it finishes.
+The `[prover]` lines do not depend on benchmark mode. The relayer logs
+`[prover] connected addr=<host:port> bucket=<N> vk_digest=<first 8 bytes>` for
+each bucket when it connects to the prover, and a warning when it has to
+resubmit a proof. The prover's own lines (`proof_id`, `bucket` and `witness`
+when a job is queued, `done in <duration>` when it finishes) are in the
+`proverd` log.
 
 ### Gas per inner call
 

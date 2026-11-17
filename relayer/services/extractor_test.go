@@ -6,7 +6,7 @@ import (
 	"time"
 
 	relayerclient "relayer/client"
-	"relayer/prover/witness"
+	"relayer/proverclient"
 
 	cmted25519 "github.com/cometbft/cometbft/crypto/ed25519"
 	"github.com/cometbft/cometbft/types"
@@ -223,7 +223,7 @@ func TestExtractValidatorSignatures_AllowedIndices(t *testing.T) {
 }
 
 func TestExtractValidatorSignatures_SortsSelectedSignersByIndex(t *testing.T) {
-	sigs := []witness.ValidatorSignature{
+	sigs := []proverclient.ValidatorSignature{
 		{Index: 2, Power: 70},
 		{Index: 0, Power: 20},
 		{Index: 1, Power: 10},
@@ -249,7 +249,7 @@ func TestExtractValidatorSignatures_SkipsNilPrecommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("quorum is reachable without the nil voter, got: %v", err)
 	}
-	for _, list := range [][]witness.ValidatorSignature{got.Signatures, got.Candidates} {
+	for _, list := range [][]proverclient.ValidatorSignature{got.Signatures, got.Candidates} {
 		for _, sig := range list {
 			if flag := lb.SignedHeader.Commit.Signatures[sig.Index].BlockIDFlag; flag != commit {
 				t.Fatalf("validator index %d with BlockIDFlag %d was offered as a proof signer", sig.Index, flag)

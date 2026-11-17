@@ -2,7 +2,7 @@ name: E2E suite (reusable)
 
 # Reusable matrix runner for one interchaintest suite. Per-suite caller
 # workflows (e2e-<suite>.yml) invoke this via `workflow_call`, so the heavy
-# setup (private gnark modules, Kurtosis pin, prover artifacts) lives in one
+# setup (the spectre-prover checkout, Kurtosis pin, prover artifacts) lives in one
 # place instead of being copy-pasted per suite.
 #
 # Every method of the chosen suite (TestWith<Suite>/Test_*) rebuilds its own
@@ -29,6 +29,10 @@ on:
         required: false
         type: string
         default: groth16
+      prover_ref:
+        description: Branch/tag/SHA of decentrio/spectre-prover to run against (default main).
+        required: false
+        type: string
       max_parallel:
         description: Max concurrent matrix jobs.
         required: false
@@ -85,17 +89,19 @@ jobs:
         test: ${{ fromJson(needs.discover.outputs.tests) }}
     name: ${{ matrix.test }}
     env:
-      # The gnark forks are private Go modules; keep them off the public proxy and
-      # checksum DB.
+      # The prover, not the relayer, builds from the gnark forks (private Go modules): keep
+      # them off the public proxy and checksum DB when proverd and the setup tool are built.
       GOPRIVATE: github.com/decentrio/*
+      # scripts/local/run_prover.sh and build-prover-artifacts.sh read the prover from here.
+      PROVER_REPO: ${{ github.workspace }}/spectre-prover
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.ref }}
 
-      # The private gnark modules need a token with read access to
-      # decentrio/gnark + decentrio/ecip-gnark (SUBMODULE_TOKEN secret, passed
-      # down via `secrets: inherit` from the caller workflow).
+      # The prover repository and the private gnark modules it builds from need a token with
+      # read access to decentrio/spectre-prover, decentrio/gnark and decentrio/ecip-gnark
+      # (SUBMODULE_TOKEN secret, passed down via `secrets: inherit` from the caller workflow).
       - name: Authenticate private gnark modules
         run: |
           git config --global url."https://x-access-token:${{ secrets.SUBMODULE_TOKEN }}@github.com/decentrio/gnark".insteadOf "https://github.com/decentrio/gnark"
@@ -107,6 +113,14 @@ jobs:
           cache: true
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check out spectre-prover
+        uses: actions/checkout@v4
+        with:
+          repository: decentrio/spectre-prover
+          ref: ${{ inputs.prover_ref || 'main' }}
+          token: ${{ secrets.SUBMODULE_TOKEN }}
+          path: spectre-prover
 
       - uses: foundry-rs/foundry-toolchain@v1
         with:
@@ -155,8 +169,8 @@ jobs:
 
       - name: Run E2E test
         # The just test-e2e recipe builds contracts, installs the relayer binary,
-        # generates the prover artifacts, and runs interchaintest with
-        # ETH_TESTNET_TYPE=pos. The recipe anchors the selector with ^...$, so a
+        # generates the prover artifacts, starts proverd around the run, and runs
+        # interchaintest with ETH_TESTNET_TYPE=pos. The recipe anchors the selector with ^...$, so a
         # full TestWith<Suite>/Test_* path runs exactly that one method.
         env:
           ETH_TESTNET_TYPE: pos

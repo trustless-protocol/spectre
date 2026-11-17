@@ -147,17 +147,21 @@ func Start(logger *zap.Logger) *cobra.Command {
 			}
 			defer releaseSigner()
 
-			// Load the prover once and share it across the relay loops — the
-			// bucket registry (r1cs/pk/vk) is read-only after load, so concurrent
-			// GenerateProof calls are safe. On a GPU backend the calls serialize
-			// on the device; correctness is unaffected.
-			binDir := envOrDefault("PROVER_BIN_DIR", "./bin")
-			logger.Sugar().Infof("start: loading prover artifacts from %s", binDir)
-			p, err := buildProverService(cmd, binDir)
-			if err != nil {
-				return err
+			// Dial the prover once and share the client across the relay loops; its
+			// calls are safe to make concurrently, and the prover serializes the
+			// proving itself. Only a Cosmos-sourced path (to Ethereum or to an L2)
+			// proves anything: a config without one never needs the prover, so it is
+			// neither required nor dialled. A path that does need it fails here, with
+			// the address in the message, rather than at its first client update.
+			var p services.Prover
+			if cfg.HasCosmosToEth || cfg.HasCosmosToL2 {
+				proverConn, err := dialProver(runCtx, cmd, logger)
+				if err != nil {
+					return err
+				}
+				defer proverConn.Close()
+				p = proverConn
 			}
-			defer p.Stop()
 
 			// One path: loadConfig refused a file with more than one, and
 			// requireRelayPath proved there is at least one, so each direction
@@ -503,7 +507,7 @@ func Start(logger *zap.Logger) *cobra.Command {
 		},
 	}
 	cmd.Flags().String(flagConfigPath, "config.json", "path to JSON config file")
-	cmd.Flags().Bool(flagGPUProve, false, "use the ICICLE GPU backend for proving (or set GPU_PROVE=1); requires an icicle-enabled build")
+	registerProverFlag(cmd)
 	cmd.Flags().Bool(flagBenchmark, false, "enable detailed benchmark gas/timing logs (or set RELAYER_BENCHMARK=1)")
 	return cmd
 }

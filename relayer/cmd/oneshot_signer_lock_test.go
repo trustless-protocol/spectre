@@ -35,8 +35,9 @@ func isolateOneShotRun(t *testing.T) {
 	}
 	t.Setenv("ETH_PRIVATE_KEY", oneShotTestETHKey)
 	t.Setenv("MISBEHAVIOUR_PRIVATE_KEY", oneShotTestMisbehaviourKey)
-	// A prover that cannot load: a command that gets past its lock stops there.
-	t.Setenv("PROVER_BIN_DIR", filepath.Join(t.TempDir(), "no-such-bin"))
+	// A prover nothing listens on: a command that gets past its lock stops there.
+	t.Setenv("PROVER_ADDR", "127.0.0.1:1")
+	shortenProverDialBudget(t)
 	dir := t.TempDir()
 	restore := signerLockDir
 	signerLockDir = func() (string, error) { return dir, nil }
@@ -147,8 +148,8 @@ func TestOneShotCommandsTakeTheEVMSignerLock(t *testing.T) {
 			if tc.refused && !strings.Contains(err.Error(), refusal(tc.held)) {
 				t.Fatalf("err = %v, want the signer lock refusal naming the held domain (%s)", err, refusal(tc.held))
 			}
-			// Past the lock, the next step is the prover, which cannot load here.
-			if !tc.refused && !strings.Contains(err.Error(), "failed to load prover") {
+			// Past the lock, the next step is the prover, which nothing answers for here.
+			if !tc.refused && !strings.Contains(err.Error(), "failed to reach prover") {
 				t.Fatalf("err = %v, want the run past the lock, stopped at the prover", err)
 			}
 			// Whatever stopped it, the command let its own locks go.

@@ -34,7 +34,6 @@ func TestStampRelayPath_CarriesThePathOnStdlibLines(t *testing.T) {
 		log.SetPrefix(origPrefix)
 		log.SetOutput(origOut)
 	})
-	restoreGnarkLogger(t)
 
 	core, logs := observer.New(zapcore.InfoLevel)
 	stampRelayPath(zap.New(core), "cosmos<->eth/cosmoshub-1")
@@ -70,7 +69,6 @@ func TestStampRelayPath_ScopesTheZapLoggerToo(t *testing.T) {
 		log.SetPrefix(origPrefix)
 		log.SetOutput(origOut)
 	})
-	restoreGnarkLogger(t)
 	log.SetOutput(&bytes.Buffer{})
 
 	core, logs := observer.New(zapcore.InfoLevel)

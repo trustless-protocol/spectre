@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	relayerclient "relayer/client"
-	"relayer/prover/witness"
+	"relayer/proverclient"
 	"testing"
 )
 
@@ -23,7 +23,7 @@ func TestSelectSignaturesForPinnedSet_ChoosesPinnedQuorum(t *testing.T) {
 	pubkey2 := [32]byte{0x03}
 	pubkey3 := [32]byte{0x04}
 
-	candidates := []witness.ValidatorSignature{
+	candidates := []proverclient.ValidatorSignature{
 		{Index: 0, PublicKey: pubkey0[:], Power: 40, Active: true},
 		{Index: 1, PublicKey: pubkey1[:], Power: 40, Active: true},
 		{Index: 2, PublicKey: pubkey2[:], Power: 30, Active: true},
@@ -61,7 +61,7 @@ func TestPinnedOverlapPower(t *testing.T) {
 	pubkey1 := [32]byte{0x02}
 	pubkey2 := [32]byte{0x03}
 
-	candidates := []witness.ValidatorSignature{
+	candidates := []proverclient.ValidatorSignature{
 		{Index: 0, PublicKey: pubkey0[:], Power: 40, Active: true},
 		{Index: 1, PublicKey: pubkey1[:], Power: 40, Active: true}, // not pinned: contributes 0
 	}
@@ -130,7 +130,7 @@ func TestSelectSignaturesForPinnedSet_RejectsInsufficientOverlap(t *testing.T) {
 	pubkey0 := [32]byte{0x01}
 	pubkey1 := [32]byte{0x02}
 
-	candidates := []witness.ValidatorSignature{
+	candidates := []proverclient.ValidatorSignature{
 		{Index: 0, PublicKey: pubkey0[:], Power: 40, Active: true},
 	}
 	pinned := pinnedCosmosValidatorSet{

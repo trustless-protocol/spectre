@@ -11,8 +11,7 @@ import (
 	misbehaviourContract "relayer/bindings/Misbehaviour"
 	updateclientContract "relayer/bindings/UpdateClient"
 	relayerclient "relayer/client"
-	"relayer/prover"
-	"relayer/prover/witness"
+	"relayer/proverclient"
 
 	cmttypes "github.com/cometbft/cometbft/types"
 	tenderminttypes "github.com/cosmos/ibc-go/v10/modules/light-clients/07-tendermint"
@@ -22,14 +21,14 @@ type misbehaviourHeaderCandidate struct {
 	height     uint64
 	blockHash  [32]byte
 	lightBlock *relayerclient.LightBlock
-	candidates []witness.ValidatorSignature
+	candidates []proverclient.ValidatorSignature
 }
 
 type cosmosMisbehaviourEvidence struct {
 	header1 *relayerclient.LightBlock
 	header2 *relayerclient.LightBlock
-	sigs1   []witness.ValidatorSignature
-	sigs2   []witness.ValidatorSignature
+	sigs1   []proverclient.ValidatorSignature
+	sigs2   []proverclient.ValidatorSignature
 }
 
 // PreparedCosmosMisbehaviour is the proof-backed message ready for either
@@ -451,7 +450,7 @@ func misbehaviourConsensusState(lightBlock *relayerclient.LightBlock) (misbehavi
 }
 
 func misbehaviourBatchProof(
-	headerProof prover.ProofResult,
+	headerProof proverclient.ProofResult,
 	pinnedSet pinnedCosmosValidatorSet,
 ) (misbehaviourContract.ISpectreClientMsgsBatchProof, error) {
 	if headerProof.Bucket <= 0 {

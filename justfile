@@ -75,6 +75,7 @@ install-go-relayer:
 
 # Generate the complete configured prover artifact set only when any artifact is missing.
 # Run `scripts/solidity/build-prover-artifacts.sh --force` for an intentional randomized rebuild.
+# The circuit and its setup tool live in the spectre-prover checkout (PROVER_REPO, default ../prover).
 [group('build')]
 build-prover-artifacts:
 	scripts/solidity/build-prover-artifacts.sh
@@ -135,11 +136,11 @@ generate-abi-bytecode: build-contracts
 generate-fixtures-wasm: clean-foundry install-go-relayer build-prover-artifacts
 	@echo "Generating fixtures... This may take a while."
 	@echo "Generating recvPacket and acknowledgePacket groth16 fixtures..."
-	cd e2e/interchaintestv8 && ETH_TESTNET_TYPE=pos GENERATE_WASM_FIXTURES=true E2E_PROOF_TYPE=groth16 go test -v -run '^TestWithEthCosmosTestSuite/Test_ICS20TransferERC20TokenfromEthereumToCosmosAndBack$' -timeout 60m
+	scripts/local/run_prover.sh -- bash -c "cd e2e/interchaintestv8 && ETH_TESTNET_TYPE=pos GENERATE_WASM_FIXTURES=true E2E_PROOF_TYPE=groth16 go test -v -run '^TestWithEthCosmosTestSuite/Test_ICS20TransferERC20TokenfromEthereumToCosmosAndBack\$' -timeout 60m"
 	@echo "Generating native SdkCoin recvPacket groth16 fixtures..."
-	cd e2e/interchaintestv8 && ETH_TESTNET_TYPE=pos GENERATE_WASM_FIXTURES=true E2E_PROOF_TYPE=groth16 go test -v -run '^TestWithEthCosmosTestSuite/Test_ICS20TransferNativeCosmosCoinsToEthereumAndBack$' -timeout 60m
+	scripts/local/run_prover.sh -- bash -c "cd e2e/interchaintestv8 && ETH_TESTNET_TYPE=pos GENERATE_WASM_FIXTURES=true E2E_PROOF_TYPE=groth16 go test -v -run '^TestWithEthCosmosTestSuite/Test_ICS20TransferNativeCosmosCoinsToEthereumAndBack\$' -timeout 60m"
 	@echo "Generating timeoutPacket groth16 fixtures..."
-	cd e2e/interchaintestv8 && ETH_TESTNET_TYPE=pos GENERATE_WASM_FIXTURES=true E2E_PROOF_TYPE=groth16 go test -v -run '^TestWithEthCosmosTestSuite/Test_TimeoutPacketFromCosmos$' -timeout 60m
+	scripts/local/run_prover.sh -- bash -c "cd e2e/interchaintestv8 && ETH_TESTNET_TYPE=pos GENERATE_WASM_FIXTURES=true E2E_PROOF_TYPE=groth16 go test -v -run '^TestWithEthCosmosTestSuite/Test_TimeoutPacketFromCosmos\$' -timeout 60m"
 
 # Generate go types for the e2e tests from the ethereum light client code
 [group('generate')]
@@ -243,12 +244,11 @@ test-attestor-divergence-e2e route="op" drill="all":
 [group('test')]
 test-e2e testname: clean-foundry install-go-relayer build-prover-artifacts
 	@echo "Running {{testname}} test..."
-	cd e2e/interchaintestv8 && \
+	scripts/local/run_prover.sh -- bash -c 'cd e2e/interchaintestv8 && \
 		RELAYER_BINARY="$(go env GOPATH)/bin/relayer" \
-		PROVER_BIN_DIR="$(git rev-parse --show-toplevel)/relayer/bin" \
 		ETH_TESTNET_TYPE=pos \
 		E2E_PROOF_TYPE="${E2E_PROOF_TYPE:-groth16}" \
-		go test -v -run '^{{testname}}$' -timeout 120m
+		go test -v -run "^{{testname}}\$" -timeout 120m'
 
 # Run the Cosmos -> L2 pause/expire/restart timeout test against a running OP or Base devnet.
 # For example, `just test-l2-timeout relayer/config.json`. The sender defaults to the devnet's

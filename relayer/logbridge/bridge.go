@@ -31,12 +31,6 @@
 //
 // There is deliberately no INFO token. Info is what an unmarked line is, and a
 // second way to spell it is a second way to get it wrong.
-//
-// The standard logger is not the only writer in the process. gnark keeps a zerolog
-// logger of its own, which prints three console lines on stdout for every proof, so
-// Install routes that one into the same stream too (gnark.go). Its lines already
-// carry a level and need no token: they arrive as "[gnark] <message>", with gnark's
-// own fields under a "gnark" key, and the per-proof ones are debug.
 package logbridge
 
 import (
@@ -100,28 +94,20 @@ func (w writer) Write(p []byte) (int, error) {
 }
 
 // Install makes logger the destination of the standard library's default logger,
-// and so of every *log.Logger the relayer injects, which are all log.Default(), and
-// of gnark's own logger.
+// and so of every *log.Logger the relayer injects, which are all log.Default().
 //
 // It clears the standard logger's flags and prefix. zap stamps the time itself and
 // a relay path travels as a field on the logger, so leaving either set would print
 // it a second time inside the message.
 //
-// Call it before any goroutine that proves or verifies has started: gnark's logger
-// is a package variable it replaces without a lock. The standard logger has no such
-// limit.
-//
-// The returned function puts the previous output, flags, prefix and gnark logger
-// back. Tests need that; the relayer runs on one logger for the life of the process
+// The returned function puts the previous output, flags and prefix back. Tests need that; the relayer runs on one logger for the life of the process
 // and never calls it.
 func Install(logger *zap.Logger) (restore func()) {
 	flags, prefix, out := log.Flags(), log.Prefix(), log.Writer()
 	log.SetFlags(0)
 	log.SetPrefix("")
 	log.SetOutput(writer{logger: logger.WithOptions(zap.AddCallerSkip(callerSkip))})
-	restoreGnark := installGnark(logger)
 	return func() {
-		restoreGnark()
 		log.SetFlags(flags)
 		log.SetPrefix(prefix)
 		log.SetOutput(out)

@@ -54,8 +54,8 @@ contract E2ETestDeployL2 is Script, DeployAccessManagerWithRoles {
 
         // Deploy the multi-validator Groth16 batch verifier wrapper, then
         // deploy one per-bucket gnark verifier and register it. Per-bucket
-        // Groth16Verifier_N{N}.sol files are generated offline by
-        // `go run ./relayer/prover/cmd`.
+        // Groth16Verifier_N{N}.sol files are generated offline by spectre-prover's
+        // `cmd/setup-circuits`, driven by scripts/solidity/build-prover-artifacts.sh.
         SignatureVerifier signatureVerifier = new SignatureVerifier(msg.sender);
 
         address verifierN4 = address(new Groth16Verifier_N4());

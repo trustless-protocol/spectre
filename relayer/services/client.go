@@ -21,8 +21,7 @@ import (
 	updateclientContract "relayer/bindings/UpdateClient"
 	"relayer/chain"
 	relayerclient "relayer/client"
-	"relayer/prover"
-	"relayer/prover/witness"
+	"relayer/proverclient"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,10 +39,10 @@ const ICS26_IBC_STORAGE_SLOT = "0x1260944489272988d9df285149b5aa1b0f48f2136d6f41
 type Worker struct {
 	TxHandler  TransactionHandler
 	Prover     Prover
-	awaitProof func(context.Context, Prover, []witness.ValidatorSignature) (prover.ProofResult, error)
+	awaitProof func(context.Context, Prover, []proverclient.ValidatorSignature) (proverclient.ProofResult, error)
 }
 
-func (w *Worker) generateProof(ctx context.Context, sigs []witness.ValidatorSignature) (prover.ProofResult, error) {
+func (w *Worker) generateProof(ctx context.Context, sigs []proverclient.ValidatorSignature) (proverclient.ProofResult, error) {
 	await := w.awaitProof
 	if await == nil {
 		await = submitAndAwaitProof
@@ -349,14 +348,14 @@ func clientStateRevisionHeightInt64(clientState relayerclient.ClientState) (int6
 // chosen by findHighestFeasibleHop as an RLY-01 multi-hop update target.
 type hopCandidate struct {
 	lightBlock *relayerclient.LightBlock
-	candidates []witness.ValidatorSignature
-	selected   []witness.ValidatorSignature
+	candidates []proverclient.ValidatorSignature
+	selected   []proverclient.ValidatorSignature
 }
 
 type hopProbeResult struct {
 	lightBlock *relayerclient.LightBlock
-	candidates []witness.ValidatorSignature
-	selected   []witness.ValidatorSignature
+	candidates []proverclient.ValidatorSignature
+	selected   []proverclient.ValidatorSignature
 	quorumErr  error
 }
 

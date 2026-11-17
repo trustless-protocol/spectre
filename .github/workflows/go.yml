@@ -11,22 +11,12 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
-    env:
-      # The gnark forks are private Go modules; keep them off the public proxy and
-      # checksum DB.
-      GOPRIVATE: github.com/decentrio/*
     steps:
       - uses: actions/checkout@v4
 
-      # decentrio/gnark and decentrio/ecip-gnark are private repos, which GITHUB_TOKEN
-      # cannot read. Authenticate just those two URLs with SUBMODULE_TOKEN (a PAT
-      # with read access to both) so `go` can fetch them as modules.
-      # Scoped insteadOf so go mod / bun fetches of public repos are unaffected.
-      - name: Authenticate private gnark modules
-        run: |
-          git config --global url."https://x-access-token:${{ secrets.SUBMODULE_TOKEN }}@github.com/decentrio/gnark".insteadOf "https://github.com/decentrio/gnark"
-          git config --global url."https://x-access-token:${{ secrets.SUBMODULE_TOKEN }}@github.com/decentrio/ecip-gnark".insteadOf "https://github.com/decentrio/ecip-gnark"
-
+      # The relayer calls the prover over gRPC and links neither gnark nor ecip-gnark, so
+      # it needs no private modules. The prover is built and tested in its own repository
+      # (decentrio/spectre-prover).
       - uses: actions/setup-go@v5
         with:
           go-version-file: relayer/go.mod

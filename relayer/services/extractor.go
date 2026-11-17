@@ -8,7 +8,7 @@ import (
 	"sync"
 
 	relayerclient "relayer/client"
-	"relayer/prover/witness"
+	"relayer/proverclient"
 
 	"github.com/cometbft/cometbft/types"
 )
@@ -16,10 +16,10 @@ import (
 // ExtractValidatorSignatures lives in services rather than the prover package
 // because signature selection is relayer policy (greedy quorum, pinned-set
 // allowedIndices) and it needs cometbft + the RPC client; the prover only
-// consumes the resulting witness.ValidatorSignature slice.
+// consumes the resulting proverclient.ValidatorSignature slice.
 //
 // ExtractValidatorSignatures collects locally-verified COMMIT precommit
-// signatures the proof circuit can prove (witness.CheckCircuitEncoding) until
+// signatures the proof circuit can prove (proverclient.CheckCircuitEncoding) until
 // their cumulative voting power exceeds 2/3 of TotalVotingPower. Candidates are
 // sorted by power for selection, while the selected proof slots are returned in
 // validator-index order.
@@ -53,7 +53,7 @@ func ExtractValidatorSignatures(
 		return nil, fmt.Errorf("validator set is empty")
 	}
 
-	candidates := make([]witness.ValidatorSignature, 0, len(commit.Signatures))
+	candidates := make([]proverclient.ValidatorSignature, 0, len(commit.Signatures))
 	for i, sig := range commit.Signatures {
 		// Only a COMMIT precommit is a proof signer. A NIL precommit verifies over
 		// an empty BlockID, so it commits to no block: the witness hash, the
@@ -85,16 +85,16 @@ func ExtractValidatorSignatures(
 		// circuit rejects (#579). Selecting one would fail every proof over this
 		// quorum, and the relayer would select it again on every retry, so skip
 		// the signer and build the quorum from the others.
-		if err := witness.CheckCircuitEncoding(pubKeyBytes, sig.Signature); err != nil {
+		if err := proverclient.CheckCircuitEncoding(pubKeyBytes, sig.Signature); err != nil {
 			reportUnprovableSigner(unprovableSigners, validator, i, commit.Height, err)
 			continue
 		}
 		// A validator keyed with a public padding key still proves, so it stays
 		// a candidate, but anyone can sign as it (#579 item 4).
-		if bucket, slot, isDummy := witness.DummyKeySlot(pubKeyBytes); isDummy {
+		if bucket, slot, isDummy := proverclient.DummyKeySlot(pubKeyBytes); isDummy {
 			reportDummyKeySigner(dummyKeySigners, validator, i, commit.Height, bucket, slot)
 		}
-		candidates = append(candidates, witness.ValidatorSignature{
+		candidates = append(candidates, proverclient.ValidatorSignature{
 			Signature:   sig.Signature,
 			PublicKey:   pubKeyBytes,
 			Index:       i,
@@ -129,8 +129,8 @@ func ExtractValidatorSignatures(
 		return nil, fmt.Errorf("insufficient voting power: have %d, need %d of %d", accumulated, quorum, totalPower)
 	}
 
-	allCandidates := append([]witness.ValidatorSignature(nil), candidates...)
-	selected := append([]witness.ValidatorSignature(nil), candidates[:cutoff]...)
+	allCandidates := append([]proverclient.ValidatorSignature(nil), candidates...)
+	selected := append([]proverclient.ValidatorSignature(nil), candidates[:cutoff]...)
 	sortSelectedSignaturesByIndex(selected)
 	if len(selected) > maxBucket {
 		return nil, fmt.Errorf("quorum requires %d signers but largest available bucket is %d", len(selected), maxBucket)
@@ -142,7 +142,7 @@ func ExtractValidatorSignatures(
 	}, nil
 }
 
-func sortSelectedSignaturesByIndex(sigs []witness.ValidatorSignature) {
+func sortSelectedSignaturesByIndex(sigs []proverclient.ValidatorSignature) {
 	sort.Slice(sigs, func(i, j int) bool {
 		return sigs[i].Index < sigs[j].Index
 	})
@@ -152,8 +152,8 @@ func sortSelectedSignaturesByIndex(sigs []witness.ValidatorSignature) {
 // set. Selection policy lives in the relayer; this type is the shape it hands
 // back.
 type ExtractorResult struct {
-	Candidates []witness.ValidatorSignature
-	Signatures []witness.ValidatorSignature
+	Candidates []proverclient.ValidatorSignature
+	Signatures []proverclient.ValidatorSignature
 }
 
 // unprovableSigners and dummyKeySigners hold the keys already reported by
@@ -207,7 +207,7 @@ func reportUnprovableSigner(reported *reportedKeys, validator *types.Validator, 
 }
 
 // reportDummyKeySigner logs a validator whose consensus key is one of the public
-// padding keys witness.PadWithDummies signs with. Its private key follows from a
+// padding keys spectre-prover's witness.PadWithDummies signs with. Its private key follows from a
 // public seed, so this is never an accident; the line names the validator for
 // the operator to follow up.
 func reportDummyKeySigner(reported *reportedKeys, validator *types.Validator, index int, height int64, bucket, slot int) {

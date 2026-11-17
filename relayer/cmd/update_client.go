@@ -64,12 +64,11 @@ func UpdateClient(logger *zap.Logger) *cobra.Command {
 			}
 			defer releaseSignerLock()
 
-			binDir := envOrDefault("PROVER_BIN_DIR", "./bin")
-			p, err := buildProverService(cmd, binDir)
+			p, err := dialProver(cmd.Context(), cmd, logger)
 			if err != nil {
 				return err
 			}
-			defer p.Stop()
+			defer p.Close()
 
 			cosmosWasmClientID := cosmosWasmClientIDOrDefault(cfg)
 			if cosmosWasmClientID == "" {
@@ -210,7 +209,7 @@ func UpdateClient(logger *zap.Logger) *cobra.Command {
 	}
 	cmd.Flags().String(flagConfigPath, "config.json", "path to JSON config file")
 	cmd.Flags().Int64(flagTrustedBlock, 0, "trusted Cosmos block height hint; 0 reads from the on-chain client")
-	cmd.Flags().Bool(flagGPUProve, false, "use the ICICLE GPU backend for proving (or set GPU_PROVE=1); requires an icicle-enabled build")
+	registerProverFlag(cmd)
 	cmd.Flags().Bool(flagForceRotation, false, "force pinned-set rotation regardless of overlap threshold (operator stopgap for RLY-01)")
 	cmd.Flags().Int64(flagTargetHeight, 0, "override the update target height; 0 uses the chain's current latest height (operator stopgap for RLY-01)")
 	cmd.Flags().Int64(flagMaxHops, relay.MaxClientUpdateHops, "maximum multi-hop iterations before giving up in one invocation")

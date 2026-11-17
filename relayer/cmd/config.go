@@ -19,7 +19,6 @@ import (
 
 const (
 	flagConfigPath     = "config"
-	flagGPUProve       = "gpu-prove"
 	flagOnlyOnce       = "only-once"
 	flagProofType      = "proof-type"
 	flagOutput         = "output"

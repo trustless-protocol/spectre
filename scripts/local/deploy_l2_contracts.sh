@@ -182,7 +182,7 @@ else
     fi
 fi
 
-# The relayer proves with relayer/bin/n*/pk.bin; the verifier deployed below is compiled
+# The prover proves with its n*/pk.bin (see check_prover_pairing.sh for where); the verifier deployed below is compiled
 # from contracts/verifiers/Groth16Verifier_N*.sol. A pk from another setup deploys fine
 # and then fails every Cosmos -> L2 update with a bare ProofVerificationFailed().
 # PROVER_PAIRING=warn downgrades a mismatch to a warning.
