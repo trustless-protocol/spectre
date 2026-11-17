@@ -463,10 +463,25 @@ counterparty mismatch.
 ```
 
 **Step 6.** Relay both directions, with the prover running (`./scripts/local/run_prover.sh`, as in
-Step 6 of the Ethereum flow).
+Step 6 of the Ethereum flow). Before this, confirm the verifier registered on the L2 is the one
+`pk.bin` was set up with, as in the OP flow.
 
 ```bash
+(cd .. && . .arbitrum-devnet-run/attestor.env && forge build && ./scripts/local/check_prover_pairing.sh --rpc "$L2_RPC_URL")
 ./relayer start --config config.json
+```
+
+Nitro builds a block only when it has a transaction, so an idle devnet stops at its last block,
+and the attestor posts a derived root only every `DERIVED_GAP_BLOCKS` (5) blocks. A packet or ack
+written on the L2 after the last root then waits forever: the relayer logs `waiting: 1 packet(s)
+not yet relayable` with `source relayable height` frozen. Keep blocks coming while you test, from
+a key the relayer does not sign with (the Arbitrum owner from `run_arbitrum_node.sh`):
+
+```bash
+(cd .. && . .arbitrum-devnet-run/attestor.env && while sleep 2; do
+  cast send 0x5E1497dD1f08C87b2d8FE23e9AAB6c1De833D927 --value 0 --rpc-url "$L2_RPC_URL" \
+    --private-key dc04c5399f82306ec4b4d654a342f40e2e0620fe39950d967e1e574b32d4dd36 >/dev/null
+done)
 ```
 
 ## Local Cosmos ↔ Base E2E
