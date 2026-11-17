@@ -68,8 +68,8 @@ type Client struct {
 	rpc    proverpb.ProverServiceClient
 	target string
 
-	// ctx is cancelled by Close, so calls that carry no context of their own (the
-	// services.Prover methods) stop with the client.
+	// ctx is cancelled by Close. Every call is bound by it as well as by the caller's
+	// context (callContext), so a call still in flight stops with the client.
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -85,7 +85,8 @@ type Client struct {
 // Option tunes a Client.
 type Option func(*Client)
 
-// WithCallTimeout bounds each SubmitProof and GetProof call. Default 30s.
+// WithCallTimeout bounds each SubmitProof and GetProof call, inside the caller's own
+// context. Default 30s.
 func WithCallTimeout(d time.Duration) Option { return func(c *Client) { c.callTimeout = d } }
 
 // WithPollInterval paces WaitProof's polling. Default 200ms.
@@ -197,9 +198,23 @@ func (c *Client) Close() error {
 // ceiling signature selection must respect.
 func (c *Client) MaxBucket() int { return c.maxBucket }
 
+// callContext bounds one RPC three ways: by the caller's ctx, by Close, and by the call
+// timeout. The caller's ctx is what makes a call stop on shutdown: the relay loop cancels
+// it before its drain budget runs out, while Close only runs after the drain, and the
+// call timeout alone is longer than that budget.
+func (c *Client) callContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(parent, c.callTimeout)
+	stop := context.AfterFunc(c.ctx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
 // SubmitProof sends the real signatures; the prover pads them to a bucket, derives the
-// deterministic proof id, and enqueues. A duplicate submit returns the same id.
-func (c *Client) SubmitProof(sigs []ValidatorSignature) (ProofID, error) {
+// deterministic proof id, and enqueues. A duplicate submit returns the same id. When
+// ctx ends first, the error is ctx's own, not a prover failure.
+func (c *Client) SubmitProof(ctx context.Context, sigs []ValidatorSignature) (ProofID, error) {
 	req := &proverpb.SubmitProofRequest{Signatures: make([]*proverpb.ValidatorSignature, len(sigs))}
 	for i, s := range sigs {
 		// The wire index is unsigned. A value that does not fit would wrap into some
@@ -215,10 +230,13 @@ func (c *Client) SubmitProof(sigs []ValidatorSignature) (ProofID, error) {
 			Active:      s.Active,
 		}
 	}
-	ctx, cancel := context.WithTimeout(c.ctx, c.callTimeout)
+	callCtx, cancel := c.callContext(ctx)
 	defer cancel()
-	resp, err := c.rpc.SubmitProof(ctx, req)
+	resp, err := c.rpc.SubmitProof(callCtx, req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ProofID{}, fmt.Errorf("prover: SubmitProof: %w", ctx.Err())
+		}
 		return ProofID{}, fmt.Errorf("prover: SubmitProof: %w", mapStatus(err))
 	}
 	if len(resp.GetProofId()) != proofIDLen {
@@ -230,15 +248,15 @@ func (c *Client) SubmitProof(sigs []ValidatorSignature) (ProofID, error) {
 }
 
 // GetProof reads a job's state. A failed job is returned as a ProofJob, not as an error.
-func (c *Client) GetProof(id ProofID) (ProofJob, error) {
-	return c.getProof(c.ctx, id)
-}
-
-func (c *Client) getProof(parent context.Context, id ProofID) (ProofJob, error) {
-	ctx, cancel := context.WithTimeout(parent, c.callTimeout)
+// When ctx ends first, the error is ctx's own, not a prover failure.
+func (c *Client) GetProof(ctx context.Context, id ProofID) (ProofJob, error) {
+	callCtx, cancel := c.callContext(ctx)
 	defer cancel()
-	resp, err := c.rpc.GetProof(ctx, &proverpb.GetProofRequest{ProofId: id[:]})
+	resp, err := c.rpc.GetProof(callCtx, &proverpb.GetProofRequest{ProofId: id[:]})
 	if err != nil {
+		if ctx.Err() != nil {
+			return ProofJob{}, fmt.Errorf("prover: GetProof %s: %w", id, ctx.Err())
+		}
 		return ProofJob{}, fmt.Errorf("prover: GetProof %s: %w", id, mapStatus(err))
 	}
 	if string(resp.GetProofId()) != string(id[:]) {
@@ -285,7 +303,7 @@ func (c *Client) WaitProof(ctx context.Context, id ProofID) (ProofResult, error)
 	defer ticker.Stop()
 	unreachable := false
 	for {
-		job, err := c.getProof(ctx, id)
+		job, err := c.GetProof(ctx, id)
 		if err != nil && ctx.Err() != nil {
 			// The caller's context ended, possibly mid-RPC: that is the answer, not
 			// "prover unavailable".

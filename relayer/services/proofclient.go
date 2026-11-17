@@ -52,7 +52,12 @@ func submitAndAwaitProofWithTiming(
 	defer ticker.Stop()
 	unreachable := false
 	for {
-		job, err := p.GetProof(id)
+		job, err := p.GetProof(ctx, id)
+		if err != nil && ctx.Err() != nil {
+			// Cancelled (shutdown) or out of time, possibly mid-RPC: that is the
+			// answer, not "prover unreachable".
+			return proverclient.ProofResult{}, ctx.Err()
+		}
 		if unreachable && !errors.Is(err, proverclient.ErrStoreUnavailable) {
 			unreachable = false
 			log.Printf("[prover] proof_id=%s prover reachable again", id)
@@ -130,7 +135,10 @@ func submitProofWithBackoffTiming(
 	retryBackoff time.Duration,
 ) (proverclient.ProofID, error) {
 	for {
-		id, err := p.SubmitProof(sigs)
+		id, err := p.SubmitProof(ctx, sigs)
+		if err != nil && ctx.Err() != nil {
+			return proverclient.ProofID{}, ctx.Err()
+		}
 		var invalid *proverclient.ErrInvalidInput
 		switch {
 		case err == nil:

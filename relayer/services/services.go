@@ -47,12 +47,16 @@ type TransactionHandler interface {
 // the relayer's own cadence, WaitProof is the blocking convenience for
 // one-shot CLI flows. Retry/timeout policy belongs to the caller — see
 // submitAndAwaitProof for the relay-side mapping of the error taxonomy.
+//
+// Every call takes the caller's context: the prover is a remote process, and a
+// call stuck on it must end when the relay loop is cancelled, not when the
+// client's own call timeout (longer than the shutdown drain) runs out.
 type Prover interface {
-	SubmitProof(sigs []proverclient.ValidatorSignature) (proverclient.ProofID, error)
+	SubmitProof(ctx context.Context, sigs []proverclient.ValidatorSignature) (proverclient.ProofID, error)
 	// MaxBucket is the largest bucket the engine can prove — the ceiling
 	// signature selection must respect.
 	MaxBucket() int
-	GetProof(id proverclient.ProofID) (proverclient.ProofJob, error)
+	GetProof(ctx context.Context, id proverclient.ProofID) (proverclient.ProofJob, error)
 	WaitProof(ctx context.Context, id proverclient.ProofID) (proverclient.ProofResult, error)
 }
 

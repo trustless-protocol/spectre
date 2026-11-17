@@ -176,7 +176,7 @@ func TestSubmitProof_SendsRealSignaturesAndReturnsTheID(t *testing.T) {
 	}}
 	c := newClient(t, f)
 
-	id, err := c.SubmitProof([]ValidatorSignature{
+	id, err := c.SubmitProof(context.Background(), []ValidatorSignature{
 		{Signature: []byte{1}, PublicKey: []byte{2}, SignedBytes: []byte{3}, Index: 6, Power: 1000, Active: true},
 		{Signature: []byte{4}, PublicKey: []byte{5}, SignedBytes: []byte{6}, Index: 11, Active: false},
 	})
@@ -217,7 +217,7 @@ func TestSubmitProof_ErrorsAreTheRelayersOwnSentinels(t *testing.T) {
 			f := &fakeProver{submit: func(*proverpb.SubmitProofRequest) (*proverpb.SubmitProofResponse, error) {
 				return nil, status.Error(tc.code, "boom")
 			}}
-			_, err := newClient(t, f).SubmitProof(nil)
+			_, err := newClient(t, f).SubmitProof(context.Background(), nil)
 			if err == nil || !tc.check(err) {
 				t.Fatalf("err = %v does not have the expected classification", err)
 			}
@@ -229,7 +229,7 @@ func TestSubmitProof_InvalidInputRecoversTheSlotAndReason(t *testing.T) {
 	f := &fakeProver{submit: func(*proverpb.SubmitProofRequest) (*proverpb.SubmitProofResponse, error) {
 		return nil, status.Error(codes.InvalidArgument, "invalid input at slot 3: signature does not verify")
 	}}
-	_, err := newClient(t, f).SubmitProof(nil)
+	_, err := newClient(t, f).SubmitProof(context.Background(), nil)
 	var inv *ErrInvalidInput
 	if !errors.As(err, &inv) || inv.Slot != 3 || inv.Reason != "signature does not verify" {
 		t.Fatalf("err = %v, want ErrInvalidInput{Slot: 3, Reason: signature does not verify}", err)
@@ -238,7 +238,7 @@ func TestSubmitProof_InvalidInputRecoversTheSlotAndReason(t *testing.T) {
 	f.submit = func(*proverpb.SubmitProofRequest) (*proverpb.SubmitProofResponse, error) {
 		return nil, status.Error(codes.InvalidArgument, "invalid input: no signatures provided")
 	}
-	_, err = newClient(t, f).SubmitProof(nil)
+	_, err = newClient(t, f).SubmitProof(context.Background(), nil)
 	if !errors.As(err, &inv) || inv.Slot != -1 || !strings.Contains(inv.Reason, "no signatures provided") {
 		t.Fatalf("err = %v, want a slot-less ErrInvalidInput", err)
 	}
@@ -249,7 +249,7 @@ func TestSubmitProof_ANegativeIndexIsRefusedBeforeItCanWrapAround(t *testing.T) 
 		t.Fatal("the request must not reach the prover")
 		return nil, nil
 	}}
-	_, err := newClient(t, f).SubmitProof([]ValidatorSignature{{Index: 1}, {Index: -1}})
+	_, err := newClient(t, f).SubmitProof(context.Background(), []ValidatorSignature{{Index: 1}, {Index: -1}})
 	var inv *ErrInvalidInput
 	if !errors.As(err, &inv) || inv.Slot != 1 {
 		t.Fatalf("err = %v, want ErrInvalidInput at slot 1", err)
@@ -260,7 +260,7 @@ func TestSubmitProof_ABadProofIDLengthIsAnError(t *testing.T) {
 	f := &fakeProver{submit: func(*proverpb.SubmitProofRequest) (*proverpb.SubmitProofResponse, error) {
 		return &proverpb.SubmitProofResponse{ProofId: []byte{1, 2, 3}}, nil
 	}}
-	if _, err := newClient(t, f).SubmitProof(nil); err == nil {
+	if _, err := newClient(t, f).SubmitProof(context.Background(), nil); err == nil {
 		t.Fatal("a 3-byte proof id was accepted")
 	}
 }
@@ -300,7 +300,7 @@ func TestGetProof_StatusesMapAndInFlightCarriesNoResult(t *testing.T) {
 		proverpb.JobStatus_JOB_STATUS_PROVING: StatusProving,
 	} {
 		f := &fakeProver{get: getReturning(&proverpb.GetProofResponse{Status: wire})}
-		job, err := newClient(t, f).GetProof(ProofID{1})
+		job, err := newClient(t, f).GetProof(context.Background(), ProofID{1})
 		if err != nil || job.Status != want || job.Result != nil {
 			t.Errorf("%v: job=%+v err=%v, want status %s and no result", wire, job, err, want)
 		}
@@ -309,7 +309,7 @@ func TestGetProof_StatusesMapAndInFlightCarriesNoResult(t *testing.T) {
 
 func TestGetProof_DoneDecodesTheFullProof(t *testing.T) {
 	f := &fakeProver{get: getReturning(&proverpb.GetProofResponse{Status: proverpb.JobStatus_JOB_STATUS_DONE, Result: goodResult(4)})}
-	job, err := newClient(t, f).GetProof(ProofID{1})
+	job, err := newClient(t, f).GetProof(context.Background(), ProofID{1})
 	if err != nil {
 		t.Fatalf("GetProof: %v", err)
 	}
@@ -357,7 +357,7 @@ func TestGetProof_NeverReturnsAMalformedProof(t *testing.T) {
 	for name, resp := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := &fakeProver{get: getReturning(resp)}
-			job, err := newClient(t, f).GetProof(ProofID{1})
+			job, err := newClient(t, f).GetProof(context.Background(), ProofID{1})
 			if err == nil {
 				t.Fatalf("accepted: %+v", job)
 			}
@@ -372,7 +372,7 @@ func TestGetProof_AnAnswerForAnotherProofIsRefused(t *testing.T) {
 	f := &fakeProver{get: func(int, *proverpb.GetProofRequest) (*proverpb.GetProofResponse, error) {
 		return &proverpb.GetProofResponse{ProofId: make([]byte, 32), Status: proverpb.JobStatus_JOB_STATUS_QUEUED}, nil
 	}}
-	if _, err := newClient(t, f).GetProof(ProofID{1}); err == nil {
+	if _, err := newClient(t, f).GetProof(context.Background(), ProofID{1}); err == nil {
 		t.Fatal("accepted a response for a different proof id")
 	}
 }
@@ -391,7 +391,7 @@ func TestGetProof_FailedIsAJobNotAnError(t *testing.T) {
 		f := &fakeProver{get: getReturning(&proverpb.GetProofResponse{
 			Status: proverpb.JobStatus_JOB_STATUS_FAILED, FailureClass: tc.wire, FailureCause: "deadline",
 		})}
-		job, err := newClient(t, f).GetProof(ProofID{1})
+		job, err := newClient(t, f).GetProof(context.Background(), ProofID{1})
 		if err != nil || job.Status != StatusFailed || job.Class != tc.want || job.Cause != "deadline" {
 			t.Errorf("wire class %v: job=%+v err=%v, want failed/%s", tc.wire, job, err, tc.want)
 		}
@@ -410,7 +410,7 @@ func TestGetProof_StoreErrorsAreTheRelayersOwnSentinels(t *testing.T) {
 		f := &fakeProver{get: func(int, *proverpb.GetProofRequest) (*proverpb.GetProofResponse, error) {
 			return nil, status.Error(tc.code, "x")
 		}}
-		if _, err := newClient(t, f).GetProof(ProofID{1}); !errors.Is(err, tc.is) {
+		if _, err := newClient(t, f).GetProof(context.Background(), ProofID{1}); !errors.Is(err, tc.is) {
 			t.Errorf("%v: err = %v, want errors.Is %v", tc.code, err, tc.is)
 		}
 	}
@@ -546,10 +546,111 @@ func TestClose_StopsLaterCallsInsteadOfPanicking(t *testing.T) {
 	if err := c.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, err := c.SubmitProof(nil); err == nil {
+	if _, err := c.SubmitProof(context.Background(), nil); err == nil {
 		t.Fatal("SubmitProof succeeded on a closed client")
 	}
 	if calls.Load() != 0 {
 		t.Errorf("the closed client still reached the prover (%d calls)", calls.Load())
+	}
+}
+
+// ---- caller context ----------------------------------------------------------
+
+// hangingProver accepts SubmitProof and GetProof and never answers them: the prover a
+// relayer meets when the connection is up but proverd is wedged.
+type hangingProver struct {
+	proverpb.UnimplementedProverServiceServer
+}
+
+func (hangingProver) Info(context.Context, *proverpb.InfoRequest) (*proverpb.InfoResponse, error) {
+	return infoWith(4)(1)
+}
+
+func (hangingProver) SubmitProof(ctx context.Context, _ *proverpb.SubmitProofRequest) (*proverpb.SubmitProofResponse, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (hangingProver) GetProof(ctx context.Context, _ *proverpb.GetProofRequest) (*proverpb.GetProofResponse, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func newHangingClient(t *testing.T) *Client {
+	t.Helper()
+	lis := bufconn.Listen(1 << 20)
+	gs := grpc.NewServer()
+	proverpb.RegisterProverServiceServer(gs, hangingProver{})
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.Stop)
+	conn, err := grpc.NewClient("passthrough:///prover.test",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// A call timeout far longer than the test: only the caller's context or Close can
+	// end a call.
+	c, err := New(ctx, conn, WithCallTimeout(time.Hour))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// On SIGTERM the relay loop cancels its context and gives its workers a drain budget
+// shorter than the call timeout. A call stuck on a wedged prover has to end with that
+// context, or shutdown reports a worker it could not stop (#594 item 4).
+func TestCalls_EndWithTheCallersContext(t *testing.T) {
+	c := newHangingClient(t)
+	calls := map[string]func(context.Context) error{
+		"SubmitProof": func(ctx context.Context) error { _, err := c.SubmitProof(ctx, nil); return err },
+		"GetProof":    func(ctx context.Context) error { _, err := c.GetProof(ctx, ProofID{1}); return err },
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(50*time.Millisecond, cancel)
+			done := make(chan error, 1)
+			go func() { done <- call(ctx) }()
+			var err error
+			select {
+			case err = <-done:
+			case <-time.After(2 * time.Second):
+				// Close (cleanup) ends the stuck call.
+				t.Fatal("the call outlived the caller's cancelled context")
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want the caller's context.Canceled", err)
+			}
+			if errors.Is(err, ErrStoreUnavailable) {
+				t.Fatalf("err = %v: a cancelled caller must not read as an unreachable prover", err)
+			}
+		})
+	}
+}
+
+// Close still ends a call made with a context that never ends on its own.
+func TestClose_EndsACallInFlight(t *testing.T) {
+	c := newHangingClient(t)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.GetProof(context.Background(), ProofID{1})
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("GetProof succeeded against a prover that never answers")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("GetProof still running after Close")
 	}
 }

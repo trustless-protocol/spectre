@@ -19,14 +19,14 @@ type proofClientFake struct {
 	waitCalls   int
 }
 
-func (f *proofClientFake) SubmitProof([]proverclient.ValidatorSignature) (proverclient.ProofID, error) {
+func (f *proofClientFake) SubmitProof(context.Context, []proverclient.ValidatorSignature) (proverclient.ProofID, error) {
 	f.submitCalls++
 	return f.submit(f.submitCalls)
 }
 
 func (*proofClientFake) MaxBucket() int { return 4 }
 
-func (f *proofClientFake) GetProof(id proverclient.ProofID) (proverclient.ProofJob, error) {
+func (f *proofClientFake) GetProof(_ context.Context, id proverclient.ProofID) (proverclient.ProofJob, error) {
 	f.getCalls++
 	return f.get(f.getCalls, id)
 }
@@ -203,5 +203,36 @@ func TestSubmitAndWaitProof_TransientFailureResubmits(t *testing.T) {
 	}
 	if fake.submitCalls != 2 || fake.waitCalls != 2 {
 		t.Fatalf("SubmitProof/WaitProof calls = %d/%d, want 2/2", fake.submitCalls, fake.waitCalls)
+	}
+}
+
+// wedgedProver accepts a submit and never answers a poll until the caller's
+// context ends, then fails the way the real client does when the transport gives
+// up: as an unreachable prover.
+type wedgedProver struct{ proofClientFake }
+
+func (*wedgedProver) GetProof(ctx context.Context, _ proverclient.ProofID) (proverclient.ProofJob, error) {
+	<-ctx.Done()
+	return proverclient.ProofJob{}, proverclient.ErrStoreUnavailable
+}
+
+// Shutdown cancels the relay context; a poll stuck on the prover must end with it,
+// and say so, rather than look like an outage to wait out (#594 item 4).
+func TestSubmitAndAwaitProof_EndsWithTheRelayContext(t *testing.T) {
+	p := &wedgedProver{proofClientFake{submit: func(int) (proverclient.ProofID, error) { return proverclient.ProofID{1}, nil }}}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	done := make(chan error, 1)
+	go func() {
+		_, err := submitAndAwaitProofWithTiming(ctx, p, nil, time.Millisecond, time.Millisecond)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the poll outlived the cancelled relay context")
 	}
 }
