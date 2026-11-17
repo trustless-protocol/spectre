@@ -127,13 +127,14 @@ returned by `MISBEHAVIOUR_SUBMITTER_ROLE()` to the watcher address.
 
 ## 4. Generate and inspect calldata
 
-Proof generation is expensive. A dry-run does not read either private key. Set
-the prover directory and generate calldata first. These steps assume the
-release binary was built and verified during deployment with
-`go build -o relayer ./cmd`:
+Proof generation is expensive. A dry-run does not read either private key. Point
+the relayer at the prover service (`proverd` from the spectre-prover repository,
+loaded with the keys that pair with the deployed verifier) and generate calldata
+first. These steps assume the release binary was built and verified during
+deployment with `go build -o relayer ./cmd`:
 
 ```bash
-export PROVER_BIN_DIR='./bin'
+export PROVER_ADDR='127.0.0.1:50060'   # host:port of proverd
 
 cd relayer
 ./relayer submit-misbehaviour \

@@ -13,7 +13,7 @@ import { Groth16Verifier_N4 } from "contracts/verifiers/Groth16Verifier_N4.sol";
 ///         prover on the proof layout: `Ar || Bs || Krs (256 B) || C0 || C1 (2 * 64 B) || PoK (64 B)`
 ///         = 448 bytes, two BSB22 commitments and one folded proof of knowledge.
 ///
-///         The proof comes from the smoke test of `relayer/prover/cmd`, written by
+///         The proof comes from the smoke test of spectre-prover's `cmd/setup-circuits`, written by
 ///         `scripts/solidity/build-prover-artifacts.sh` to `.artifacts/solidity/prover/onchain_fixture_n4.json`
 ///         together with the verifier. Both are git-ignored and belong to one randomized setup, so the
 ///         fixture carries the SHA-256 of its verifier: with no fixture, or one of another verifier, the

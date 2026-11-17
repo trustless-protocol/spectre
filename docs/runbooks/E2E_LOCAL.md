@@ -130,24 +130,19 @@ Run every command from the repository root unless a step says otherwise.
 just build-prover-artifacts
 ```
 
-This builds bucket N=4, the only bucket the local single-validator chain needs, and records which
-proving key belongs to which verifier. Step 3 checks that record (see
-[Prover key and verifier must be a pair](#prover-key-and-verifier-must-be-a-pair)), so do not
-generate the artifacts with `go run ./prover/cmd` directly. A chain with more signers needs a
+It runs the setup tool of the spectre-prover checkout (`PROVER_REPO`, default `../prover`). This
+builds bucket N=4, the only bucket the local single-validator chain needs, puts the keys in
+`$PROVER_REPO/bin/n4/`, and records which proving key belongs to which verifier. Step 3 checks
+that record (see [Prover key and verifier must be a pair](#prover-key-and-verifier-must-be-a-pair)),
+so do not generate the artifacts with spectre-prover's `cmd/setup-circuits` directly. A chain with more signers needs a
 larger bucket: a signer count with no bucket makes `SignatureVerifier.verifyBatchProof` revert
 `UnknownBucket(N)`.
 
-**Step 2.** Build the relayer binary. The default CPU build is pure Go and needs no
-native library; see [gnark forks](../../README.md#gnark-forks).
+**Step 2.** Build the relayer binary. It is pure Go and links no prover code: it reaches the
+prover over gRPC (see [Prover service](../../README.md#prover-service)).
 
 ```bash
 (cd relayer && go build -o relayer ./cmd)
-```
-
-GPU build:
-
-```bash
-(cd relayer && go build -tags=icicle -o relayer ./cmd)
 ```
 
 **Step 3.** Start Ethereum first and wait until the beacon node finalizes. Beacon RPC is pinned
@@ -212,17 +207,15 @@ cd relayer
 ./relayer create-clients-eth    --config config.json --trust-level 2/3
 ```
 
-**Step 6.** Start the bi-directional relay loop. Use the SAME config the steps above patched:
+**Step 6.** Start the prover, then the bi-directional relay loop. `run_prover.sh` builds `proverd`
+from the spectre-prover checkout and serves the keys of Step 1 on `127.0.0.1:50060`, the
+`PROVER_ADDR` in `relayer/.env`; leave it running in its own terminal. GPU proving is a prover
+setting (see the spectre-prover README). Use the SAME config the steps above patched:
 `deploy_eth_contracts.sh` and create-clients-* write into `config.json`.
 
 ```bash
+./scripts/local/run_prover.sh            # from the repository root, in another terminal
 ./relayer start --config config.json
-```
-
-GPU run:
-
-```bash
-./relayer start --config config.json --gpu-prove
 ```
 
 Multiple Cosmos sources: ONE PROCESS PER SOURCE. The relayer refuses a config that declares more
@@ -366,7 +359,8 @@ cd relayer
 ./relayer create-clients-eth --config config.json --trust-level 2/3
 ```
 
-**Step 6.** Relay both directions. Before this (and before the first packet), confirm the
+**Step 6.** Relay both directions, with the prover running (`./scripts/local/run_prover.sh`, as in
+Step 6 of the Ethereum flow). Before this (and before the first packet), confirm the
 verifier now registered on the L2 is the one `pk.bin` was set up with; a mismatch prints a
 warning and exits 1 instead of letting packets re-queue forever.
 
@@ -465,7 +459,8 @@ counterparty mismatch.
 ./relayer create-clients-eth --config config.json --trust-level 2/3
 ```
 
-**Step 6.** Relay both directions.
+**Step 6.** Relay both directions, with the prover running (`./scripts/local/run_prover.sh`, as in
+Step 6 of the Ethereum flow).
 
 ```bash
 ./relayer start --config config.json
@@ -545,7 +540,8 @@ cd relayer && go build -o relayer ./cmd
     --trust-level 2/3
 ```
 
-**Step 6.** Relay.
+**Step 6.** Relay, with the prover running (`./scripts/local/run_prover.sh`, as in Step 6 of the
+Ethereum flow).
 
 ```bash
 ./relayer start --config config.json
@@ -1000,33 +996,30 @@ are accepted by every subcommand. The flag takes precedence over the variable.
 - **Failed commands.** cobra prints the usage text as plain lines. The error is
   logged once at `fatal`, URLs cut to scheme and host. Alert on the `fatal`
   line.
-- **gnark.** gnark has its own logger, which by default prints three console
-  lines on stdout for every proof. The relayer routes it through the same
-  stream. These lines read `[gnark] <message>`, carry `"component":"gnark"` and
-  no `caller`, and keep gnark's own fields under a `gnark` key (`took` is in
-  milliseconds), so they cannot shadow `level` or `msg`. The per-proof lines are
-  `debug`; a warning or an error from gnark keeps its level.
+- **Prover.** The relayer logs `[prover] connected addr=... bucket=... vk_digest=...` when it
+  reaches the prover, and a warning when it resubmits a proof. The proving itself, and gnark's
+  lines, are in the `proverd` log.
 
 ## Prover key and verifier must be a pair
 
 Every Cosmos → EVM update (`updateApplicationState`, `updateConsensusState`) carries a
-Groth16 proof made with `relayer/bin/n4/pk.bin` and checked by the
+Groth16 proof made with the prover's `n4/pk.bin` (`$PROVER_REPO/bin/n4/` by default) and checked by the
 `Groth16Verifier_N4` registered in `SignatureVerifier.buckets(4)` on the destination
 chain (L1 or L2). The two come from one `scripts/solidity/build-prover-artifacts.sh`
 run. If they are from different setups nothing fails at deploy or at send time:
 the packet is accepted on Cosmos and the relayer then logs `ProofVerificationFailed()` on
 every attempt and re-queues it forever. `pk.bin` is git-ignored and cannot be recovered
-once lost; a set generated elsewhere (for example with `go run ./prover/cmd <dir>`) is a
-different setup, even though it looks identical.
+once lost; a set generated elsewhere (for example with spectre-prover's `cmd/setup-circuits <dir>`)
+is a different setup, even though it looks identical.
 
 `scripts/local/check_prover_pairing.sh` checks this and exits 1 with a warning banner:
 
 ```bash
 # Before deploying: r1cs/pk/vk/verifier on disk are the set that
 # build-prover-artifacts.sh published together (.artifacts/solidity/prover/provenance.json).
-# r1cs/pk/vk are read from where the relayer will load them: PROVER_BIN_DIR from the
-# environment, else from relayer/.env, else ./bin (relative to relayer/; --relayer-dir
-# overrides) -- not blindly from relayer/bin.
+# r1cs/pk/vk are read from where proverd will load them: PROVER_BIN_DIR from the
+# environment, else ./bin in the spectre-prover checkout (PROVER_REPO, default ../prover).
+# The script reads keys on this disk, so it cannot check a prover on another machine.
 # deploy_eth_contracts.sh and deploy_l2_contracts.sh already run this and stop on a mismatch.
 ./scripts/local/check_prover_pairing.sh
 
@@ -1046,6 +1039,8 @@ profile). See the `ProofVerificationFailed()` row in the L2 [Failure modes](#fai
 | Symptom | Cause |
 |---|---|
 | `not signed: operator spending cap exceeded` | Fee or gas above a [spending cap](#spending-caps). `WARN ... atomic batch`: an update + packets tx, resent apart; nothing to do. `ERROR`: raise the cap, or wait for fees to fall; packets stay queued, path retried after 1 min, doubling to 15 min. |
+| `failed to reach prover: prover at <addr> did not answer` at startup | Nothing serves the prover API at `PROVER_ADDR`: start `./scripts/local/run_prover.sh`, or fix the address (`host:port`, no `http://`). |
+| `malformed proof: commitments has 2 elements, want 4` | The prover predates the two-commitment circuit. Update spectre-prover, regenerate the artifacts, and redeploy the verifier. |
 | `would revert ... not broadcast, no gas spent` | The pre-flight `eth_call` reverts. The packet is held after the drop; `relayer status` lists it. |
 | `endpoint reported chain id X but this process signs for Y` | The EVM RPC now answers another chain. Fix the RPC; nothing is signed meanwhile. |
 | `signer lock: ... is owned by uid N` / `has mode` / `is a symlink` | Someone else created or opened `/tmp/spectre-relayer-<uid>`. Remove it (as its owner or root). |
@@ -1058,7 +1053,7 @@ profile). See the `ProofVerificationFailed()` row in the L2 [Failure modes](#fai
 | `only N valid attestor signatures` or `only N attestor frontiers available` | Fewer than the configured threshold of endpoints answered with a valid signature/frontier. The relayer queries endpoints concurrently, so one failed endpoint is tolerated whenever the remaining endpoints still satisfy the threshold; check every endpoint address, immutable index and daemon health. |
 | `L2 block N could not be built (...); built at M, the next lower attestor frontier` | The threshold could not sign block N. The line lists each attestor's frontier: one far above the rest reports blocks its replica cannot sign, so check it. Otherwise this relayer's L2 RPC lags the attestors. Packets above M wait for the next update. |
 | `updateApplicationState` reverts, ~82k gas, no revert string | The relayer's signer lacks the ICS26Router relayer role on the L2. `cast run <tx>` shows `canCall(...) → false`; funding the address does not help. |
-| `updateApplicationState` / `updateConsensusState` reverts with `ProofVerificationFailed()` on every attempt; packet re-queued forever | `relayer/bin/n4/pk.bin` is not from the same setup as the `Groth16Verifier_N4` registered on that chain (typically `pk.bin` was lost and a new set was generated, or the contracts predate a regeneration). Run `./scripts/local/check_prover_pairing.sh --rpc <evm-rpc>`; fix per [Prover key and verifier must be a pair](#prover-key-and-verifier-must-be-a-pair). |
+| `updateApplicationState` / `updateConsensusState` reverts with `ProofVerificationFailed()` on every attempt; packet re-queued forever | The prover's `n4/pk.bin` is not from the same setup as the `Groth16Verifier_N4` registered on that chain (typically `pk.bin` was lost and a new set was generated, or the contracts predate a regeneration). Run `./scripts/local/check_prover_pairing.sh --rpc <evm-rpc>`; fix per [Prover key and verifier must be a pair](#prover-key-and-verifier-must-be-a-pair). |
 | Send fails: `timeout exceeds the maximum expected value` | Sent without `--absolute-timeouts`, so the CLI writes `timeout_timestamp` in nanoseconds while IBC v2 reads seconds. |
 | `eth_getProof failed: historical state ... is not available` | The Ethereum light client on Cosmos is behind, so the execution node has pruned the state it trusts. Stop the relayer that uses this Cosmos signer, run `./relayer update-eth-client --config config.json`, then restart it. The command prints the resulting `latest_slot` and `latest_execution_block_number`; if it says the client is already current, the stale proof has another cause. |
 | Ack fails: `unknown field account_proof, expected one of key, value, proof` | The L2 membership proof was built in the Ethereum L1 shape. The L2 client wants a bare `EvmStorageProof`. See [docs/runbooks/L2_CLIENTS.md](L2_CLIENTS.md). |

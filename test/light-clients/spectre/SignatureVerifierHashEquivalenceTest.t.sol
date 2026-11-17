@@ -28,7 +28,7 @@ contract SignatureVerifierHashHarness is SignatureVerifier {
 /// against an independent in-test reference. The production `_hashWitness`
 /// builds PrefixHead with low-level mstore/mcopy; the reference re-derives the
 /// same bytes via `abi.encodePacked`, so any drift in offsets, the round bytes, or per-slot packing is caught
-/// Solidity-vs-Solidity. The off-chain Go path (relayer/prover/witness/witness.go) and the in-circuit commit are
+/// Solidity-vs-Solidity. The off-chain Go path (spectre-prover's witness/witness.go) and the in-circuit commit are
 /// cross-checked
 /// separately via test.IsSolved.
 contract SignatureVerifierHashEquivalenceTest is Test {
