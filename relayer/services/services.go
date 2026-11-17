@@ -6,8 +6,7 @@ import (
 	"log"
 	spectreContract "relayer/bindings/SpectreClient"
 	client "relayer/client"
-	"relayer/prover"
-	"relayer/prover/witness"
+	"relayer/proverclient"
 	"time"
 
 	channeltypesv2 "github.com/cosmos/ibc-go/v10/modules/core/04-channel/v2/types"
@@ -43,18 +42,18 @@ type TransactionHandler interface {
 	CosmosSignerAddress() (string, error)
 }
 
-// Prover is the async proof surface implemented by *prover.Service: submit
+// Prover is the async proof surface implemented by *proverclient.Service: submit
 // returns a deterministic ProofID immediately, GetProof reads the outcome on
 // the relayer's own cadence, WaitProof is the blocking convenience for
 // one-shot CLI flows. Retry/timeout policy belongs to the caller — see
 // submitAndAwaitProof for the relay-side mapping of the error taxonomy.
 type Prover interface {
-	SubmitProof(sigs []witness.ValidatorSignature) (prover.ProofID, error)
+	SubmitProof(sigs []proverclient.ValidatorSignature) (proverclient.ProofID, error)
 	// MaxBucket is the largest bucket the engine can prove — the ceiling
 	// signature selection must respect.
 	MaxBucket() int
-	GetProof(id prover.ProofID) (prover.ProofJob, error)
-	WaitProof(ctx context.Context, id prover.ProofID) (prover.ProofResult, error)
+	GetProof(id proverclient.ProofID) (proverclient.ProofJob, error)
+	WaitProof(ctx context.Context, id proverclient.ProofID) (proverclient.ProofResult, error)
 }
 
 // Services holds the shared pieces the chain adapters reuse: the Worker (tx

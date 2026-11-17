@@ -19,7 +19,7 @@ import (
 	"math/big"
 	spectreContract "relayer/bindings/SpectreClient"
 	relayerclient "relayer/client"
-	"relayer/prover/witness"
+	"relayer/proverclient"
 	"sort"
 	"time"
 
@@ -82,7 +82,7 @@ func getPinnedCosmosValidatorSet(stdCtx context.Context, ctx EVMEndpoint) (pinne
 // set. Signers outside the pinned set contribute zero. The measurement is
 // per-commit: a pinned validator that merely missed this one block counts as
 // zero, which makes the rotation trigger conservative (fires early, not late).
-func pinnedOverlapPower(candidates []witness.ValidatorSignature, pinnedSet pinnedCosmosValidatorSet) int64 {
+func pinnedOverlapPower(candidates []proverclient.ValidatorSignature, pinnedSet pinnedCosmosValidatorSet) int64 {
 	powerByPubkey := pinnedSet.powerByPubkey()
 	var overlap int64
 	for _, candidate := range candidates {
@@ -143,15 +143,15 @@ func ethLatestHeaderTimestampNanos(stdCtx context.Context, ctx EVMEndpoint, fetc
 }
 
 func selectSignaturesForPinnedSet(
-	candidates []witness.ValidatorSignature,
+	candidates []proverclient.ValidatorSignature,
 	pinnedSet pinnedCosmosValidatorSet,
 	maxBucket int,
-) ([]witness.ValidatorSignature, error) {
+) ([]proverclient.ValidatorSignature, error) {
 	powerByPubkey := pinnedSet.powerByPubkey()
-	selected := make([]witness.ValidatorSignature, 0, len(candidates))
+	selected := make([]proverclient.ValidatorSignature, 0, len(candidates))
 	var pinnedAccum int64
 
-	pinnedCandidates := make([]witness.ValidatorSignature, 0, len(candidates))
+	pinnedCandidates := make([]proverclient.ValidatorSignature, 0, len(candidates))
 	for _, candidate := range candidates {
 		if powerByPubkey[bytesToBytes32(candidate.PublicKey)] == 0 {
 			continue

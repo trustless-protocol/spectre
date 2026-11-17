@@ -12,8 +12,7 @@ import (
 
 	updateclientContract "relayer/bindings/UpdateClient"
 	relayerclient "relayer/client"
-	"relayer/prover"
-	"relayer/prover/witness"
+	"relayer/proverclient"
 
 	cmted25519 "github.com/cometbft/cometbft/crypto/ed25519"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
@@ -52,7 +51,7 @@ func TestMisbehaviourEvidenceFromCandidates_DetectsPinnedSetEquivocation(t *test
 	header1 := misbehaviourHeaderCandidate{
 		height:    42,
 		blockHash: [32]byte{0xAA},
-		candidates: []witness.ValidatorSignature{
+		candidates: []proverclient.ValidatorSignature{
 			{Index: 0, PublicKey: pubkey0[:], Power: 40, Active: true},
 			{Index: 1, PublicKey: pubkey1[:], Power: 35, Active: true},
 		},
@@ -60,7 +59,7 @@ func TestMisbehaviourEvidenceFromCandidates_DetectsPinnedSetEquivocation(t *test
 	header2 := misbehaviourHeaderCandidate{
 		height:    42,
 		blockHash: [32]byte{0xBB},
-		candidates: []witness.ValidatorSignature{
+		candidates: []proverclient.ValidatorSignature{
 			{Index: 0, PublicKey: pubkey0[:], Power: 40, Active: true},
 			{Index: 2, PublicKey: pubkey2[:], Power: 25, Active: true},
 			{Index: 1, PublicKey: pubkey1[:], Power: 35, Active: true},
@@ -96,7 +95,7 @@ func TestMisbehaviourEvidenceFromCandidates_IgnoresConflictsWithoutPinnedQuorum(
 	header1 := misbehaviourHeaderCandidate{
 		height:    99,
 		blockHash: [32]byte{0xAA},
-		candidates: []witness.ValidatorSignature{
+		candidates: []proverclient.ValidatorSignature{
 			{Index: 0, PublicKey: pubkey0[:], Power: 40, Active: true},
 			{Index: 1, PublicKey: pubkey1[:], Power: 35, Active: true},
 		},
@@ -104,7 +103,7 @@ func TestMisbehaviourEvidenceFromCandidates_IgnoresConflictsWithoutPinnedQuorum(
 	header2 := misbehaviourHeaderCandidate{
 		height:    99,
 		blockHash: [32]byte{0xBB},
-		candidates: []witness.ValidatorSignature{
+		candidates: []proverclient.ValidatorSignature{
 			{Index: 0, PublicKey: pubkey0[:], Power: 40, Active: true},
 		},
 	}
@@ -123,9 +122,9 @@ func TestMisbehaviourBatchProof_BuildsPinnedMetadata(t *testing.T) {
 		votingPowers: []uint64{50, 50},
 		totalPower:   100,
 	}
-	headerProof := prover.ProofResult{
+	headerProof := proverclient.ProofResult{
 		Bucket: 2,
-		PaddedSigs: []witness.ValidatorSignature{
+		PaddedSigs: []proverclient.ValidatorSignature{
 			{Index: 7, PublicKey: pubkey1[:], Active: true},
 			{Index: 0, PublicKey: make([]byte, 32), Active: false},
 		},

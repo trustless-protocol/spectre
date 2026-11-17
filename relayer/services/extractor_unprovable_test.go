@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	relayerclient "relayer/client"
-	"relayer/prover/witness"
+	"relayer/proverclient"
 
 	cmted25519 "github.com/cometbft/cometbft/crypto/ed25519"
 
@@ -92,7 +92,7 @@ func TestExtractValidatorSignatures_SkipsSignerTheCircuitRejects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractValidatorSignatures: %v", err)
 	}
-	for _, s := range append(append([]witness.ValidatorSignature{}, got.Candidates...), got.Signatures...) {
+	for _, s := range append(append([]proverclient.ValidatorSignature{}, got.Candidates...), got.Signatures...) {
 		if s.Index == 0 {
 			t.Fatal("the validator the circuit rejects was kept")
 		}
@@ -163,15 +163,15 @@ func TestReportedKeys_ClearsAtTheBound(t *testing.T) {
 
 // rekeyWithDummyKey gives validator idx the public padding key of (bucket, slot)
 // and signs its vote with it. The seed format mirrors witness.dummySeedFmt; the
-// test checks witness.DummyKeySlot recognises the key, so a format change fails
+// test checks proverclient.DummyKeySlot recognises the key, so a format change fails
 // loudly instead of silently testing nothing.
 func rekeyWithDummyKey(t *testing.T, lb *relayerclient.LightBlock, chainID string, idx, bucket, slot int) cmted25519.PubKey {
 	t.Helper()
 	seed := sha256.Sum256(fmt.Appendf(nil, "spectre-dummy-seed|bucket=%d|slot=%d", bucket, slot))
 	priv := ed25519.NewKeyFromSeed(seed[:])
 	cmtPub := cmted25519.PubKey(priv.Public().(ed25519.PublicKey))
-	if b, s, ok := witness.DummyKeySlot(cmtPub.Bytes()); !ok || b != bucket || s != slot {
-		t.Fatalf("witness.DummyKeySlot does not recognise the bucket %d slot %d key: (%d, %d, %v)", bucket, slot, b, s, ok)
+	if b, s, ok := proverclient.DummyKeySlot(cmtPub.Bytes()); !ok || b != bucket || s != slot {
+		t.Fatalf("proverclient.DummyKeySlot does not recognise the bucket %d slot %d key: (%d, %d, %v)", bucket, slot, b, s, ok)
 	}
 	commit := lb.SignedHeader.Commit
 	lb.ValSet.Validators[idx].PubKey = cmtPub

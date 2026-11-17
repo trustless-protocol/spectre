@@ -58,7 +58,7 @@ func registerLogFlags(cmd *cobra.Command) {
 
 // resolveLogSettings reads --log-level and --log-format from args, falling back to
 // the environment and then to info and auto. The flag wins over the variable, as
-// --gpu-prove does over GPU_PROVE.
+// --prover-addr does over PROVER_ADDR.
 //
 // It never fails. A logging knob that stops the relayer from starting is worse
 // than the verbosity it was meant to set, so an unusable value is dropped, the

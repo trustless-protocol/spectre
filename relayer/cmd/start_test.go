@@ -26,10 +26,10 @@ func TestStart(t *testing.T) {
 	// point of the PR was absent while its helper tests stayed green.
 	//
 	// This drives the real cobra command instead of the helper, which is the only
-	// shape that can catch it. Start is expected to FAIL here -- the prover bin
-	// directory does not exist -- and that is fine: the stamp happens after config
-	// validation and before the prover load, so the prefix must already be set by
-	// the time the error comes back.
+	// shape that can catch it. Start is expected to FAIL here -- nothing listens on the
+	// prover address -- and that is fine: the stamp happens after config validation
+	// and before the prover dial, so the prefix must already be set by the time the
+	// error comes back.
 	t.Run("stamps the relay path before it can fail", func(t *testing.T) {
 		origFlags, origPrefix, origOut := log.Flags(), log.Prefix(), log.Writer()
 		t.Cleanup(func() {
@@ -37,7 +37,6 @@ func TestStart(t *testing.T) {
 			log.SetPrefix(origPrefix)
 			log.SetOutput(origOut)
 		})
-		restoreGnarkLogger(t)
 		log.SetOutput(&bytes.Buffer{})
 		log.SetPrefix("")
 
@@ -75,16 +74,18 @@ func TestStart(t *testing.T) {
 		// the fixture went stale, not the ordering. The endpoint probes behind the
 		// gate tolerate an address that does not answer, so nothing here has to run.
 		t.Setenv("COSMOS_CHAIN_ID", "cosmoshub-1")
-		// Point the prover somewhere that cannot load, so the command stops right
-		// after the stamp rather than trying to reach a chain.
-		t.Setenv("PROVER_BIN_DIR", filepath.Join(dir, "no-such-bin"))
+		// Point the prover at an address nothing listens on, so the command stops
+		// right after the stamp rather than trying to reach a chain. The budget is
+		// shortened so the test does not wait out the production 30 seconds.
+		t.Setenv("PROVER_ADDR", "127.0.0.1:1")
+		shortenProverDialBudget(t)
 
 		core, logs := observer.New(zapcore.InfoLevel)
 		command := Start(zap.New(core))
-		// --gpu-prove=false selects the CPU backend, which resolves fine and makes
-		// Start log one line through zap between the stamp and the prover failure --
-		// otherwise the zap half has nothing observable to assert on here.
-		command.SetArgs([]string{"--config", configPath, "--gpu-prove=false"})
+		// Dialling the prover makes Start log one line through zap between the stamp
+		// and the prover failure -- otherwise the zap half has nothing observable to
+		// assert on here.
+		command.SetArgs([]string{"--config", configPath})
 		command.SetOut(&bytes.Buffer{})
 		command.SetErr(&bytes.Buffer{})
 		err = command.Execute()
@@ -150,7 +151,6 @@ func TestStart(t *testing.T) {
 			log.SetPrefix(origPrefix)
 			log.SetOutput(origOut)
 		})
-		restoreGnarkLogger(t)
 		log.SetOutput(&bytes.Buffer{})
 
 		// From a scratch directory: checkLegacyStateLayout looks for the previous
@@ -184,7 +184,7 @@ func TestStart(t *testing.T) {
 
 		core, logs := observer.New(zapcore.InfoLevel)
 		command := Start(zap.New(core))
-		command.SetArgs([]string{"--config", configPath, "--gpu-prove=false"})
+		command.SetArgs([]string{"--config", configPath})
 		command.SetOut(&bytes.Buffer{})
 		command.SetErr(&bytes.Buffer{})
 		err = command.Execute()
@@ -238,7 +238,8 @@ func TestStart(t *testing.T) {
 		t.Setenv("ETH_PRIVATE_KEY", testKey)
 		t.Setenv("COSMOS_PRIVATE_KEY", testKey)
 		setSpendingCaps(t)
-		t.Setenv("PROVER_BIN_DIR", filepath.Join(dir, "no-such-bin"))
+		t.Setenv("PROVER_ADDR", "127.0.0.1:1")
+		shortenProverDialBudget(t)
 
 		command := Start(zap.NewNop())
 		command.SetArgs([]string{"--config", configPath})

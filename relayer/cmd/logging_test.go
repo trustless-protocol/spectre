@@ -7,9 +7,7 @@ import (
 	"log"
 	"strings"
 	"testing"
-	"time"
 
-	gnarklogger "github.com/consensys/gnark/logger"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -19,16 +17,6 @@ import (
 
 func envOf(m map[string]string) func(string) string {
 	return func(k string) string { return m[k] }
-}
-
-// restoreGnarkLogger puts gnark's global logger back when the test ends. stampRelayPath
-// installs the bridge, which also takes gnark's logger, and the relayer never undoes it;
-// a test that reaches it would otherwise leave its own logger in place for every test
-// after it.
-func restoreGnarkLogger(t *testing.T) {
-	t.Helper()
-	previous := gnarklogger.Logger()
-	t.Cleanup(func() { gnarklogger.Set(previous) })
 }
 
 func TestResolveLogSettings(t *testing.T) {
@@ -63,7 +51,7 @@ func TestResolveLogSettings(t *testing.T) {
 		// them may be mistaken for ours or swallow ours.
 		{
 			name:       "other flags, with values, do not disturb it",
-			args:       []string{"start", "--config", "c.json", "--gpu-prove", "--log-level", "warn", "--benchmark"},
+			args:       []string{"start", "--config", "c.json", "--prover-addr", "127.0.0.1:50060", "--log-level", "warn", "--benchmark"},
 			wantLevel:  zapcore.WarnLevel,
 			wantFormat: logFormatJSON,
 		},
@@ -252,56 +240,5 @@ func TestStdlibLinesCarryALevelInJSON(t *testing.T) {
 	info := lineOf(t, &buf)
 	if info["level"] != "info" || info["msg"] != "[BatchBuilder] Flushing eth batch: 1 packets" {
 		t.Fatalf("got level=%v msg=%v, want an unmarked line to be info and untouched", info["level"], info["msg"])
-	}
-}
-
-// gnark prints three console lines on stdout for every proof, outside everything above.
-// Through the bridge they are one more JSON line each: a level, the relay path, and gnark's
-// own fields kept apart from the keys a viewer reads. At the default level the per-proof
-// ones are not there at all.
-func TestGnarkLinesCarryALevelInJSON(t *testing.T) {
-	restoreGnarkLogger(t)
-
-	var buf bytes.Buffer
-	l := newLogger(logSettings{level: zapcore.DebugLevel, format: logFormatJSON}, zapcore.AddSync(&buf))
-	t.Cleanup(logbridge.Install(l.With(zap.String(relayPathLogField, "cosmos<->eth/cosmoshub-1"))))
-
-	g := gnarklogger.Logger()
-	g.Debug().Str("curve", "bn254").Str("backend", "groth16").Int("nbConstraints", 878769).
-		Dur("took", 3228*time.Millisecond).Msg("prover done")
-
-	line := lineOf(t, &buf)
-	if line["level"] != "debug" || line["msg"] != "[gnark] prover done" {
-		t.Fatalf("got level=%v msg=%v, want debug and the gnark message", line["level"], line["msg"])
-	}
-	if line[relayPathLogField] != "cosmos<->eth/cosmoshub-1" || line["component"] != "gnark" {
-		t.Errorf("relay_path=%v component=%v, want the relay path and gnark", line[relayPathLogField], line["component"])
-	}
-	if _, present := line["caller"]; present {
-		t.Errorf("caller = %v: a gnark line has no call site to name", line["caller"])
-	}
-	inner, _ := line["gnark"].(map[string]any)
-	if inner["curve"] != "bn254" || inner["backend"] != "groth16" ||
-		inner["nbConstraints"] != float64(878769) || inner["took"] != float64(3228) {
-		t.Errorf("gnark's fields = %v, want curve, backend, nbConstraints and took (ms) under \"gnark\"", line["gnark"])
-	}
-
-	// A real gnark message at a level that matters keeps it: the warning is what must not
-	// be lost to the filtering that hides the per-proof lines.
-	buf.Reset()
-	g.Warn().Msg("circuit has unconstrained inputs")
-	if warn := lineOf(t, &buf); warn["level"] != "warn" || warn["msg"] != "[gnark] circuit has unconstrained inputs" {
-		t.Errorf("a gnark warning arrived as level=%v msg=%v", warn["level"], warn["msg"])
-	}
-
-	// At the default level the per-proof chatter is gone and the warning is not.
-	buf.Reset()
-	quiet := newLogger(logSettings{level: zapcore.InfoLevel, format: logFormatJSON}, zapcore.AddSync(&buf))
-	t.Cleanup(logbridge.Install(quiet))
-	g = gnarklogger.Logger()
-	g.Debug().Msg("prover done")
-	g.Warn().Msg("circuit has unconstrained inputs")
-	if got := strings.Count(buf.String(), "\n"); got != 1 || !strings.Contains(buf.String(), "unconstrained") {
-		t.Fatalf("at info level want only the warning, got:\n%s", buf.String())
 	}
 }

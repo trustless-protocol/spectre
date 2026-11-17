@@ -172,19 +172,18 @@ func SubmitMisbehaviour(logger *zap.Logger) *cobra.Command {
 				defer releaseSignerLock()
 			}
 
-			binDir := envOrDefault("PROVER_BIN_DIR", "./bin")
-			proverEngine, err := buildProverService(cmd, binDir)
+			proverSvc, err := dialProver(cmd.Context(), cmd, logger)
 			if err != nil {
 				return err
 			}
-			defer proverEngine.Stop()
+			defer proverSvc.Close()
 
 			svc, evidenceDeps, cleanup, err := buildCosmosToEthSource(
 				logger,
 				cfg.CosmosToEthConfig,
 				cfg.EthToCosmosConfig,
 				cfg.BatchConfig,
-				proverEngine,
+				proverSvc,
 				txHandler,
 				buildCosmosToEthSourceOptions{
 					ids:         effectiveRelayIDs(cfg.CosmosToEthConfig),
@@ -220,7 +219,7 @@ func SubmitMisbehaviour(logger *zap.Logger) *cobra.Command {
 	cmd.Flags().String(flagConfigPath, "config.json", "path to JSON config file")
 	cmd.Flags().String(flagEvidence, "", "path to ibc.lightclients.tendermint.v1.Misbehaviour JSON evidence")
 	cmd.Flags().Bool(flagDryRun, false, "generate proofs and print transaction calldata without submitting")
-	cmd.Flags().Bool(flagGPUProve, false, "use the ICICLE GPU proof backend")
+	registerProverFlag(cmd)
 	_ = cmd.MarkFlagRequired(flagEvidence)
 	return cmd
 }
