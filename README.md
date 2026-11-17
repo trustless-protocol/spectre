@@ -76,6 +76,9 @@ covers building and running it. In this repository:
   `just build-prover-artifacts` published.
 - `scripts/check-prover-proto-sync.sh` checks that the API copy the relayer
   builds from (`relayer/proverclient/proverpb/proto`) matches spectre-prover's.
+- `scripts/check-prover-copies-sync.sh` checks the relayer's copies of
+  spectre-prover's `CheckCircuitEncoding` and padding-key derivation.
+  `just check-prover-sync` runs both.
 
 spectre-prover pins two private forks, `decentrio/gnark` and
 `decentrio/ecip-gnark`, which the Go proxy and the checksum database cannot

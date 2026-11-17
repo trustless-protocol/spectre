@@ -122,6 +122,15 @@ jobs:
           token: ${{ secrets.SUBMODULE_TOKEN }}
           path: spectre-prover
 
+      # The relayer vendors spectre-prover's proto and copies two of its input checks. A
+      # run against a prover they drifted from fails late and confusingly, so stop here.
+      - name: Check the relayer's copies of spectre-prover code
+        env:
+          PROVER_DIR: ${{ github.workspace }}/spectre-prover
+        run: |
+          scripts/check-prover-proto-sync.sh
+          scripts/check-prover-copies-sync.sh
+
       - uses: foundry-rs/foundry-toolchain@v1
         with:
           # Pinning avoids foundryup's "latest stable" GitHub API lookup, which

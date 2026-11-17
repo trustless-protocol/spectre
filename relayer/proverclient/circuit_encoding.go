@@ -6,7 +6,7 @@ package proverclient
 // selection skips a signer the circuit cannot prove before anything is sent; the
 // prover still rejects such a signature (INVALID_ARGUMENT) if one arrives. Change the
 // two together: the test table in circuit_encoding_test.go is the same in both
-// repositories.
+// repositories, and scripts/check-prover-copies-sync.sh fails when either differs.
 
 import (
 	"errors"
