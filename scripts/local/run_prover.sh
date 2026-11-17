@@ -14,7 +14,9 @@
 #   PROVER_REPO       the spectre-prover checkout (default ../prover next to this repository)
 #   PROVER_BIN_DIR    where proverd loads n{N}/{r1cs,pk,vk}.bin from (default $PROVER_REPO/bin;
 #                     proverd's own default is .artifacts/default, this script pins it so the
-#                     keys are the ones build-prover-artifacts.sh published)
+#                     keys are the ones build-prover-artifacts.sh published). A relative path
+#                     is taken against $PROVER_REPO, as build-prover-artifacts.sh and
+#                     check_prover_pairing.sh take it.
 #   PROVER_AUTO_SETUP default 0 here. proverd generates NEW keys when the directory holds no
 #                     artifacts (its own default is on). Those keys match no verifier deployed
 #                     from contracts/verifiers, so a wrong PROVER_BIN_DIR must fail, not mint a key.
@@ -26,7 +28,8 @@
 # The prover builds as pure Go: no C compiler or native library is needed.
 #
 # A prover that already runs elsewhere (a server) needs none of this: skip the script and
-# set PROVER_ADDR=host:port for the relayer.
+# set PROVER_ADDR=host:port for the relayer. That connection is plaintext with no
+# authentication, so reach the server only over a private network or an SSH tunnel.
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -41,7 +44,9 @@ prover_repo=$(cd "$prover_repo" && pwd)
 # process, not `go env -w`.
 export GOPRIVATE="${GOPRIVATE-github.com/decentrio/*}"
 
-export PROVER_BIN_DIR=${PROVER_BIN_DIR:-$prover_repo/bin}
+bin_dir=${PROVER_BIN_DIR:-$prover_repo/bin}
+case "$bin_dir" in /*) ;; *) bin_dir=$prover_repo/${bin_dir#./} ;; esac
+export PROVER_BIN_DIR=$bin_dir
 export PROVER_AUTO_SETUP=${PROVER_AUTO_SETUP:-0}
 export PROVER_LISTEN=${PROVER_LISTEN:-127.0.0.1:50060}
 
@@ -70,8 +75,20 @@ stop_prover() {
 }
 trap stop_prover EXIT
 
+# Where to reach proverd from here. A wildcard listen address (":50060", "0.0.0.0:...",
+# "[::]:...") is not one to dial, so wait on and hand out the loopback address instead.
 host=${PROVER_LISTEN%:*}
 port=${PROVER_LISTEN##*:}
+host=${host#\[}
+host=${host%\]}
+case "$host" in
+  "" | 0.0.0.0) host=127.0.0.1 ;;
+  ::) host=::1 ;;
+esac
+addr="$host:$port"
+if [[ "$host" == *:* ]]; then
+  addr="[$host]:$port"
+fi
 deadline=$((SECONDS + ${PROVER_WAIT_SECS:-180}))
 until (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; do
   if ! kill -0 "$prover_pid" 2>/dev/null; then
@@ -87,5 +104,5 @@ done
 
 # Not exec: the trap above has to run when the command ends.
 status=0
-PROVER_ADDR="$PROVER_LISTEN" "$@" || status=$?
+PROVER_ADDR="$addr" "$@" || status=$?
 exit "$status"

@@ -7,7 +7,8 @@ deployment see [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md).
 
 Read [E2E_LOCAL.md](E2E_LOCAL.md) first, and complete steps 1 and 2 of its Ethereum flow (prover
 artifacts and relayer binary). Every `relayer start` below needs the prover running
-(`./scripts/local/run_prover.sh`, or a remote `proverd` named by `PROVER_ADDR`). Each flow below is complete in itself: it runs the attestor against
+(`./scripts/local/run_prover.sh`, or a remote `proverd` named by `PROVER_ADDR`, reached only over a
+private network or an SSH tunnel: the API is plaintext with no authentication). Each flow below is complete in itself: it runs the attestor against
 an existing L2 where the local flow starts its own. These sections of the local runbook apply
 unchanged:
 

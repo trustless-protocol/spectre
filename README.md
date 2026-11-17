@@ -62,7 +62,7 @@ The commands that prove (`start` with a Cosmos-sourced path, `update-client`,
 
 | Flag / variable | Value |
 |---|---|
-| `--prover-addr` / `PROVER_ADDR` | `host:port` of `proverd`, for example `127.0.0.1:50060`. No scheme: the connection is plaintext gRPC |
+| `--prover-addr` / `PROVER_ADDR` | `host:port` of `proverd`, for example `127.0.0.1:50060`. No scheme: the connection is plaintext gRPC with no authentication, so keep `proverd` on loopback or a private network |
 
 Such a command stops at startup, naming the address, when it is not set or when
 nothing answers there within 30 seconds.

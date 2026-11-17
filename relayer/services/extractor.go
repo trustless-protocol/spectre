@@ -207,7 +207,7 @@ func reportUnprovableSigner(reported *reportedKeys, validator *types.Validator, 
 }
 
 // reportDummyKeySigner logs a validator whose consensus key is one of the public
-// padding keys proverclient.PadWithDummies signs with. Its private key follows from a
+// padding keys spectre-prover's witness.PadWithDummies signs with. Its private key follows from a
 // public seed, so this is never an accident; the line names the validator for
 // the operator to follow up.
 func reportDummyKeySigner(reported *reportedKeys, validator *types.Validator, index int, height int64, bucket, slot int) {

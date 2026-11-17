@@ -92,8 +92,9 @@ func WithCallTimeout(d time.Duration) Option { return func(c *Client) { c.callTi
 func WithPollInterval(d time.Duration) Option { return func(c *Client) { c.pollInterval = d } }
 
 // Dial connects to the prover at addr (host:port) and waits, until ctx is done, for it
-// to answer Info. The transport is plaintext, like the attestor sidecar's: the prover is
-// a co-located trusted process. The caller must Close the client.
+// to answer Info. The transport is plaintext with no authentication, like the attestor
+// sidecar's, so the prover belongs on loopback or a private network (or behind an SSH
+// tunnel). The caller must Close the client.
 func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error) {
 	conn, err := grpc.NewClient(addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),

@@ -42,7 +42,7 @@ type TransactionHandler interface {
 	CosmosSignerAddress() (string, error)
 }
 
-// Prover is the async proof surface implemented by *proverclient.Service: submit
+// Prover is the async proof surface implemented by *proverclient.Client: submit
 // returns a deterministic ProofID immediately, GetProof reads the outcome on
 // the relayer's own cadence, WaitProof is the blocking convenience for
 // one-shot CLI flows. Retry/timeout policy belongs to the caller — see
