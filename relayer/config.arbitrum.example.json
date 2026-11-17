@@ -35,7 +35,7 @@
         "attestors": {"public_keys": ["XZ+76qOWCo/r113X56pAXt0hi3AZpY9LU44nF4vCMmg="], "threshold": 1},
         "l2_wasm_client_id": "08-wasm-2",
         "l2_ics26_client_id": "arb-client-0",
-        "head_kind": "safe",
+        "head_kind": "unsafe",
         "log_scan_chunk": 0,
         "router_deploy_block": 0,
         "include_provisional": true,
