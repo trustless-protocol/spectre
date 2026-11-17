@@ -197,11 +197,21 @@ func (w *Worker) buildEthClientUpdateHeadersWithPeriodCrossing(stdCtx context.Co
 			return ethUpdateBuild{}, fmt.Errorf("failed to parse signature slot: %w", err)
 		}
 		signaturePeriod := ethClientState.ComputeSyncCommitteePeriodAtSlot(signatureSlotNum)
-		// The bootstrap fallback reads the committee of the block it is asked for, so
-		// it is asked for the signature slot: the attested slot is one period early
-		// at a boundary (#575).
+		// The bootstrap fallback reads the committee of the block it is asked for, and
+		// nodes answer it only for a finalized checkpoint (see the crossing loop
+		// above). The finalized slot is that checkpoint, so ask it whenever it is in
+		// the signature slot's period, as it is everywhere but the first update after
+		// a period boundary. There the finalized slot is still in the old period, its
+		// committee is the wrong one, and the signature slot is asked instead (#575);
+		// the preceding period's update normally answers before the fallback runs.
+		// Asking the signature slot unconditionally failed every update in period 0,
+		// which has no preceding update.
+		bootstrapSlot := signatureSlotNum
+		if ethClientState.ComputeSyncCommitteePeriodAtSlot(finalizedSlot) == signaturePeriod {
+			bootstrapSlot = finalizedSlot
+		}
 		syncCommittee, err := syncCommitteeForPeriod(
-			stdCtx, beaconAPIURL, updatesByPeriod, signaturePeriod, signatureSlotNum)
+			stdCtx, beaconAPIURL, updatesByPeriod, signaturePeriod, bootstrapSlot)
 		if err != nil {
 			return ethUpdateBuild{}, err
 		}
