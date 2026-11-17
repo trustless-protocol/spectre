@@ -53,8 +53,10 @@ type TransactionHandler interface {
 // client's own call timeout (longer than the shutdown drain) runs out.
 type Prover interface {
 	SubmitProof(ctx context.Context, sigs []proverclient.ValidatorSignature) (proverclient.ProofID, error)
-	// MaxBucket is the largest bucket the engine can prove — the ceiling
-	// signature selection must respect.
+	// MaxBucket is the largest bucket the prover served at its last Info — the
+	// ceiling signature selection must respect. It can change under a running
+	// relayer (the client re-reads Info before every submit), so read it per
+	// selection, never cache it.
 	MaxBucket() int
 	GetProof(ctx context.Context, id proverclient.ProofID) (proverclient.ProofJob, error)
 	WaitProof(ctx context.Context, id proverclient.ProofID) (proverclient.ProofResult, error)

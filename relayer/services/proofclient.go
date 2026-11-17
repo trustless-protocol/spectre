@@ -25,6 +25,8 @@ const (
 //	ErrInvalidInput      → permanent: same input fails the same way
 //	ErrQueueFull         → backoff and resubmit
 //	ErrStoreUnavailable  → backoff and resubmit
+//	ErrNoBucketFits,     → return, not permanent: the next attempt selects
+//	ErrVKMismatch          again, or finds the prover fixed
 //	failed{transient}    → resubmit (deterministic id, no duplicate prove)
 //	failed{internal}     → permanent: circuit/artifact bug, a human must look
 //	not_found            → resubmit (TTL collected it, or the prover restarted)
@@ -174,6 +176,12 @@ func submitProofWithBackoffTiming(
 		case errors.As(err, &invalid):
 			// Deterministic rejection — retrying the same input is useless.
 			return proverclient.ProofID{}, fmt.Errorf("submit proof: %v: %w", err, ErrPermanentRelayFailure)
+		case errors.Is(err, proverclient.ErrNoBucketFits), errors.Is(err, proverclient.ErrVKMismatch):
+			// The prover changed under a running relayer (SubmitProof re-reads Info).
+			// The same signatures fail the same way, so do not loop here; nor is
+			// anything wrong with the packets. The caller's next attempt selects under
+			// the new MaxBucket, or re-checks the keys and resumes once they match.
+			return proverclient.ProofID{}, fmt.Errorf("submit proof: %w", err)
 		case errors.Is(err, proverclient.ErrQueueFull), errors.Is(err, proverclient.ErrStoreUnavailable):
 			log.Printf("WARN [prover] submit backing off: %v", err)
 			select {

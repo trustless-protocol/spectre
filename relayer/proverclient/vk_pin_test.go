@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"relayer/proverclient/proverpb"
 )
@@ -126,5 +131,144 @@ func TestNew_APinnedBucketTheProverDoesNotServeIsAccepted(t *testing.T) {
 func TestNew_NoPinsChecksNothing(t *testing.T) {
 	if _, err := newPinnedClient(t, map[uint32][32]byte{4: digestOf(1)}, nil); err != nil {
 		t.Fatalf("New: %v", err)
+	}
+}
+
+// ---- Info re-read before every submit (#594 item 5) -------------------------------
+
+// restartingProver serves before for the first Info (New) and after for every later one:
+// a proverd restarted under a running relayer.
+func restartingProver(before, after map[uint32][32]byte) *fakeProver {
+	return &fakeProver{
+		info: func(n int) (*proverpb.InfoResponse, error) {
+			if n == 1 {
+				return infoWithDigests(before)(n)
+			}
+			return infoWithDigests(after)(n)
+		},
+		submit: func(*proverpb.SubmitProofRequest) (*proverpb.SubmitProofResponse, error) {
+			return &proverpb.SubmitProofResponse{ProofId: make([]byte, 32)}, nil
+		},
+	}
+}
+
+func newClientWith(t *testing.T, f *fakeProver, opts ...Option) *Client {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := New(ctx, connect(t, f), opts...)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func sigsOf(n int) []ValidatorSignature { return make([]ValidatorSignature, n) }
+
+// proverd restarted with N4 only after serving N8: a quorum selected for N8 is refused
+// before it is sent, and MaxBucket drops so the next selection fits.
+func TestSubmitProof_FollowsAProverRestartedWithFewerBuckets(t *testing.T) {
+	f := restartingProver(map[uint32][32]byte{4: digestOf(1), 8: digestOf(2)}, map[uint32][32]byte{4: digestOf(1)})
+	c := newClientWith(t, f)
+	if c.MaxBucket() != 8 {
+		t.Fatalf("MaxBucket = %d before the restart, want 8", c.MaxBucket())
+	}
+	_, err := c.SubmitProof(context.Background(), sigsOf(6))
+	if !errors.Is(err, ErrNoBucketFits) || !strings.Contains(err.Error(), "up to 4") {
+		t.Fatalf("err = %v, want ErrNoBucketFits naming bucket 4", err)
+	}
+	if f.lastSubmit != nil {
+		t.Error("signatures that fit no bucket were sent anyway")
+	}
+	if c.MaxBucket() != 4 {
+		t.Fatalf("MaxBucket = %d after the restart, want 4", c.MaxBucket())
+	}
+	if _, err := c.SubmitProof(context.Background(), sigsOf(3)); err != nil {
+		t.Fatalf("a quorum that fits the new set: %v", err)
+	}
+}
+
+func TestSubmitProof_FollowsAProverRestartedWithMoreBuckets(t *testing.T) {
+	c := newClientWith(t, restartingProver(map[uint32][32]byte{4: digestOf(1)}, map[uint32][32]byte{4: digestOf(1), 8: digestOf(2)}))
+	if _, err := c.SubmitProof(context.Background(), sigsOf(3)); err != nil {
+		t.Fatalf("SubmitProof: %v", err)
+	}
+	if c.MaxBucket() != 8 {
+		t.Fatalf("MaxBucket = %d, want 8", c.MaxBucket())
+	}
+}
+
+// Pins are checked against the prover that is about to prove, not only the one that
+// answered at startup: proverd restarted with another key set is refused before it proves.
+func TestSubmitProof_RefusesAProverRestartedWithAnotherKey(t *testing.T) {
+	f := restartingProver(map[uint32][32]byte{4: digestOf(1)}, map[uint32][32]byte{4: digestOf(9)})
+	c := newClientWith(t, f, WithVKPins(VKPins{4: digestOf(1)}))
+	_, err := c.SubmitProof(context.Background(), sigsOf(3))
+	if !errors.Is(err, ErrVKMismatch) {
+		t.Fatalf("err = %v, want ErrVKMismatch", err)
+	}
+	if f.lastSubmit != nil {
+		t.Error("the signatures were sent to a prover with the wrong key")
+	}
+	if c.MaxBucket() != 4 {
+		t.Errorf("MaxBucket = %d after a refused Info, want it unchanged (4)", c.MaxBucket())
+	}
+}
+
+// Once the operator puts the right keys back, relaying resumes without a relayer restart.
+func TestSubmitProof_ResumesWhenTheRightKeyIsBack(t *testing.T) {
+	f := &fakeProver{
+		info: func(n int) (*proverpb.InfoResponse, error) {
+			if n == 2 {
+				return infoWithDigests(map[uint32][32]byte{4: digestOf(9)})(n)
+			}
+			return infoWithDigests(map[uint32][32]byte{4: digestOf(1)})(n)
+		},
+		submit: func(*proverpb.SubmitProofRequest) (*proverpb.SubmitProofResponse, error) {
+			return &proverpb.SubmitProofResponse{ProofId: make([]byte, 32)}, nil
+		},
+	}
+	c := newClientWith(t, f, WithVKPins(VKPins{4: digestOf(1)}))
+	if _, err := c.SubmitProof(context.Background(), sigsOf(3)); !errors.Is(err, ErrVKMismatch) {
+		t.Fatalf("first submit: err = %v, want ErrVKMismatch", err)
+	}
+	if _, err := c.SubmitProof(context.Background(), sigsOf(3)); err != nil {
+		t.Fatalf("second submit, keys restored: %v", err)
+	}
+}
+
+func TestSubmitProof_AnUnreachableInfoBacksOffLikeAnyCall(t *testing.T) {
+	f := &fakeProver{info: func(n int) (*proverpb.InfoResponse, error) {
+		if n == 1 {
+			return infoWith(4)(n)
+		}
+		return nil, status.Error(codes.Unavailable, "restarting")
+	}}
+	_, err := newClientWith(t, f).SubmitProof(context.Background(), sigsOf(3))
+	if !errors.Is(err, ErrStoreUnavailable) {
+		t.Fatalf("err = %v, want ErrStoreUnavailable", err)
+	}
+}
+
+// Without pins nothing is refused, but a key change is still worth one warning, not one
+// per submit.
+func TestSubmitProof_AKeyChangeWithoutPinsIsLoggedOnce(t *testing.T) {
+	var sink syncBuffer
+	log.SetOutput(&sink)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	c := newClientWith(t, restartingProver(map[uint32][32]byte{4: digestOf(1)}, map[uint32][32]byte{4: digestOf(9)}))
+	for i := 0; i < 3; i++ {
+		if _, err := c.SubmitProof(context.Background(), sigsOf(3)); err != nil {
+			t.Fatalf("SubmitProof: %v", err)
+		}
+	}
+	out := sink.String()
+	if got := strings.Count(out, "now serves other buckets or keys"); got != 1 {
+		t.Errorf("change warning written %d times over 3 submits, want 1\n%s", got, out)
+	}
+	if !strings.Contains(out, strings.Repeat("09", 32)) {
+		t.Errorf("the new digest was not logged:\n%s", out)
 	}
 }

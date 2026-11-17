@@ -132,4 +132,8 @@ var (
 	// ErrStoreUnavailable: the prover cannot be reached, or its store cannot, right
 	// now. The caller backs off and tries again.
 	ErrStoreUnavailable = errors.New("proof store unavailable")
+	// ErrNoBucketFits: the prover no longer serves a bucket as large as the signatures
+	// selected under an older MaxBucket. Not permanent: MaxBucket already reflects the
+	// prover's current set, so the next attempt selects within it.
+	ErrNoBucketFits = errors.New("no bucket the prover serves fits the signatures")
 )

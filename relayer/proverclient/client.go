@@ -15,6 +15,11 @@
 //	NOT_FOUND            ErrNotFound            resubmit
 //	a FAILED job         ProofJob{Status: failed, Class, Cause}, not an error
 //
+// The prover can be restarted under a running relayer, with other buckets or other
+// keys, so SubmitProof re-reads Info before every submit: MaxBucket follows the bucket
+// set, and the verifying-key pins (vk_pin.go) are checked against the prover that is
+// about to prove, not only the one that answered at startup.
+//
 // A proof is never trusted until it is well formed: GetProof refuses to return a result
 // whose element counts or widths are wrong, because the relayer would send it on-chain.
 
@@ -28,7 +33,10 @@ import (
 	"math"
 	"math/big"
 	"regexp"
+	"sort"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -79,10 +87,11 @@ type Client struct {
 	// vkPins, when set, are the verifying-key digests the prover must serve (vk_pin.go).
 	vkPins VKPins
 
-	// maxBucket is set once by New and only read afterwards. If the prover is later
-	// restarted with a different bucket set, a running relayer keeps this value until
-	// it is restarted too.
+	// mu guards what the last Info said: New sets it, and every SubmitProof re-reads
+	// Info first (refreshInfo), from whichever goroutine is submitting.
+	mu        sync.Mutex
 	maxBucket int
+	served    string // the bucket set and its vk digests, to log a change once
 }
 
 // Option tunes a Client.
@@ -154,8 +163,10 @@ func New(ctx context.Context, conn *grpc.ClientConn, opts ...Option) (*Client, e
 }
 
 // applyInfo checks what the prover reports (some bucket, keys matching the pins) and
-// takes the bucket ceiling from it. The full vk digest is logged so an operator without
-// pins can compare it with provenance.json.
+// takes the bucket ceiling from it. On a failed check nothing changes, so the next
+// SubmitProof checks again. The full vk digests are logged when the client connects and
+// whenever they change, so an operator without pins can compare them with
+// provenance.json.
 func (c *Client) applyInfo(info *proverpb.InfoResponse) error {
 	buckets := info.GetBuckets()
 	if len(buckets) == 0 {
@@ -165,18 +176,53 @@ func (c *Client) applyInfo(info *proverpb.InfoResponse) error {
 		return err
 	}
 	maxBucket := 0
+	parts := make([]string, 0, len(buckets))
 	for _, b := range buckets {
 		if int(b.GetBucket()) > maxBucket {
 			maxBucket = int(b.GetBucket())
 		}
-		log.Printf("[prover] connected addr=%s bucket=%d vk_sha256=%x pinned=%t",
-			c.target, b.GetBucket(), b.GetVkSha256(), len(c.vkPins) > 0)
+		parts = append(parts, fmt.Sprintf("%d:%x", b.GetBucket(), b.GetVkSha256()))
+	}
+	sort.Strings(parts)
+	served := strings.Join(parts, ",")
+
+	c.mu.Lock()
+	previous, previousMax := c.served, c.maxBucket
+	c.maxBucket, c.served = maxBucket, served
+	c.mu.Unlock()
+
+	if served == previous {
+		return nil
+	}
+	event := "connected"
+	if previous != "" {
+		event = "changed"
+		log.Printf("WARN [prover] addr=%s now serves other buckets or keys (largest bucket %d, was %d)",
+			c.target, maxBucket, previousMax)
+	}
+	for _, b := range buckets {
+		log.Printf("[prover] %s addr=%s bucket=%d vk_sha256=%x pinned=%t",
+			event, c.target, b.GetBucket(), b.GetVkSha256(), len(c.vkPins) > 0)
 	}
 	for _, bucket := range c.vkPins.unserved(buckets) {
 		log.Printf("[prover] addr=%s does not serve pinned bucket %d", c.target, bucket)
 	}
-	c.maxBucket = maxBucket
 	return nil
+}
+
+// refreshInfo re-reads Info and applies it. A failure to reach the prover maps like any
+// other call (ErrStoreUnavailable backs off); a failed check is returned as is.
+func (c *Client) refreshInfo(ctx context.Context) error {
+	callCtx, cancel := c.callContext(ctx)
+	defer cancel()
+	info, err := c.rpc.Info(callCtx, &proverpb.InfoRequest{})
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("prover: Info: %w", ctx.Err())
+		}
+		return fmt.Errorf("prover: Info: %w", mapStatus(err))
+	}
+	return c.applyInfo(info)
 }
 
 func (c *Client) waitForInfo(ctx context.Context) (*proverpb.InfoResponse, error) {
@@ -212,9 +258,13 @@ func (c *Client) Close() error {
 	return c.conn.Close()
 }
 
-// MaxBucket is the largest bucket the prover could prove when this client connected: the
-// ceiling signature selection must respect.
-func (c *Client) MaxBucket() int { return c.maxBucket }
+// MaxBucket is the largest bucket the prover served at the last Info (when this client
+// connected, or before the last submit): the ceiling signature selection must respect.
+func (c *Client) MaxBucket() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.maxBucket
+}
 
 // callContext bounds one RPC three ways: by the caller's ctx, by Close, and by the call
 // timeout. The caller's ctx is what makes a call stop on shutdown: the relay loop cancels
@@ -232,6 +282,11 @@ func (c *Client) callContext(parent context.Context) (context.Context, context.C
 // SubmitProof sends the real signatures; the prover pads them to a bucket, derives the
 // deterministic proof id, and enqueues. A duplicate submit returns the same id. When
 // ctx ends first, the error is ctx's own, not a prover failure.
+//
+// It re-reads Info first. A prover whose keys no longer match the pins is refused
+// (ErrVKMismatch) before it proves anything; one that no longer serves a bucket large
+// enough for sigs gets ErrNoBucketFits, after MaxBucket has been lowered for the next
+// selection.
 func (c *Client) SubmitProof(ctx context.Context, sigs []ValidatorSignature) (ProofID, error) {
 	req := &proverpb.SubmitProofRequest{Signatures: make([]*proverpb.ValidatorSignature, len(sigs))}
 	for i, s := range sigs {
@@ -247,6 +302,13 @@ func (c *Client) SubmitProof(ctx context.Context, sigs []ValidatorSignature) (Pr
 			Index:       uint32(s.Index),
 			Active:      s.Active,
 		}
+	}
+	if err := c.refreshInfo(ctx); err != nil {
+		return ProofID{}, err
+	}
+	if maxBucket := c.MaxBucket(); len(sigs) > maxBucket {
+		return ProofID{}, fmt.Errorf("%w: %d signatures, but the prover at %s now serves buckets up to %d",
+			ErrNoBucketFits, len(sigs), c.target, maxBucket)
 	}
 	callCtx, cancel := c.callContext(ctx)
 	defer cancel()

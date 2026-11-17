@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -44,10 +45,11 @@ func TestSubmitAndAwaitProof_RetryTable(t *testing.T) {
 	id := proverclient.ProofID{1}
 	done := proverclient.ProofResult{Bucket: 4}
 	tests := []struct {
-		name        string
-		fake        *proofClientFake
-		wantErr     error
-		wantSubmits int
+		name             string
+		fake             *proofClientFake
+		wantErr          error
+		wantNotPermanent bool
+		wantSubmits      int
 	}{
 		{
 			name: "invalid input is permanent",
@@ -59,6 +61,30 @@ func TestSubmitAndAwaitProof_RetryTable(t *testing.T) {
 			},
 			wantErr:     ErrPermanentRelayFailure,
 			wantSubmits: 1,
+		},
+		{
+			name: "no bucket fits returns at once, not permanent",
+			fake: &proofClientFake{
+				submit: func(int) (proverclient.ProofID, error) {
+					return proverclient.ProofID{}, fmt.Errorf("%w: 6 signatures", proverclient.ErrNoBucketFits)
+				},
+				get: func(int, proverclient.ProofID) (proverclient.ProofJob, error) { return proverclient.ProofJob{}, nil },
+			},
+			wantErr:          proverclient.ErrNoBucketFits,
+			wantNotPermanent: true,
+			wantSubmits:      1,
+		},
+		{
+			name: "a key mismatch returns at once, not permanent",
+			fake: &proofClientFake{
+				submit: func(int) (proverclient.ProofID, error) {
+					return proverclient.ProofID{}, fmt.Errorf("%w: bucket 4", proverclient.ErrVKMismatch)
+				},
+				get: func(int, proverclient.ProofID) (proverclient.ProofJob, error) { return proverclient.ProofJob{}, nil },
+			},
+			wantErr:          proverclient.ErrVKMismatch,
+			wantNotPermanent: true,
+			wantSubmits:      1,
 		},
 		{
 			name: "queue full backs off and resubmits",
@@ -150,6 +176,9 @@ func TestSubmitAndAwaitProof_RetryTable(t *testing.T) {
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
 					t.Fatalf("error = %v, want %v", err, tt.wantErr)
+				}
+				if tt.wantNotPermanent && errors.Is(err, ErrPermanentRelayFailure) {
+					t.Fatalf("error = %v is permanent", err)
 				}
 			} else if err != nil || result.Bucket != done.Bucket {
 				t.Fatalf("result=%+v err=%v", result, err)
