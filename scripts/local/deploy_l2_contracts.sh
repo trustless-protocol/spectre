@@ -46,9 +46,8 @@ set -euxo pipefail
 #                                       config; defaults to Base follower vars
 #                                       when present, otherwise L2_RPC/L2_WS
 #   L2_DEPLOYER_PRIVATE_KEY / _ADDRESS  deployer funded on the L2 (defaults to the
-#                                       well-known devnet key, which run_arbitrum_node.sh
-#                                       and run_base_node.sh fund; on the OP devnet fund
-#                                       it first, see docs/runbooks/E2E_LOCAL.md)
+#                                       well-known devnet key, which run_optimism_node.sh,
+#                                       run_arbitrum_node.sh and run_base_node.sh fund)
 #   PERMIT2                             optional Permit2 address (default: unset)
 #
 # All internal paths (scripts/E2ETestDeployL2.s.sol, relayer/) are repo-root relative.

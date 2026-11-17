@@ -23,6 +23,11 @@
 #   ATTESTOR_SIGNING_KEY / ATTESTOR_PUBLIC_KEY
 #                              optional matching Ed25519 devnet identity; set both
 #                              to replace the checked-in disposable test identity
+#   L2_DEPLOYER_ADDRESS        account funded on the L2 for deploy_l2_contracts.sh
+#                              (default: its well-known devnet deployer)
+#   L1_FUNDER_PRIVATE_KEY      L1 account that pays the OptimismPortal deposit
+#                              (default: the same devnet key, prefunded on the L1)
+#   L2_DEPLOYER_FUNDING_ETH (100)  ETH deposited when the deployer holds < 1 ETH on L2
 
 set -euo pipefail
 
@@ -38,6 +43,11 @@ OP_PACKAGE_REF=${OP_PACKAGE_REF:-7bef190d7c0b9f619438ed08b17bd5e5f51e72ff}
 RUN_DIR=${RUN_DIR:-$REPO_ROOT/.op-devnet-run}
 GAME_WAIT_SECS=${GAME_WAIT_SECS:-900}
 OP_OBSERVABILITY=${OP_OBSERVABILITY:-0}
+# Public devnet keys, the same account deploy_l2_contracts.sh and relayer/.env use.
+# Never use these keys outside local devnets.
+L2_DEPLOYER_ADDRESS=${L2_DEPLOYER_ADDRESS:-0x8943545177806ED17B9F23F0a21ee5948eCaa776}
+L1_FUNDER_PRIVATE_KEY=${L1_FUNDER_PRIVATE_KEY:-bcdf20249abf0ed6d944c0288fad489e33f66b3960d9e6229c1cd214ed3bbe31}
+L2_DEPLOYER_FUNDING_ETH=${L2_DEPLOYER_FUNDING_ETH:-100}
 
 mkdir -p "$RUN_DIR"
 
@@ -339,6 +349,26 @@ sync_status() {
         "$OP_NODE_RPC_URL" | jq -e '.result.finalized_l2.number'
 }
 wait_until 180 "optimism_syncStatus on the replica" sync_status
+
+# ---------------------------------------------------------- L2 deployer ---
+# op-deployer funds nothing on the L2 for deploy_l2_contracts.sh's deployer, so
+# deposit through the OptimismPortal, as run_base_node.sh and run_arbitrum_node.sh
+# fund theirs. A rerun against a funded deployer skips the transaction.
+l2_deployer_is_funded() {
+    local balance
+    balance=$(cast balance "$L2_DEPLOYER_ADDRESS" --rpc-url "$L2_RPC_URL" --ether) || return 1
+    awk -v balance="$balance" 'BEGIN { exit !(balance >= 1) }'
+}
+if ! l2_deployer_is_funded; then
+    log "depositing ${L2_DEPLOYER_FUNDING_ETH} ETH to the L2 deployer $L2_DEPLOYER_ADDRESS through the OptimismPortal"
+    cast send "$OPTIMISM_PORTAL" 'depositTransaction(address,uint256,uint64,bool,bytes)' \
+        "$L2_DEPLOYER_ADDRESS" "$(cast to-wei "$L2_DEPLOYER_FUNDING_ETH")" 100000 false 0x \
+        --value "${L2_DEPLOYER_FUNDING_ETH}ether" \
+        --rpc-url "$L1_RPC_URL" \
+        --private-key "$L1_FUNDER_PRIVATE_KEY" >/dev/null
+    wait_until 300 "L2 deployer deposit" l2_deployer_is_funded
+fi
+log "L2 deployer $L2_DEPLOYER_ADDRESS: $(cast balance "$L2_DEPLOYER_ADDRESS" --rpc-url "$L2_RPC_URL" --ether) ETH"
 
 game_count() {
     local n

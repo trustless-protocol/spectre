@@ -314,9 +314,12 @@ cp relayer/config.op.example.json relayer/config.json
 **Step 2.** Attestor: independent verifier over the replica op-node; serves gRPC :3001. Sources
 `attestor.env` automatically. Every attestor script defaults to `GRPC_PORT=3001`, so a host
 running several needs distinct ports; the `config.example.json` modules expect op :3001,
-arbitrum :3002, base :3003.
+arbitrum :3002, base :3003. The attestor binds its state file to one deployment, so after the
+devnet is recreated it refuses to start (`bind OP attestor state identity: ... does not match
+configured ...`) until you delete the old state.
 
 ```bash
+rm -f .op-attestor-run/opdev.attested-roots.json   # only after recreating the devnet
 ./scripts/local/run_op_attestor.sh
 ```
 
@@ -333,19 +336,13 @@ through it. Add `./scripts/local/wasm.sh` only if this config also relays Cosmos
 run with (`relayer/.env` `ETH_PRIVATE_KEY`): E2ETestDeployL2 grants the ICS26Router relayer role
 to msg.sender, and without that role every updateApplicationState reverts. The values below are
 the devnet-only key that `relayer/.env` ships as `ETH_PRIVATE_KEY`: change BOTH together or they
-drift apart. The account also needs an L2 balance (the L1 devnet faucet address has none there),
-but funding alone does NOT fix the role. Fund it by depositing through the OptimismPortal
-(`OPTIMISM_PORTAL` in `.op-devnet-run/attestor.env`): ETH sent to the portal on L1 is credited to
-the same address on L2 within about 20 s. The script first runs
+drift apart. The account also needs an L2 balance, which step 1 gives it: `run_optimism_node.sh`
+deposits 100 ETH to it through the OptimismPortal (`L2_DEPLOYER_ADDRESS` to fund another one).
+Funding alone does NOT fix the role. The script first runs
 `check_prover_pairing.sh` and stops when `pk.bin` does not belong to `Groth16Verifier_N4.sol` --
 see "Prover key and verifier must be a pair".
 
 ```bash
-. .op-devnet-run/attestor.env
-cast send "$OPTIMISM_PORTAL" --value 100ether --rpc-url "$L1_RPC_URL" \
-  --private-key bcdf20249abf0ed6d944c0288fad489e33f66b3960d9e6229c1cd214ed3bbe31
-cast balance 0x8943545177806ED17B9F23F0a21ee5948eCaa776 --ether --rpc-url "$L2_RPC_URL"  # repeat until non-zero
-
 DST_CHAIN=opstack \
 L2_DEPLOYER_ADDRESS=0x8943545177806ED17B9F23F0a21ee5948eCaa776 \
 L2_DEPLOYER_PRIVATE_KEY=bcdf20249abf0ed6d944c0288fad489e33f66b3960d9e6229c1cd214ed3bbe31 \
@@ -466,10 +463,25 @@ counterparty mismatch.
 ```
 
 **Step 6.** Relay both directions, with the prover running (`./scripts/local/run_prover.sh`, as in
-Step 6 of the Ethereum flow).
+Step 6 of the Ethereum flow). Before this, confirm the verifier registered on the L2 is the one
+`pk.bin` was set up with, as in the OP flow.
 
 ```bash
+(cd .. && . .arbitrum-devnet-run/attestor.env && forge build && ./scripts/local/check_prover_pairing.sh --rpc "$L2_RPC_URL")
 ./relayer start --config config.json
+```
+
+Nitro builds a block only when it has a transaction, so an idle devnet stops at its last block,
+and the attestor posts a derived root only every `DERIVED_GAP_BLOCKS` (5) blocks. A packet or ack
+written on the L2 after the last root then waits forever: the relayer logs `waiting: 1 packet(s)
+not yet relayable` with `source relayable height` frozen. Keep blocks coming while you test, from
+a key the relayer does not sign with (the Arbitrum owner from `run_arbitrum_node.sh`):
+
+```bash
+(cd .. && . .arbitrum-devnet-run/attestor.env && while sleep 2; do
+  cast send 0x5E1497dD1f08C87b2d8FE23e9AAB6c1De833D927 --value 0 --rpc-url "$L2_RPC_URL" \
+    --private-key dc04c5399f82306ec4b4d654a342f40e2e0620fe39950d967e1e574b32d4dd36 >/dev/null
+done)
 ```
 
 ## Local Cosmos ↔ Base E2E
