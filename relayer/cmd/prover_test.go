@@ -15,8 +15,10 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
 
+	"relayer/proverclient"
 	"relayer/proverclient/proverpb"
 	"relayer/services"
 )
@@ -292,5 +294,95 @@ func TestWithSignalContext_ASignalCancelsTheCommandContext(t *testing.T) {
 	case <-cmd.Context().Done():
 	case <-time.After(2 * time.Second):
 		t.Fatal("SIGTERM did not cancel the command's context")
+	}
+}
+
+// ---- verifying-key pins (#594 item 1) ----------------------------------------
+
+func TestResolveVKPins(t *testing.T) {
+	zero := strings.Repeat("00", 32)
+	one := strings.Repeat("11", 32)
+	t.Run("the flag wins over the environment", func(t *testing.T) {
+		t.Setenv(envProverVKSHA256, "4="+one)
+		cmd := proverFlagCommand()
+		if err := cmd.ParseFlags([]string{"--" + flagProverVKSHA256, "4=" + zero}); err != nil {
+			t.Fatal(err)
+		}
+		pins, err := resolveVKPins(cmd)
+		if err != nil || pins[4] != [32]byte{} {
+			t.Fatalf("pins = %x, %v; want the flag's zero digest", pins, err)
+		}
+	})
+	t.Run("the environment is comma-separated", func(t *testing.T) {
+		t.Setenv(envProverVKSHA256, " 4="+zero+", 8="+one+",")
+		pins, err := resolveVKPins(proverFlagCommand())
+		if err != nil || len(pins) != 2 {
+			t.Fatalf("pins = %x, %v; want buckets 4 and 8", pins, err)
+		}
+	})
+	t.Run("a malformed value names where it came from", func(t *testing.T) {
+		t.Setenv(envProverVKSHA256, "4=nothex")
+		if _, err := resolveVKPins(proverFlagCommand()); err == nil || !strings.Contains(err.Error(), envProverVKSHA256) {
+			t.Fatalf("err = %v, want it to name %s", err, envProverVKSHA256)
+		}
+	})
+	t.Run("neither set is no pins", func(t *testing.T) {
+		t.Setenv(envProverVKSHA256, "")
+		if pins, err := resolveVKPins(proverFlagCommand()); err != nil || len(pins) != 0 {
+			t.Fatalf("pins = %x, %v; want none", pins, err)
+		}
+	})
+}
+
+// serveInfoOnlyProver starts infoOnlyProver (bucket 4, zero vk digest) on loopback.
+func serveInfoOnlyProver(t *testing.T) string {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs := grpc.NewServer()
+	proverpb.RegisterProverServiceServer(gs, infoOnlyProver{})
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.Stop)
+	return lis.Addr().String()
+}
+
+func TestDialProver_RefusesAProverWithAnotherKey(t *testing.T) {
+	addr := serveInfoOnlyProver(t)
+	t.Setenv(envProverAddr, addr)
+	t.Setenv(envProverVKSHA256, "4="+strings.Repeat("11", 32))
+	_, err := dialProver(context.Background(), proverFlagCommand(), zap.NewNop())
+	if !errors.Is(err, proverclient.ErrVKMismatch) {
+		t.Fatalf("err = %v, want ErrVKMismatch", err)
+	}
+	for _, want := range []string{addr, envProverVKSHA256, "ProofVerificationFailed"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to contain %q", err, want)
+		}
+	}
+}
+
+func TestDialProver_AcceptsAPinnedProver(t *testing.T) {
+	t.Setenv(envProverAddr, serveInfoOnlyProver(t))
+	t.Setenv(envProverVKSHA256, "4="+strings.Repeat("00", 32))
+	p, err := dialProver(context.Background(), proverFlagCommand(), zap.NewNop())
+	if err != nil {
+		t.Fatalf("dialProver: %v", err)
+	}
+	_ = p.Close()
+}
+
+func TestDialProver_WithoutPinsWarns(t *testing.T) {
+	t.Setenv(envProverAddr, serveInfoOnlyProver(t))
+	t.Setenv(envProverVKSHA256, "")
+	core, logs := observer.New(zap.WarnLevel)
+	p, err := dialProver(context.Background(), proverFlagCommand(), zap.New(core))
+	if err != nil {
+		t.Fatalf("dialProver: %v", err)
+	}
+	_ = p.Close()
+	if logs.FilterMessageSnippet("not pinned").Len() != 1 {
+		t.Fatalf("want one not-pinned warning, got %v", logs.All())
 	}
 }

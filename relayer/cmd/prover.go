@@ -26,6 +26,9 @@ const (
 	flagProverAddr = "prover-addr"
 	envProverAddr  = "PROVER_ADDR"
 
+	flagProverVKSHA256 = "prover-vk-sha256"
+	envProverVKSHA256  = "PROVER_VK_SHA256"
+
 	flagProofTimeout = "proof-timeout"
 	// defaultProofTimeout bounds how long a one-shot command waits for each proof. Only
 	// small-bucket proofs have been timed (seconds); a large bucket on a slow host may
@@ -46,10 +49,35 @@ type proverClient interface {
 	Close() error
 }
 
-// registerProverFlag declares --prover-addr on cmd.
+// registerProverFlag declares --prover-addr and --prover-vk-sha256 on cmd.
 func registerProverFlag(cmd *cobra.Command) {
 	cmd.Flags().String(flagProverAddr, "",
 		"address (host:port) of the spectre-prover gRPC service (or set "+envProverAddr+")")
+	cmd.Flags().StringSlice(flagProverVKSHA256, nil,
+		"expected sha256 of the prover's verifying key, N=<hex> per bucket, repeatable or comma-separated "+
+			"(or set "+envProverVKSHA256+"). Take it from n{N}_verifying_key in the provenance.json of the build "+
+			"whose Groth16Verifier_N{N} is deployed. A prover that differs, or serves an unpinned bucket, is refused")
+}
+
+// resolveVKPins returns --prover-vk-sha256, falling back to PROVER_VK_SHA256 (comma-
+// separated). The flag wins over the variable. None set yields empty pins.
+func resolveVKPins(cmd *cobra.Command) (proverclient.VKPins, error) {
+	var entries []string
+	source := envProverVKSHA256
+	if cmd.Flags().Changed(flagProverVKSHA256) {
+		v, err := cmd.Flags().GetStringSlice(flagProverVKSHA256)
+		if err != nil {
+			return nil, fmt.Errorf("get --%s: %w", flagProverVKSHA256, err)
+		}
+		entries, source = v, "--"+flagProverVKSHA256
+	} else if v := strings.TrimSpace(os.Getenv(envProverVKSHA256)); v != "" {
+		entries = strings.Split(v, ",")
+	}
+	pins, err := proverclient.ParseVKPins(entries)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", source, err)
+	}
+	return pins, nil
 }
 
 // resolveProverAddr returns --prover-addr, falling back to PROVER_ADDR: the flag wins
@@ -85,7 +113,10 @@ func checkProverAddr(addr string) error {
 }
 
 // dialProver connects to the prover named by --prover-addr / PROVER_ADDR and waits,
-// within proverDialBudget, for it to answer. The caller closes the returned client.
+// within proverDialBudget, for it to answer. With --prover-vk-sha256 / PROVER_VK_SHA256
+// set it also refuses a prover whose verifying keys are not the pinned ones; without, it
+// warns, because then nothing checks that the prover's keys pair with the deployed
+// verifier. The caller closes the returned client.
 func dialProver(ctx context.Context, cmd *cobra.Command, logger *zap.Logger) (proverClient, error) {
 	addr := resolveProverAddr(cmd)
 	if addr == "" {
@@ -96,12 +127,26 @@ func dialProver(ctx context.Context, cmd *cobra.Command, logger *zap.Logger) (pr
 	if err := checkProverAddr(addr); err != nil {
 		return nil, err
 	}
+	pins, err := resolveVKPins(cmd)
+	if err != nil {
+		return nil, err
+	}
 	logger.Sugar().Infof("connecting to prover at %s", addr)
 	dialCtx, cancel := context.WithTimeout(ctx, proverDialBudget)
 	defer cancel()
-	c, err := proverclient.Dial(dialCtx, addr)
+	c, err := proverclient.Dial(dialCtx, addr, proverclient.WithVKPins(pins))
+	if errors.Is(err, proverclient.ErrVKMismatch) {
+		return nil, fmt.Errorf("refusing the prover at %s (pins from --%s / %s): %w",
+			addr, flagProverVKSHA256, envProverVKSHA256, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to reach prover: %w", err)
+	}
+	if len(pins) == 0 {
+		logger.Warn(fmt.Sprintf("the prover's verifying keys are not pinned (--%s / %s): a prover loaded with keys "+
+			"from another setup is accepted, and every proof it makes reverts on-chain with ProofVerificationFailed(). "+
+			"Compare the vk_sha256 logged above with n{N}_verifying_key in the provenance.json of the build whose "+
+			"verifier is deployed, then pin it", flagProverVKSHA256, envProverVKSHA256))
 	}
 	return c, nil
 }

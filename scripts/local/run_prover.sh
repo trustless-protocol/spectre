@@ -9,7 +9,9 @@
 #   scripts/local/run_prover.sh -- <command> [args...]
 #       Starts proverd in the background, waits until it answers, runs the command with
 #       PROVER_ADDR set, then stops proverd and exits with the command's status. Used by
-#       `just test-e2e`.
+#       `just test-e2e`. PROVER_VK_SHA256 is set too, from the provenance.json that
+#       build-prover-artifacts.sh wrote next to the verifiers (unless already set), so the
+#       relayer refuses a proverd whose keys do not pair with the verifier it deploys.
 #
 #   PROVER_REPO       the spectre-prover checkout (default ../prover next to this repository)
 #   PROVER_BIN_DIR    where proverd loads n{N}/{r1cs,pk,vk}.bin from (default $PROVER_REPO/bin;
@@ -28,8 +30,10 @@
 # The prover builds as pure Go: no C compiler or native library is needed.
 #
 # A prover that already runs elsewhere (a server) needs none of this: skip the script and
-# set PROVER_ADDR=host:port for the relayer. That connection is plaintext with no
-# authentication, so reach the server only over a private network or an SSH tunnel.
+# set PROVER_ADDR=host:port for the relayer, plus PROVER_VK_SHA256 (the line
+# check_prover_pairing.sh prints) so the relayer checks that server's keys. That connection
+# is plaintext with no authentication, so reach the server only over a private network or
+# an SSH tunnel.
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -49,6 +53,20 @@ case "$bin_dir" in /*) ;; *) bin_dir=$prover_repo/${bin_dir#./} ;; esac
 export PROVER_BIN_DIR=$bin_dir
 export PROVER_AUTO_SETUP=${PROVER_AUTO_SETUP:-0}
 export PROVER_LISTEN=${PROVER_LISTEN:-127.0.0.1:50060}
+
+# The verifying-key digests of the set build-prover-artifacts.sh published with the
+# verifiers, as the relayer's PROVER_VK_SHA256 (N=<sha256>,...). Exported for the command
+# in `--` mode; a value the caller set wins.
+provenance=$repo_root/.artifacts/solidity/prover/provenance.json
+if [[ -z "${PROVER_VK_SHA256:-}" && -f "$provenance" ]]; then
+  if command -v jq >/dev/null 2>&1; then
+    PROVER_VK_SHA256=$(jq -r '[.supported_buckets[] as $n | "\($n)=\(.artifacts["n\($n)_verifying_key"].sha256)"] | join(",")' "$provenance")
+    export PROVER_VK_SHA256
+    echo "run_prover: relayer pin from ${provenance#"$repo_root/"}: PROVER_VK_SHA256=$PROVER_VK_SHA256" >&2
+  else
+    echo "run_prover: jq not found, PROVER_VK_SHA256 not set: the relayer will not check the prover's keys" >&2
+  fi
+fi
 
 out="$repo_root/.artifacts/bin"
 mkdir -p "$out"

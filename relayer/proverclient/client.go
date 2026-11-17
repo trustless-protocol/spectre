@@ -76,6 +76,9 @@ type Client struct {
 	callTimeout  time.Duration
 	pollInterval time.Duration
 
+	// vkPins, when set, are the verifying-key digests the prover must serve (vk_pin.go).
+	vkPins VKPins
+
 	// maxBucket is set once by New and only read afterwards. If the prover is later
 	// restarted with a different bucket set, a running relayer keeps this value until
 	// it is restarted too.
@@ -143,22 +146,37 @@ func New(ctx context.Context, conn *grpc.ClientConn, opts ...Option) (*Client, e
 		c.cancel()
 		return nil, err
 	}
-	if len(info.GetBuckets()) == 0 {
+	if err := c.applyInfo(info); err != nil {
 		c.cancel()
-		return nil, fmt.Errorf("prover at %s reports no buckets: it has no circuit artifacts loaded", c.target)
-	}
-	for _, b := range info.GetBuckets() {
-		if int(b.GetBucket()) > c.maxBucket {
-			c.maxBucket = int(b.GetBucket())
-		}
-		digest := b.GetVkSha256()
-		if len(digest) >= 8 {
-			log.Printf("[prover] connected addr=%s bucket=%d vk_digest=%x", c.target, b.GetBucket(), digest[:8])
-		} else {
-			log.Printf("[prover] connected addr=%s bucket=%d", c.target, b.GetBucket())
-		}
+		return nil, err
 	}
 	return c, nil
+}
+
+// applyInfo checks what the prover reports (some bucket, keys matching the pins) and
+// takes the bucket ceiling from it. The full vk digest is logged so an operator without
+// pins can compare it with provenance.json.
+func (c *Client) applyInfo(info *proverpb.InfoResponse) error {
+	buckets := info.GetBuckets()
+	if len(buckets) == 0 {
+		return fmt.Errorf("prover at %s reports no buckets: it has no circuit artifacts loaded", c.target)
+	}
+	if err := c.vkPins.check(c.target, buckets); err != nil {
+		return err
+	}
+	maxBucket := 0
+	for _, b := range buckets {
+		if int(b.GetBucket()) > maxBucket {
+			maxBucket = int(b.GetBucket())
+		}
+		log.Printf("[prover] connected addr=%s bucket=%d vk_sha256=%x pinned=%t",
+			c.target, b.GetBucket(), b.GetVkSha256(), len(c.vkPins) > 0)
+	}
+	for _, bucket := range c.vkPins.unserved(buckets) {
+		log.Printf("[prover] addr=%s does not serve pinned bucket %d", c.target, bucket)
+	}
+	c.maxBucket = maxBucket
+	return nil
 }
 
 func (c *Client) waitForInfo(ctx context.Context) (*proverpb.InfoResponse, error) {
