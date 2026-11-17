@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -24,6 +25,12 @@ import (
 const (
 	flagProverAddr = "prover-addr"
 	envProverAddr  = "PROVER_ADDR"
+
+	flagProofTimeout = "proof-timeout"
+	// defaultProofTimeout bounds how long a one-shot command waits for each proof. Only
+	// small-bucket proofs have been timed (seconds); a large bucket on a slow host may
+	// need more, which the flag allows.
+	defaultProofTimeout = 10 * time.Minute
 )
 
 // proverDialBudget is how long a command waits for the prover to answer Info before it
@@ -97,4 +104,36 @@ func dialProver(ctx context.Context, cmd *cobra.Command, logger *zap.Logger) (pr
 		return nil, fmt.Errorf("failed to reach prover: %w", err)
 	}
 	return c, nil
+}
+
+// registerProofTimeoutFlag declares --proof-timeout on a one-shot command that proves.
+// start has no such flag: its relay loop retries on its own cadence and is stopped by
+// its signal context.
+func registerProofTimeoutFlag(cmd *cobra.Command) {
+	cmd.Flags().Duration(flagProofTimeout, defaultProofTimeout,
+		"how long to wait for each proof from the prover before giving up (for example 10m, 1h)")
+}
+
+// proofTimeout reads --proof-timeout. Zero or negative is refused: waiting without a
+// bound is the hang the flag exists to prevent.
+func proofTimeout(cmd *cobra.Command) (time.Duration, error) {
+	d, err := cmd.Flags().GetDuration(flagProofTimeout)
+	if err != nil {
+		return 0, fmt.Errorf("get --%s: %w", flagProofTimeout, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("--%s must be greater than 0, got %s", flagProofTimeout, d)
+	}
+	return d, nil
+}
+
+// explainProofTimeout names the prover when a proof budget ran out, so the operator
+// knows which process, on which host, to look at.
+func explainProofTimeout(err error, cmd *cobra.Command) error {
+	if err == nil || !errors.Is(err, services.ErrProofTimeout) {
+		return err
+	}
+	return fmt.Errorf("the prover at %s delivered no proof in time: check that proverd is running and "+
+		"reachable from this host, or raise --%s for a large bucket: %w",
+		resolveProverAddr(cmd), flagProofTimeout, err)
 }

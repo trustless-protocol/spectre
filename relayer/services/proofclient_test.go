@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,7 +172,7 @@ func TestNewOneShotWorker_UsesWaitProof(t *testing.T) {
 			return proverclient.ProofResult{Bucket: 4}, nil
 		},
 	}
-	worker := NewOneShotWorker(nil, fake)
+	worker := NewOneShotWorker(nil, fake, time.Minute)
 	result, err := worker.generateProof(context.Background(), nil)
 	if err != nil || result.Bucket != 4 {
 		t.Fatalf("result=%+v err=%v", result, err)
@@ -234,5 +235,58 @@ func TestSubmitAndAwaitProof_EndsWithTheRelayContext(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the poll outlived the cancelled relay context")
+	}
+}
+
+// A prover that never delivers must not hold a one-shot command (and its signer
+// lock) forever: the proof budget ends the wait with ErrProofTimeout (#594 item 2).
+func TestOneShotAwaitProof_GivesUpAfterTheBudget(t *testing.T) {
+	p := &proofClientFake{
+		submit: func(int) (proverclient.ProofID, error) { return proverclient.ProofID{1}, nil },
+		wait: func(ctx context.Context, _ proverclient.ProofID) (proverclient.ProofResult, error) {
+			<-ctx.Done()
+			return proverclient.ProofResult{}, ctx.Err()
+		},
+	}
+	start := time.Now()
+	_, err := oneShotAwaitProof(100*time.Millisecond)(context.Background(), p, nil)
+	if !errors.Is(err, ErrProofTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want ErrProofTimeout wrapping context.DeadlineExceeded", err)
+	}
+	if !strings.Contains(err.Error(), "100ms") {
+		t.Errorf("err = %v, want the budget in the message", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("returned after %s", d)
+	}
+}
+
+// Ctrl-C is the operator's choice, not a timeout: it must not read as one.
+func TestOneShotAwaitProof_ACancelledCommandIsNotATimeout(t *testing.T) {
+	p := &proofClientFake{
+		submit: func(int) (proverclient.ProofID, error) { return proverclient.ProofID{1}, nil },
+		wait: func(ctx context.Context, _ proverclient.ProofID) (proverclient.ProofResult, error) {
+			<-ctx.Done()
+			return proverclient.ProofResult{}, ctx.Err()
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	_, err := oneShotAwaitProof(time.Minute)(ctx, p, nil)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrProofTimeout) {
+		t.Fatalf("err = %v, want context.Canceled and not ErrProofTimeout", err)
+	}
+}
+
+func TestOneShotAwaitProof_AProofWithinTheBudgetIsReturned(t *testing.T) {
+	p := &proofClientFake{
+		submit: func(int) (proverclient.ProofID, error) { return proverclient.ProofID{1}, nil },
+		wait: func(context.Context, proverclient.ProofID) (proverclient.ProofResult, error) {
+			return proverclient.ProofResult{Bucket: 4}, nil
+		},
+	}
+	result, err := oneShotAwaitProof(time.Minute)(context.Background(), p, nil)
+	if err != nil || result.Bucket != 4 {
+		t.Fatalf("result=%+v err=%v", result, err)
 	}
 }

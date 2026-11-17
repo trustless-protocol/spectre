@@ -124,6 +124,34 @@ func submitAndWaitProof(ctx context.Context, p Prover, sigs []proverclient.Valid
 	}
 }
 
+// ErrProofTimeout marks a one-shot command that gave up waiting for a proof.
+var ErrProofTimeout = errors.New("no proof within the proof timeout")
+
+// oneShotAwaitProof bounds submitAndWaitProof by budget, for operator commands.
+//
+// Those commands run on a context with no deadline, and submitAndWaitProof waits
+// out an unreachable prover, so a prover that died mid-proof and never came back
+// left the command waiting forever while it held the signer lock. The budget
+// covers the proof alone, not the transaction after it: a deadline around the
+// whole command could end it after a transaction was broadcast, reporting a
+// failure for a transaction that still lands.
+//
+// A budget <= 0 means no bound, for a worker that never proves.
+func oneShotAwaitProof(budget time.Duration) func(context.Context, Prover, []proverclient.ValidatorSignature) (proverclient.ProofResult, error) {
+	return func(ctx context.Context, p Prover, sigs []proverclient.ValidatorSignature) (proverclient.ProofResult, error) {
+		if budget <= 0 {
+			return submitAndWaitProof(ctx, p, sigs)
+		}
+		proofCtx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		result, err := submitAndWaitProof(proofCtx, p, sigs)
+		if err != nil && ctx.Err() == nil && errors.Is(proofCtx.Err(), context.DeadlineExceeded) {
+			return proverclient.ProofResult{}, fmt.Errorf("%w (%s): %w", ErrProofTimeout, budget, err)
+		}
+		return result, err
+	}
+}
+
 func submitProofWithBackoff(ctx context.Context, p Prover, sigs []proverclient.ValidatorSignature) (proverclient.ProofID, error) {
 	return submitProofWithBackoffTiming(ctx, p, sigs, proofRetryBackoff)
 }

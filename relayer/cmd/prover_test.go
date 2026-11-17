@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 	"google.golang.org/grpc"
 
 	"relayer/proverclient/proverpb"
+	"relayer/services"
 )
 
 // proverFlagCommand is a command carrying only the prover flag, the way each command
@@ -206,4 +210,87 @@ func shortenProverDialBudget(t *testing.T) {
 	previous := proverDialBudget
 	proverDialBudget = 300 * time.Millisecond
 	t.Cleanup(func() { proverDialBudget = previous })
+}
+
+// ---- one-shot proof budget (#594 item 2) -------------------------------------
+
+func TestProofTimeout_DefaultsToTenMinutesAndRefusesNoBound(t *testing.T) {
+	cases := []struct {
+		args    []string
+		want    time.Duration
+		wantErr bool
+	}{
+		{args: nil, want: 10 * time.Minute},
+		{args: []string{"--" + flagProofTimeout, "1h"}, want: time.Hour},
+		{args: []string{"--" + flagProofTimeout, "0"}, wantErr: true},
+		{args: []string{"--" + flagProofTimeout, "-1s"}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			cmd := &cobra.Command{Use: "x"}
+			registerProofTimeoutFlag(cmd)
+			if err := cmd.ParseFlags(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			got, err := proofTimeout(cmd)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("accepted %v", tc.args)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("got %s, %v; want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestOneShotProvingCommandsHaveAProofTimeout(t *testing.T) {
+	for _, cmd := range []*cobra.Command{UpdateClient(zap.NewNop()), SubmitMisbehaviour(zap.NewNop())} {
+		f := cmd.Flags().Lookup(flagProofTimeout)
+		if f == nil {
+			t.Errorf("%s has no --%s", cmd.Name(), flagProofTimeout)
+			continue
+		}
+		if f.DefValue != (10 * time.Minute).String() {
+			t.Errorf("%s --%s default = %s, want 10m0s", cmd.Name(), flagProofTimeout, f.DefValue)
+		}
+	}
+}
+
+func TestExplainProofTimeout_NamesTheProver(t *testing.T) {
+	t.Setenv(envProverAddr, "10.0.0.7:50060")
+	cmd := proverFlagCommand()
+
+	timedOut := fmt.Errorf("build update: %w", fmt.Errorf("%w (10m0s): %w", services.ErrProofTimeout, context.DeadlineExceeded))
+	err := explainProofTimeout(timedOut, cmd)
+	if !errors.Is(err, services.ErrProofTimeout) || !strings.Contains(err.Error(), "10.0.0.7:50060") ||
+		!strings.Contains(err.Error(), "--"+flagProofTimeout) {
+		t.Fatalf("err = %v, want the prover address and the flag, still wrapping ErrProofTimeout", err)
+	}
+
+	other := errors.New("rpc down")
+	if got := explainProofTimeout(other, cmd); got != other {
+		t.Fatalf("an unrelated error was rewritten: %v", got)
+	}
+	if explainProofTimeout(nil, cmd) != nil {
+		t.Fatal("nil became an error")
+	}
+}
+
+func TestWithSignalContext_ASignalCancelsTheCommandContext(t *testing.T) {
+	cmd := &cobra.Command{Use: "x"}
+	cmd.SetContext(context.Background())
+	stop := withSignalContext(cmd)
+	defer stop()
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-cmd.Context().Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("SIGTERM did not cancel the command's context")
+	}
 }

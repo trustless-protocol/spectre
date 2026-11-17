@@ -25,10 +25,17 @@ func UpdateClient(logger *zap.Logger) *cobra.Command {
 		Use:   "update-client",
 		Short: "update the Cosmos light client that lives on Ethereum (Cosmos → Ethereum) once",
 		Args:  cobra.ExactArgs(0),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
+			defer func() { err = explainProofTimeout(err, cmd) }()
+			defer withSignalContext(cmd)()
+
 			configPath, err := cmd.Flags().GetString(flagConfigPath)
 			if err != nil {
 				return fmt.Errorf("failed to get config path: %w", err)
+			}
+			proofBudget, err := proofTimeout(cmd)
+			if err != nil {
+				return err
 			}
 
 			_ = godotenv.Load()
@@ -158,7 +165,7 @@ func UpdateClient(logger *zap.Logger) *cobra.Command {
 				return fmt.Errorf("update-client: --max-hops must be greater than 0")
 			}
 
-			worker := services.NewOneShotWorker(txHandler, p)
+			worker := services.NewOneShotWorker(txHandler, p, proofBudget)
 
 			// RLY-01: validator churn can force the builder onto a multi-hop
 			// path that only advances the client to an intermediate height
@@ -210,6 +217,7 @@ func UpdateClient(logger *zap.Logger) *cobra.Command {
 	cmd.Flags().String(flagConfigPath, "config.json", "path to JSON config file")
 	cmd.Flags().Int64(flagTrustedBlock, 0, "trusted Cosmos block height hint; 0 reads from the on-chain client")
 	registerProverFlag(cmd)
+	registerProofTimeoutFlag(cmd)
 	cmd.Flags().Bool(flagForceRotation, false, "force pinned-set rotation regardless of overlap threshold (operator stopgap for RLY-01)")
 	cmd.Flags().Int64(flagTargetHeight, 0, "override the update target height; 0 uses the chain's current latest height (operator stopgap for RLY-01)")
 	cmd.Flags().Int64(flagMaxHops, relay.MaxClientUpdateHops, "maximum multi-hop iterations before giving up in one invocation")
