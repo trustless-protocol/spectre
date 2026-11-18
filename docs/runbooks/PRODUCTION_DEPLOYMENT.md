@@ -31,7 +31,7 @@ forge script scripts/ProductionVerify.s.sol:ProductionVerify --rpc-url <rpc>
 
 | Script | Variables it reads |
 |---|---|
-| Both | `GOVERNANCE_ADMIN`, `BOOTSTRAP_ACCOUNT`, `RELAYER_ACCOUNT`, `PAUSER_1`, `PAUSER_2`, `UNPAUSER_ACCOUNT`, `UPGRADER_ACCOUNT`, `UPGRADE_GUARDIAN_ACCOUNT`, `RATE_LIMITER_ACCOUNT`, `MISBEHAVIOUR_WATCHER`, `SECURITY_DELAY`, `PRODUCTION_ESCROW_CONFIG`, `VERIFIER_N4` to `VERIFIER_N128` |
+| Both | `GOVERNANCE_ADMIN`, `BOOTSTRAP_ACCOUNT`, `RELAYER_ACCOUNT`, `PAUSER_1`, `PAUSER_2`, `UNPAUSER_ACCOUNT`, `UPGRADER_ACCOUNT`, `RATE_LIMITER_ACCOUNT`, `MISBEHAVIOUR_WATCHER`, `SECURITY_DELAY`, `PRODUCTION_ESCROW_CONFIG`, `VERIFIER_N4` to `VERIFIER_N128`, and the optional `UPGRADE_GUARDIAN_ACCOUNT` |
 | `ProductionVerify` only | `ACCESS_MANAGER`, `ICS26_ROUTER`, `ICS20_TRANSFER`, `SIGNATURE_VERIFIER` (the addresses the deployment returned), and the optional `PRODUCTION_LIGHT_CLIENTS` |
 
 The scripts are the reference for each variable's format and for which ones are optional; this
@@ -59,13 +59,16 @@ the call while it waits. Governance could, as `ADMIN_ROLE`, but it acts through
 its own timelock, which is at least as long: a cancel it schedules becomes
 executable only after the upgrade does.
 
-`ProductionDeploy` therefore makes `UPGRADE_GUARDIAN_ROLE` (role id 10) the
-guardian of `UPGRADER_ROLE` and grants it to `UPGRADE_GUARDIAN_ACCOUNT` with no
-delay. The guardian can cancel a scheduled `UPGRADER_ROLE` call at once, but it
-cannot schedule or execute one, so a compromised guardian can hold an upgrade
-back but never push one through. Governance stays the admin of both roles and
-can replace the guardian. `ProductionVerify` checks the guardian assignment and
-the grant.
+`UPGRADE_GUARDIAN_ACCOUNT` is optional. When it is set, `ProductionDeploy` makes
+`UPGRADE_GUARDIAN_ROLE` (role id 10) the guardian of `UPGRADER_ROLE` and grants
+it to that account with no delay. The guardian can cancel a scheduled
+`UPGRADER_ROLE` call at once, but it cannot schedule or execute one, so a
+compromised guardian can hold an upgrade back but never push one through.
+Governance stays the admin of both roles and can replace the guardian. When it
+is empty, there is no guardian: only governance can cancel, through its
+timelock. `ProductionVerify` checks the deployment against the variable: set,
+the guardian assignment and the grant; empty, that `ADMIN_ROLE` is still the
+guardian.
 
 The guardian helps only if someone watches what is scheduled. Every scheduled
 call emits `OperationScheduled` from the AccessManager:
@@ -76,7 +79,8 @@ cast logs --rpc-url <rpc> --address <access manager> --from-block <deployment bl
 ```
 
 Compare each one with the changes governance approved. To cancel one that is not
-on the list, send its `caller`, `target` and `data` from the guardian account:
+on the list, send its `caller`, `target` and `data` from the guardian account
+(without a guardian, governance sends the same call through its timelock):
 
 ```bash
 cast send --rpc-url <rpc> <access manager> 'cancel(address,address,bytes)' <caller> <target> <data>
@@ -85,10 +89,10 @@ cast send --rpc-url <rpc> <access manager> 'cancel(address,address,bytes)' <call
 The upgrader can schedule the same call again at once, so keep watching and
 cancelling until governance has revoked its `UPGRADER_ROLE`.
 
-A deployment made before the guardian existed fails `ProductionVerify`.
-Governance adds the guardian with two AccessManager calls through its timelock:
-`setRoleGuardian(9, 10)` (`UPGRADER_ROLE`, `UPGRADE_GUARDIAN_ROLE`) and
-`grantRole(10, <guardian>, 0)`.
+To add a guardian to a running deployment, governance makes two AccessManager
+calls through its timelock: `setRoleGuardian(9, 10)` (`UPGRADER_ROLE`,
+`UPGRADE_GUARDIAN_ROLE`) and `grantRole(10, <guardian>, 0)`. From then on, set
+`UPGRADE_GUARDIAN_ACCOUNT` to that account when running `ProductionVerify`.
 
 ## Escrow launch gate
 

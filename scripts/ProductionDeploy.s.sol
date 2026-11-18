@@ -53,7 +53,7 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         address unpauser = vm.envAddress("UNPAUSER_ACCOUNT");
         address watcher = vm.envAddress("MISBEHAVIOUR_WATCHER");
         address rateLimiter = vm.envAddress("RATE_LIMITER_ACCOUNT");
-        address upgradeGuardian = vm.envAddress("UPGRADE_GUARDIAN_ACCOUNT");
+        address upgradeGuardian = ProductionConfigLib.optionalAddressEnv("UPGRADE_GUARDIAN_ACCOUNT");
         address verifierN4 = vm.envAddress("VERIFIER_N4");
         address verifierN8 = vm.envAddress("VERIFIER_N8");
         address verifierN16 = vm.envAddress("VERIFIER_N16");
@@ -71,7 +71,6 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         require(relayer != address(0) && watcher != address(0), "missing operational account");
         require(pauser1 != address(0) && pauser2 != address(0), "need two pausers");
         require(unpauser != address(0) && rateLimiter != address(0), "missing safety account");
-        require(upgradeGuardian != address(0), "missing upgrade guardian");
 
         address[] memory verifiers = ProductionConfigLib.verifierList(
             verifierN4, verifierN8, verifierN16, verifierN32, verifierN64, verifierN128
@@ -173,8 +172,14 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         accessManager.grantRole(IBCRolesLib.PAUSER_ROLE, pauser2, 0);
         accessManager.grantRole(IBCRolesLib.UNPAUSER_ROLE, unpauser, delay);
         accessManager.grantRole(IBCRolesLib.UPGRADER_ROLE, upgrader, delay);
-        // Can only cancel what the upgrader schedules (see accessManagerSetProductionUpgradeRoles).
-        accessManager.grantRole(IBCRolesLib.UPGRADE_GUARDIAN_ROLE, upgradeGuardian, 0);
+        // #599 GOV-01, optional. Unset, the guardian of UPGRADER_ROLE stays ADMIN_ROLE: governance, whose own
+        // timelock is at least as long as the upgrade delay, so a cancel it schedules executes only after the
+        // upgrade. Set, this account can cancel a scheduled upgrade at once, and can do nothing else. Governance
+        // can add one later with the same two calls.
+        if (upgradeGuardian != address(0)) {
+            accessManager.setRoleGuardian(IBCRolesLib.UPGRADER_ROLE, IBCRolesLib.UPGRADE_GUARDIAN_ROLE);
+            accessManager.grantRole(IBCRolesLib.UPGRADE_GUARDIAN_ROLE, upgradeGuardian, 0);
+        }
         accessManager.grantRole(IBCRolesLib.MISBEHAVIOUR_SUBMITTER_ROLE, watcher, 0);
         accessManager.grantRole(IBCRolesLib.RATE_LIMITER_ROLE, rateLimiter, 0);
         accessManager.grantRole(IBCRolesLib.ID_CUSTOMIZER_ROLE, governance, delay);

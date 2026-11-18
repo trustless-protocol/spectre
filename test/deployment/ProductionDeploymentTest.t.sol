@@ -240,10 +240,56 @@ contract ProductionDeploymentTest is Test {
         vm.expectRevert("role separation failure");
         deployer.run();
 
+        // The guardian is optional, but a value that is set must be an address: a typo is not read as "none".
         _setValidEnv();
-        _setAddressEnv("UPGRADE_GUARDIAN_ACCOUNT", address(0));
-        vm.expectRevert("missing upgrade guardian");
+        vm.setEnv("UPGRADE_GUARDIAN_ACCOUNT", "0xnot-an-address");
+        vm.expectRevert();
         deployer.run();
+
+        // Last, because it replaces the deployment the environment points at.
+        _checkOptionalUpgradeGuardian();
+    }
+
+    /// @dev #599 GOV-01: the upgrade guardian is optional. Deployed without one, governance stays the only account
+    ///      that can cancel a scheduled upgrade, and verification follows the variable. Governance then adds a
+    ///      guardian to the running deployment with the two calls the runbook names.
+    function _checkOptionalUpgradeGuardian() internal {
+        _setValidEnv();
+        address guardian = vm.envAddress("UPGRADE_GUARDIAN_ACCOUNT");
+        vm.setEnv("UPGRADE_GUARDIAN_ACCOUNT", "");
+        // A second full deployment would take this test past forge's gas limit (gas_limit = 2^30); its gas is
+        // not what is under test.
+        vm.pauseGasMetering();
+        string memory deployment = new ProductionDeploy().run();
+        vm.resumeGasMetering();
+        _setAddressEnv("ACCESS_MANAGER", deployment.readAddress(".accessManager"));
+        _setAddressEnv("SIGNATURE_VERIFIER", deployment.readAddress(".signatureVerifier"));
+        _setAddressEnv("ICS26_ROUTER", deployment.readAddress(".ics26Router"));
+        _setAddressEnv("ICS20_TRANSFER", deployment.readAddress(".ics20Transfer"));
+        AccessManager manager = AccessManager(deployment.readAddress(".accessManager"));
+        ProductionVerify verifier = new ProductionVerify();
+
+        assertEq(manager.getRoleGuardian(IBCRolesLib.UPGRADER_ROLE), IBCRolesLib.ADMIN_ROLE);
+        (bool member,) = manager.hasRole(IBCRolesLib.UPGRADE_GUARDIAN_ROLE, guardian);
+        assertFalse(member);
+        assertTrue(verifier.run());
+
+        // Naming a guardian the deployment does not have is refused.
+        _setAddressEnv("UPGRADE_GUARDIAN_ACCOUNT", guardian);
+        vm.expectRevert("upgrader guardian mismatch");
+        verifier.run();
+
+        vm.startPrank(vm.envAddress("GOVERNANCE_ADMIN"));
+        manager.setRoleGuardian(IBCRolesLib.UPGRADER_ROLE, IBCRolesLib.UPGRADE_GUARDIAN_ROLE);
+        manager.grantRole(IBCRolesLib.UPGRADE_GUARDIAN_ROLE, guardian, 0);
+        vm.stopPrank();
+        assertTrue(verifier.run());
+        _checkUpgradeGuardianCancels(deployment);
+
+        // Once there is one, leaving the variable empty is refused: it would claim there is none.
+        vm.setEnv("UPGRADE_GUARDIAN_ACCOUNT", "");
+        vm.expectRevert("upgrader guardian set: set UPGRADE_GUARDIAN_ACCOUNT");
+        verifier.run();
     }
 
     /// @dev GOV-01: everything UPGRADER_ROLE schedules, a router upgrade and a bucket change alike, can be cancelled

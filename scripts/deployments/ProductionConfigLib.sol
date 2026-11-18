@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import { Vm } from "forge-std/Vm.sol";
+
 /// @title Production Config Library
 /// @notice Shared preconditions for the production deployment and verification scripts.
 /// @dev Lives in one place so `ProductionDeploy` and `ProductionVerify` cannot drift apart: a
 ///      config the deploy script rejects must also be one the verify script rejects, or a
 ///      deployment made before the check existed would still pass verification.
 library ProductionConfigLib {
+    Vm private constant VM = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+
+    /// @notice Reads an optional address variable: unset or empty means address(0).
+    /// @dev A value that is set must parse as an address, so a typo stops the script instead of reading as unset.
+    /// @param name The environment variable.
+    function optionalAddressEnv(string memory name) internal view returns (address) {
+        string memory raw = VM.envOr(name, string(""));
+        return bytes(raw).length == 0 ? address(0) : VM.parseAddress(raw);
+    }
+
     /// @notice Reverts unless every address in the list is distinct.
     /// @dev O(n^2), but the lists are small and this runs once per deployment.
     /// @param addrs The addresses that must not collide.
@@ -47,6 +59,8 @@ library ProductionConfigLib {
     }
 
     /// @notice Collects every privileged production principal in one canonical order.
+    /// @dev The upgrade guardian is optional (#599 GOV-01): unset (zero), it is left out, and governance is the only
+    ///      account that can cancel a scheduled upgrade.
     function principalList(
         address bootstrap,
         address governance,
@@ -63,7 +77,7 @@ library ProductionConfigLib {
         pure
         returns (address[] memory principals)
     {
-        principals = new address[](10);
+        principals = new address[](upgradeGuardian == address(0) ? 9 : 10);
         principals[0] = bootstrap;
         principals[1] = governance;
         principals[2] = upgrader;
@@ -73,6 +87,8 @@ library ProductionConfigLib {
         principals[6] = unpauser;
         principals[7] = watcher;
         principals[8] = rateLimiter;
-        principals[9] = upgradeGuardian;
+        if (upgradeGuardian != address(0)) {
+            principals[9] = upgradeGuardian;
+        }
     }
 }
