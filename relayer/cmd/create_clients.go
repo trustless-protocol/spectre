@@ -162,7 +162,7 @@ func runCreateClientsCosmos(logger *zap.Logger, cfg *appConfig, configPath, wasm
 // spectre_client address back into config. wasmClientID must already be known
 // (created by the Cosmos step) so the on-chain counterparty is wired to the
 // real id. Idempotent: if spectre_client already has deployed code, it is reused.
-func runCreateClientsEth(logger *zap.Logger, cfg *appConfig, configPath, wasmClientID, trustLevel string, trustingPeriod uint32, txHandler *transaction.Handler) (common.Address, error) {
+func runCreateClientsEth(logger *zap.Logger, cfg *appConfig, configPath, wasmClientID, trustLevel string, trustingPeriod uint32, trustRoot tendermintClient.TrustRootCheck, txHandler *transaction.Handler) (common.Address, error) {
 	if wasmClientID == "" {
 		return common.Address{}, fmt.Errorf("cosmos_wasm_client_id is empty; run create-clients-cosmos first")
 	}
@@ -173,7 +173,7 @@ func runCreateClientsEth(logger *zap.Logger, cfg *appConfig, configPath, wasmCli
 	}
 	defer cosmosClient.Stop()
 
-	return deployCosmosClientOnEth(logger, cfg, configPath, wasmClientID, trustLevel, trustingPeriod, deps, cosmosClient, txHandler)
+	return deployCosmosClientOnEth(logger, cfg, configPath, wasmClientID, trustLevel, trustingPeriod, trustRoot, deps, cosmosClient, txHandler)
 }
 
 // deployCosmosClientOnEth is runCreateClientsEth once both chains are dialed. It is
@@ -184,6 +184,7 @@ func deployCosmosClientOnEth(
 	cfg *appConfig,
 	configPath, wasmClientID, trustLevel string,
 	trustingPeriod uint32,
+	trustRoot tendermintClient.TrustRootCheck,
 	deps services.RelayDeps,
 	cosmosClient *rpchttp.HTTP,
 	txHandler *transaction.Handler,
@@ -198,6 +199,11 @@ func deployCosmosClientOnEth(
 		if ok {
 			logger.Sugar().Infof(
 				"create-clients-eth: reusing the SpectreClient already deployed at %s; skipping deploy", addr.Hex())
+			if len(trustRoot.Hash) != 0 || len(trustRoot.Witnesses) != 0 {
+				logger.Sugar().Warnf(
+					"create-clients-eth: the trust-root flags check a new client only, not the reused one at %s; "+
+						"ProductionVerify checks its trust root (PRODUCTION_LIGHT_CLIENTS)", addr.Hex())
+			}
 			return addr, nil
 		}
 		logger.Sugar().Warnf(
@@ -236,7 +242,7 @@ func deployCosmosClientOnEth(
 		"Creating Cosmos light client on Ethereum (trustingPeriod=%d, trustLevel=%s, proofType=%s, clockDrift=%d, counterparty=%s)...",
 		trustingPeriod, trustLevel, proofType, clockDrift, wasmClientID,
 	)
-	spectreAddr, err := worker.CreateCosmosClient(context.Background(), deps.Cosmos, deps.EVM, deps.IDs, proofType, trustingPeriod, 0, trustLevel, clockDrift)
+	spectreAddr, err := worker.CreateCosmosClient(context.Background(), deps.Cosmos, deps.EVM, deps.IDs, proofType, trustingPeriod, trustRoot, trustLevel, clockDrift)
 	if err != nil {
 		return common.Address{}, fmt.Errorf("failed to create Cosmos client on Ethereum: %w", err)
 	}
@@ -405,6 +411,10 @@ func CreateClientsEth(logger *zap.Logger) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to get trusting period: %w", err)
 			}
+			trustRoot, err := cosmosTrustRootCheckFromFlags(cmd)
+			if err != nil {
+				return fmt.Errorf("create-clients-eth: %w", err)
+			}
 			wasmClientID := cosmosWasmClientIDOrDefault(cfg)
 			if wasmClientID == "" {
 				return fmt.Errorf("cosmos_wasm_client_id is empty in config; run create-clients-cosmos first")
@@ -421,12 +431,13 @@ func CreateClientsEth(logger *zap.Logger) *cobra.Command {
 				return err
 			}
 			defer releaseSignerLock()
-			_, err = runCreateClientsEth(logger, cfg, configPath, wasmClientID, trustLevel, trustingPeriod, txHandler)
+			_, err = runCreateClientsEth(logger, cfg, configPath, wasmClientID, trustLevel, trustingPeriod, trustRoot, txHandler)
 			return err
 		},
 	}
 	cmd.Flags().String(flagConfigPath, "config.json", "path to JSON config file")
 	cmd.Flags().String(flagTrustLevel, "2/3", "trust level for Cosmos light client (e.g., 1/3, 2/3)")
 	cmd.Flags().Uint32(flagTrustingPeriod, 0, "trusting period in seconds for Cosmos light client (default: 2/3 of chain unbonding period)")
+	addCosmosTrustRootFlags(cmd)
 	return cmd
 }

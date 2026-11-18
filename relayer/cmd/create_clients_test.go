@@ -9,6 +9,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
 
+	tendermintClient "relayer/client"
 	"relayer/rpcmock"
 	"relayer/services"
 	"relayer/transaction"
@@ -99,15 +100,7 @@ func TestDeployCosmosClientOnEth_ChecksTheModulesBeforeSpendingAnything(t *testi
 	}
 	run := func(t *testing.T, evmNode *rpcmock.EVMNode, cosmosNode *rpcmock.CosmosNode, c services.EVMContracts) error {
 		t.Helper()
-		cfg := &appConfig{HasCosmosToEth: true, CosmosToEthConfig: cosmosToEthConfig{EthRpcUrl: evmNode.URL()}}
-		deps := services.RelayDeps{
-			Cosmos: services.CosmosEndpoint{Client: cosmosNode.Client(t)},
-			EVM:    services.EVMEndpoint{Client: evmNode.Client(t), Contracts: c},
-			IDs:    services.ClientIDs{CosmosOnEVM: "client-0", EVMOnCosmos: "08-wasm-0"},
-		}
-		// A trusting period is passed so the unbonding-time query is not what fails.
-		_, err := deployCosmosClientOnEth(zap.NewNop(), cfg, "", "08-wasm-0", "2/3", 100, deps, deps.Cosmos.Client, &transaction.Handler{})
-		return err
+		return deployWithTrustRoot(t, evmNode, cosmosNode, c, tendermintClient.TrustRootCheck{})
 	}
 
 	t.Run("an unset misbehaviour module", func(t *testing.T) {
@@ -155,6 +148,49 @@ func TestDeployCosmosClientOnEth_ChecksTheModulesBeforeSpendingAnything(t *testi
 			t.Fatalf("refused to deploy modules that are all deployed: %v", err)
 		}
 	})
+}
+
+// deployWithTrustRoot runs deployCosmosClientOnEth against the stand-in nodes. A
+// trusting period is passed so the unbonding-time query is not what fails.
+func deployWithTrustRoot(
+	t *testing.T,
+	evmNode *rpcmock.EVMNode,
+	cosmosNode *rpcmock.CosmosNode,
+	contracts services.EVMContracts,
+	trustRoot tendermintClient.TrustRootCheck,
+) error {
+	t.Helper()
+	cfg := &appConfig{HasCosmosToEth: true, CosmosToEthConfig: cosmosToEthConfig{EthRpcUrl: evmNode.URL()}}
+	deps := services.RelayDeps{
+		Cosmos: services.CosmosEndpoint{Client: cosmosNode.Client(t)},
+		EVM:    services.EVMEndpoint{Client: evmNode.Client(t), Contracts: contracts},
+		IDs:    services.ClientIDs{CosmosOnEVM: "client-0", EVMOnCosmos: "08-wasm-0"},
+	}
+	_, err := deployCosmosClientOnEth(
+		zap.NewNop(), cfg, "", "08-wasm-0", "2/3", 100, trustRoot, deps, deps.Cosmos.Client, &transaction.Handler{})
+	return err
+}
+
+// TestDeployCosmosClientOnEth_ChecksTheTrustRootBeforeSpendingAnything is #599 LC-12
+// at the command level: the trust-root check reaches the genesis fetch and stops the
+// deploy before any transaction is sent. The checks themselves are tested in
+// relayer/client (trust_root_test.go).
+func TestDeployCosmosClientOnEth_ChecksTheTrustRootBeforeSpendingAnything(t *testing.T) {
+	evmNode, cosmosNode := rpcmock.NewEVMNode(t), rpcmock.NewCosmosNode(t)
+	for _, a := range []common.Address{updateClientAddr, membershipAddr, misbehaviourAddr} {
+		evmNode.SetCode(a, deployedCode)
+	}
+	// A hash without the height it belongs to cannot be checked.
+	unusable := tendermintClient.TrustRootCheck{Hash: make([]byte, 32)}
+
+	err := deployWithTrustRoot(t, evmNode, cosmosNode, services.EVMContracts{
+		UpdateClient: updateClientAddr, Membership: membershipAddr, Misbehaviour: misbehaviourAddr,
+	}, unusable)
+
+	if err == nil || !strings.Contains(err.Error(), "a trusted hash needs the height it belongs to") {
+		t.Fatalf("error = %v; want the trust root check refused", err)
+	}
+	assertNothingSpent(t, evmNode, cosmosNode)
 }
 
 // assertNothingSpent proves the refusal came first: no transaction reached the

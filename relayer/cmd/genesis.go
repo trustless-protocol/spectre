@@ -32,9 +32,9 @@ func Genesis(logger *zap.Logger) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to create RPC client: %w", err)
 			}
-			trustedBlock, err := cmd.Flags().GetInt64(flagTrustedBlock)
+			trustRoot, err := cosmosTrustRootCheckFromFlags(cmd)
 			if err != nil {
-				return fmt.Errorf("failed to get trusted block: %w", err)
+				return err
 			}
 			trustingPeriod, err := cmd.Flags().GetUint32(flagTrustingPeriod)
 			if err != nil {
@@ -53,7 +53,9 @@ func Genesis(logger *zap.Logger) *cobra.Command {
 				return fmt.Errorf("failed to get clock drift from flag: %w", err)
 			}
 
-			genesis, err := tendermintClient.GetGenesis(tendermintRpcClient, trustedBlock, trustingPeriod, trustLevel, proofType, clockDrift)
+			// The output carries TrustRoot: the values to record with a launch and give
+			// ProductionVerify as PRODUCTION_LIGHT_CLIENTS (#599 LC-12).
+			genesis, err := tendermintClient.GetGenesis(tendermintRpcClient, trustRoot, trustingPeriod, trustLevel, proofType, clockDrift)
 			if err != nil {
 				return fmt.Errorf("failed to get genesis: %w", err)
 			}
@@ -87,7 +89,7 @@ func Genesis(logger *zap.Logger) *cobra.Command {
 		},
 	}
 	cmd.Flags().String(flagProofType, "groth16", "the type of proof to use (groth16, plonk)")
-	cmd.Flags().Int64(flagTrustedBlock, 0, "the trusted block height, if <height> is 0 then catch latest block")
+	addCosmosTrustRootFlags(cmd)
 	cmd.Flags().String(flagOutput, "json", "the output structure for the genesis state (json, file)")
 	cmd.Flags().String(flagOutputPath, "./data/genesis.json", "the path to the output file for the genesis state")
 	cmd.Flags().String(flagTrustLevel, "2/3", "the trust level for the genesis state (e.g., 2/3)")

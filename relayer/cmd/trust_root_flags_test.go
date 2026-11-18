@@ -1,0 +1,70 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+)
+
+func trustRootCommand(t *testing.T, args ...string) *cobra.Command {
+	t.Helper()
+	cmd := &cobra.Command{Use: "test"}
+	addCosmosTrustRootFlags(cmd)
+	if err := cmd.Flags().Parse(args); err != nil {
+		t.Fatalf("parse %v: %v", args, err)
+	}
+	return cmd
+}
+
+func TestCosmosTrustRootCheckFromFlags(t *testing.T) {
+	hash := strings.Repeat("ab", 32)
+
+	check, err := cosmosTrustRootCheckFromFlags(trustRootCommand(t,
+		"--"+flagTrustedBlock, "1234",
+		"--"+flagTrustedHash, "0x"+hash,
+		"--"+flagUnbonding, "1814400",
+		"--"+flagWitnessRPC, "https://rpc.example.org/SECRET-KEY",
+		"--"+flagWitnessRPC, "http://127.0.0.1:26657",
+	))
+	if err != nil {
+		t.Fatalf("cosmosTrustRootCheckFromFlags: %v", err)
+	}
+	if check.Height != 1234 || !bytes.Equal(check.Hash, bytes.Repeat([]byte{0xab}, 32)) || check.UnbondingPeriod != 1814400 {
+		t.Fatalf("check = height %d hash %x unbonding %d", check.Height, check.Hash, check.UnbondingPeriod)
+	}
+	if len(check.Witnesses) != 2 {
+		t.Fatalf("%d witnesses, want 2", len(check.Witnesses))
+	}
+	for _, witness := range check.Witnesses {
+		if witness.Client == nil {
+			t.Fatalf("witness %s has no client", witness.Name)
+		}
+		// Errors name a witness: an API key in its URL must not reach them.
+		if strings.Contains(witness.Name, "SECRET-KEY") {
+			t.Fatalf("witness name %q carries the URL path", witness.Name)
+		}
+	}
+
+	t.Run("a hash without its height is refused before anything is dialed", func(t *testing.T) {
+		_, err := cosmosTrustRootCheckFromFlags(trustRootCommand(t, "--"+flagTrustedHash, hash))
+		if err == nil || !strings.Contains(err.Error(), "needs the height") {
+			t.Fatalf("err = %v; want the hash without a height refused", err)
+		}
+	})
+
+	t.Run("a hash that is not 32 bytes of hex is refused", func(t *testing.T) {
+		_, err := cosmosTrustRootCheckFromFlags(trustRootCommand(t, "--"+flagTrustedBlock, "5", "--"+flagTrustedHash, "abcd"))
+		if err == nil || !strings.Contains(err.Error(), "is 2 bytes") {
+			t.Fatalf("err = %v; want the short hash refused", err)
+		}
+	})
+
+	t.Run("no flags is the unchecked devnet default", func(t *testing.T) {
+		check, err := cosmosTrustRootCheckFromFlags(trustRootCommand(t))
+		if err != nil || check.Height != 0 || len(check.Hash) != 0 || len(check.Witnesses) != 0 {
+			t.Fatalf("check = %+v, err = %v; want the zero check", check, err)
+		}
+	})
+}

@@ -62,8 +62,8 @@ type cosmosClientDeps struct {
 
 const cosmosCatchUpSafetySlots uint64 = 3
 
-func (w *Worker) CreateCosmosClient(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, ids ClientIDs, proofType string, trustingPeriod uint32, trustedBlock int64, trustLevel string, clockDrift uint32) (common.Address, error) {
-	genesis, err := relayerclient.GetGenesis(cosmos.CosmosClient(), trustedBlock, trustingPeriod, trustLevel, proofType, clockDrift)
+func (w *Worker) CreateCosmosClient(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, ids ClientIDs, proofType string, trustingPeriod uint32, trustRoot relayerclient.TrustRootCheck, trustLevel string, clockDrift uint32) (common.Address, error) {
+	genesis, err := relayerclient.GetGenesis(cosmos.CosmosClient(), trustRoot, trustingPeriod, trustLevel, proofType, clockDrift)
 	if err != nil {
 		return common.Address{}, fmt.Errorf("failed to get genesis: %w", err)
 	}
@@ -75,6 +75,15 @@ func (w *Worker) CreateCosmosClient(stdCtx context.Context, cosmos CosmosEndpoin
 		clientState.ChainId, clientState.TrustLevel.Numerator, clientState.TrustLevel.Denominator,
 		clientState.LatestHeight.RevisionNumber, clientState.LatestHeight.RevisionHeight,
 		clientState.TrustingPeriod, clientState.UnbondingPeriod, clientState.IsFrozen)
+	// The values ProductionVerify checks the deployed client against (#599 LC-12).
+	root := genesis.TrustRoot
+	log.Printf("[CreateCosmosClient] trust root: chainId=%s height=%d blockHash=%s consensusStateHash=%s pinned=%v witnesses=%d",
+		root.ChainID, root.Height, root.BlockHash, root.ConsensusStateHash, root.Pinned, root.Witnesses)
+	if !root.Pinned {
+		log.Printf("WARN [CreateCosmosClient] the trust root is not pinned (no --trusted-hash): this client will trust "+
+			"block %d (%s) on the word of the Cosmos RPC and %d witness(es). Pin it on a production deployment "+
+			"(docs/runbooks/PRODUCTION_DEPLOYMENT.md, \"Pinning the trust root\")", root.Height, root.BlockHash, root.Witnesses)
+	}
 
 	clientStateEncoded, err := relayerclient.EncodeClientState(clientState)
 	if err != nil {
