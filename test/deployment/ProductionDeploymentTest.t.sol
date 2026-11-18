@@ -273,13 +273,15 @@ contract ProductionDeploymentTest is Test {
 
             vm.prank(upgrader);
             (bytes32 operationId,) = manager.schedule(targets[i], calls[i], 0);
-            assertEq(manager.getSchedule(operationId), block.timestamp + SECURITY_DELAY);
+            // vm.getBlockTimestamp, not block.timestamp: under via-IR the latter can be read once and reused across
+            // the vm.warp below, on the next loop iteration.
+            assertEq(manager.getSchedule(operationId), vm.getBlockTimestamp() + SECURITY_DELAY);
 
             vm.prank(guardian);
             manager.cancel(upgrader, targets[i], calls[i]);
             assertEq(manager.getSchedule(operationId), 0);
 
-            vm.warp(block.timestamp + SECURITY_DELAY + 1);
+            vm.warp(vm.getBlockTimestamp() + SECURITY_DELAY + 1);
             vm.prank(upgrader);
             vm.expectRevert(abi.encodeWithSelector(IAccessManager.AccessManagerNotScheduled.selector, operationId));
             manager.execute(targets[i], calls[i]);
