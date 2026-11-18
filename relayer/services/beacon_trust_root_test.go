@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -32,6 +34,8 @@ var (
 // ethTrustRootNode is what a stand-in beacon node says about the trust root. A test
 // changes one field to make it disagree with the primary.
 type ethTrustRootNode struct {
+	// spec replaces ethTrustRootSpec when set.
+	spec                  string
 	genesisValidatorsRoot string
 	blockRoot             string
 	execution             ethTrustRootExecution
@@ -77,7 +81,11 @@ func serveEthTrustRoot(t *testing.T, n ethTrustRootNode) *rpcmock.BeaconNode {
 	node := rpcmock.NewBeaconNode(t)
 	node.Respond("/eth/v1/beacon/genesis", fmt.Sprintf(
 		`{"data":{"genesis_time":"1606824023","genesis_validators_root":%q}}`, n.genesisValidatorsRoot))
-	node.Respond("/eth/v1/config/spec", ethTrustRootSpec)
+	spec := ethTrustRootSpec
+	if n.spec != "" {
+		spec = n.spec
+	}
+	node.Respond("/eth/v1/config/spec", spec)
 	node.Respond("/eth/v1/beacon/light_client/finality_update", fmt.Sprintf(
 		`{"version":"electra","data":{"attested_header":{"beacon":{"slot":"96"}},`+
 			`"finalized_header":{"beacon":{"slot":%q}},"signature_slot":"97"}}`, ethTrustRootSlot))
@@ -104,13 +112,29 @@ func TestCheckEthTrustRootWitnesses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("observe the primary: %v", err)
 	}
-	check := func(t *testing.T, nodes ...ethTrustRootNode) error {
+	agree := func(t *testing.T, witnesses ...BeaconWitness) (ethTrustRootAgreement, error) {
+		t.Helper()
+		return checkEthTrustRootWitnesses(t.Context(), witnesses, primary, ethTrustRootPeriod)
+	}
+	served := func(t *testing.T, nodes ...ethTrustRootNode) []BeaconWitness {
 		t.Helper()
 		witnesses := make([]BeaconWitness, len(nodes))
 		for i, n := range nodes {
 			witnesses[i] = BeaconWitness{Name: fmt.Sprintf("w%d", i), URL: serveEthTrustRoot(t, n).URL()}
 		}
-		return checkEthTrustRootWitnesses(t.Context(), witnesses, primary, ethTrustRootPeriod)
+		return witnesses
+	}
+	check := func(t *testing.T, nodes ...ethTrustRootNode) error {
+		t.Helper()
+		_, err := agree(t, served(t, nodes...)...)
+		return err
+	}
+	// down is a witness whose server is gone: every request to it fails.
+	down := func(t *testing.T) BeaconWitness {
+		t.Helper()
+		server := httptest.NewServer(http.NotFoundHandler())
+		server.Close()
+		return BeaconWitness{Name: "down", URL: server.URL}
 	}
 	refused := func(t *testing.T, err error, want string) {
 		t.Helper()
@@ -122,8 +146,9 @@ func TestCheckEthTrustRootWitnesses(t *testing.T) {
 	t.Run("witnesses that report the same, whatever the case of their hex", func(t *testing.T) {
 		upper := honestEthTrustRootNode()
 		upper.genesisValidatorsRoot = "0x" + strings.ToUpper(strings.TrimPrefix(ethTrustRootGenesis, "0x"))
-		if err := check(t, honestEthTrustRootNode(), upper); err != nil {
-			t.Fatalf("agreeing witnesses refused: %v", err)
+		agreement, err := agree(t, served(t, honestEthTrustRootNode(), upper)...)
+		if err != nil || agreement.agreed != 2 || len(agreement.unanswered) != 0 {
+			t.Fatalf("agreement = %+v, err = %v; want both witnesses agreeing", agreement, err)
 		}
 	})
 
@@ -173,10 +198,36 @@ func TestCheckEthTrustRootWitnesses(t *testing.T) {
 		})
 	}
 
-	t.Run("a witness that does not know the checkpoint", func(t *testing.T) {
+	t.Run("a witness whose answer cannot be read stops it", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.spec = strings.Replace(ethTrustRootSpec, `"ALTAIR_FORK_EPOCH":"0"`, `"ALTAIR_FORK_EPOCH":"soon"`, 1)
+		refused(t, check(t, other), "witness w0: fork schedule")
+	})
+
+	t.Run("a witness that no longer serves the checkpoint is skipped", func(t *testing.T) {
 		other := honestEthTrustRootNode()
 		other.servesCheckpoint = false
-		refused(t, check(t, other), "witness w0: bootstrap for "+ethTrustRootCheckpoint)
+		agreement, err := agree(t, served(t, other)...)
+		if err != nil || agreement.agreed != 0 || len(agreement.unanswered) != 1 ||
+			!strings.Contains(agreement.unanswered[0], "witness w0: did not answer: bootstrap for "+ethTrustRootCheckpoint) {
+			t.Fatalf("agreement = %+v, err = %v; want w0 skipped as unanswered", agreement, err)
+		}
+	})
+
+	t.Run("a witness that is down is skipped, and the others still count", func(t *testing.T) {
+		witnesses := append(served(t, honestEthTrustRootNode()), down(t))
+		agreement, err := agree(t, witnesses...)
+		if err != nil || agreement.agreed != 1 || len(agreement.unanswered) != 1 ||
+			!strings.Contains(agreement.unanswered[0], "witness down: did not answer: genesis") {
+			t.Fatalf("agreement = %+v, err = %v; want one agreeing witness and down skipped", agreement, err)
+		}
+	})
+
+	t.Run("a witness that disagrees stops it even when another is down", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.genesisValidatorsRoot = "0x" + strings.Repeat("99", 32)
+		_, err := agree(t, append([]BeaconWitness{down(t)}, served(t, other)...)...)
+		refused(t, err, "witness w0: genesis validators root is")
 	})
 }
 
@@ -193,11 +244,12 @@ func (r *wasmClientRecorder) CreateWasmClient(context.Context, CosmosEndpoint, i
 	return "08-wasm-0", nil
 }
 
-// TestCreateEthClient_SendsNothingUnlessEveryWitnessAgrees is #599 LC-12 at the
+// TestCreateEthClient_SendsNothingWhenAWitnessDisagrees is #599 LC-12 at the
 // level of the command: a witness that disagrees stops CreateEthClient before
-// MsgCreateClient is broadcast. The agreeing case shows the stand-in nodes are
-// complete enough for the refusal to come from the witness.
-func TestCreateEthClient_SendsNothingUnlessEveryWitnessAgrees(t *testing.T) {
+// MsgCreateClient is broadcast, and one that does not answer is skipped. The
+// agreeing case shows the stand-in nodes are complete enough for the refusal to
+// come from the witness.
+func TestCreateEthClient_SendsNothingWhenAWitnessDisagrees(t *testing.T) {
 	create := func(t *testing.T, witness ethTrustRootNode) (int, error) {
 		t.Helper()
 		recorder := &wasmClientRecorder{}
@@ -212,6 +264,15 @@ func TestCreateEthClient_SendsNothingUnlessEveryWitnessAgrees(t *testing.T) {
 
 	t.Run("an agreeing witness lets the client be created", func(t *testing.T) {
 		created, err := create(t, honestEthTrustRootNode())
+		if err != nil || created != 1 {
+			t.Fatalf("created %d client(s), err = %v; want one and no error", created, err)
+		}
+	})
+
+	t.Run("a witness that does not answer leaves the configured beacon to create the client", func(t *testing.T) {
+		silent := honestEthTrustRootNode()
+		silent.servesCheckpoint = false
+		created, err := create(t, silent)
 		if err != nil || created != 1 {
 			t.Fatalf("created %d client(s), err = %v; want one and no error", created, err)
 		}

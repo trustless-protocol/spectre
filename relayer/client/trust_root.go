@@ -9,13 +9,16 @@
 // header (light/client.go, initializeWithTrustOptions, cometbft v0.38.18): the
 // header must hash to a value obtained out of band, more than 2/3 of its own
 // validators must have signed it, and other RPCs ("witnesses") must report the
-// same block.
+// same block. A witness that reports another block stops the run; one that
+// cannot answer is skipped with a warning, so the run still works when the RPC
+// in the config is the only one answering.
 package client
 
 import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -27,8 +30,14 @@ import (
 // maxWitnessLagBlocks bounds how far behind the primary a witness may be when the
 // trusted height is chosen automatically. That height is the lowest latest height
 // among the sources, so a witness far behind would quietly move the trust root
-// into the past.
+// into the past: it is left out of the choice instead, and is skipped when it
+// cannot serve the chosen height.
 const maxWitnessLagBlocks int64 = 100
+
+// errWitnessUnavailable marks a witness that could not be asked, or could not
+// serve the trusted height: it is skipped with a warning. A witness that answers
+// with another block is not unavailable; it stops the run.
+var errWitnessUnavailable = errors.New("did not answer")
 
 // TrustRootCheck selects the block a new Cosmos light client starts from and says
 // how that block is checked. The zero value selects the primary's latest block and
@@ -36,7 +45,7 @@ const maxWitnessLagBlocks int64 = 100
 // devnet and not for a production deployment.
 type TrustRootCheck struct {
 	// Height of the trusted block. Zero selects the latest height that the primary
-	// and every witness can serve.
+	// and every answering witness can serve.
 	Height int64
 	// Hash is the expected header hash at Height, obtained out of band: an own full
 	// node, a block explorer, a validator operator. It requires Height.
@@ -45,7 +54,8 @@ type TrustRootCheck struct {
 	// not part of the header, so the hash does not cover it. Zero skips the check.
 	UnbondingPeriod uint32
 	// Witnesses are other RPC endpoints that must report the same header hash and
-	// unbonding period as the primary.
+	// unbonding period as the primary. One that cannot answer is skipped and
+	// listed in TrustRoot.UnansweredWitnesses.
 	Witnesses []TrustRootWitness
 }
 
@@ -74,6 +84,9 @@ type TrustRoot struct {
 	Pinned bool
 	// Witnesses is how many other RPCs reported the same block.
 	Witnesses int
+	// UnansweredWitnesses names each witness that could not answer, with the
+	// reason. They were skipped, so they confirm nothing.
+	UnansweredWitnesses []string
 }
 
 // Validate rejects a check that cannot be applied as written.
@@ -110,9 +123,10 @@ func ParseTrustedHash(text string) ([]byte, error) {
 }
 
 // selectTrustedHeight returns the height to trust. An explicit height is used as
-// given; a source that cannot serve it fails when its header is fetched.
-// Otherwise it is the lowest latest height among the primary and the witnesses,
-// so that every source can serve it.
+// given. Otherwise it is the lowest latest height among the primary and the
+// witnesses that answer and are at most maxWitnessLagBlocks behind the primary,
+// so that each of them can serve it. A witness left out of the choice is asked
+// for that height all the same, and skipped if it cannot serve it.
 func selectTrustedHeight(ctx context.Context, primary *rpchttp.HTTP, check TrustRootCheck) (int64, error) {
 	if check.Height > 0 {
 		return check.Height, nil
@@ -126,14 +140,11 @@ func selectTrustedHeight(ctx context.Context, primary *rpchttp.HTTP, check Trust
 	for _, w := range check.Witnesses {
 		witnessStatus, err := w.Client.Status(ctx)
 		if err != nil {
-			return 0, fmt.Errorf("witness %s: failed to get status: %w", w.Name, err)
+			continue
 		}
-		height = min(height, witnessStatus.SyncInfo.LatestBlockHeight)
-	}
-	if lag := latest - height; lag > maxWitnessLagBlocks {
-		return 0, fmt.Errorf(
-			"a witness is %d blocks behind the primary's latest height %d (at most %d allowed): "+
-				"give the trusted height explicitly or drop that witness", lag, latest, maxWitnessLagBlocks)
+		if witnessLatest := witnessStatus.SyncInfo.LatestBlockHeight; latest-witnessLatest <= maxWitnessLagBlocks {
+			height = min(height, witnessLatest)
+		}
 	}
 	if height <= 0 {
 		return 0, fmt.Errorf("no block to trust: the latest height reported is %d", height)
@@ -172,13 +183,14 @@ type trustRootObservation struct {
 }
 
 // observeWitness asks one witness for the header hash at height and for the
-// unbonding period. A failure is recorded, not returned: it is a reason to refuse
-// the trust root, reported together with every other source's answer.
+// unbonding period. A failure is recorded, not returned, and judged together with
+// every other source's answer: one that failed to answer wraps
+// errWitnessUnavailable, any other is a wrong answer.
 func observeWitness(ctx context.Context, witness TrustRootWitness, height int64) trustRootObservation {
 	observation := trustRootObservation{source: "witness " + witness.Name}
 	commit, err := witness.Client.Commit(ctx, &height)
 	if err != nil {
-		observation.err = fmt.Errorf("failed to fetch the header at height %d: %w", height, err)
+		observation.err = fmt.Errorf("%w: failed to fetch the header at height %d: %w", errWitnessUnavailable, height, err)
 		return observation
 	}
 	if commit.Header == nil || commit.Header.Height != height {
@@ -188,19 +200,29 @@ func observeWitness(ctx context.Context, witness TrustRootWitness, height int64)
 	observation.blockHash = commit.Header.Hash()
 	unbonding, err := GetUnbondingTime(witness.Client)
 	if err != nil {
-		observation.err = fmt.Errorf("failed to get the unbonding period: %w", err)
+		observation.err = fmt.Errorf("%w: failed to get the unbonding period: %w", errWitnessUnavailable, err)
 		return observation
 	}
 	observation.unbonding = uint32(unbonding)
 	return observation
 }
 
+// trustRootAgreement is what the witnesses said about the trust root.
+type trustRootAgreement struct {
+	// agreed counts the witnesses that reported exactly what the primary reports.
+	agreed int
+	// unanswered names each witness that could not answer, with the reason.
+	unanswered []string
+}
+
 // checkTrustRootAgreement refuses the trust root unless the primary matches the
-// out-of-band hash and unbonding period, when given, and every witness reports
-// exactly what the primary reports. There is no majority vote: agreement means
-// something only when the sources are independent, which nothing here can check,
-// so one dissenting or silent source is enough to stop.
-func checkTrustRootAgreement(height int64, check TrustRootCheck, primary trustRootObservation, witnesses []trustRootObservation) error {
+// out-of-band hash and unbonding period, when given, and every witness that
+// answers reports exactly what the primary reports. There is no majority vote:
+// agreement means something only when the sources are independent, which nothing
+// here can check, so one dissenting witness is enough to stop. A witness that
+// cannot answer is skipped and listed, not counted as agreeing.
+func checkTrustRootAgreement(height int64, check TrustRootCheck, primary trustRootObservation, witnesses []trustRootObservation) (trustRootAgreement, error) {
+	var agreement trustRootAgreement
 	var problems []string
 	if len(check.Hash) != 0 && !bytes.Equal(primary.blockHash, check.Hash) {
 		problems = append(problems, fmt.Sprintf(
@@ -212,6 +234,8 @@ func checkTrustRootAgreement(height int64, check TrustRootCheck, primary trustRo
 	}
 	for _, witness := range witnesses {
 		switch {
+		case errors.Is(witness.err, errWitnessUnavailable):
+			agreement.unanswered = append(agreement.unanswered, fmt.Sprintf("%s: %v", witness.source, witness.err))
 		case witness.err != nil:
 			problems = append(problems, fmt.Sprintf("%s: %v", witness.source, witness.err))
 		case !bytes.Equal(witness.blockHash, primary.blockHash):
@@ -220,29 +244,50 @@ func checkTrustRootAgreement(height int64, check TrustRootCheck, primary trustRo
 		case witness.unbonding != primary.unbonding:
 			problems = append(problems, fmt.Sprintf(
 				"%s: unbonding period %ds, the primary's %ds", witness.source, witness.unbonding, primary.unbonding))
+		default:
+			agreement.agreed++
 		}
 	}
 	if len(problems) == 0 {
-		return nil
+		return agreement, nil
 	}
-	return fmt.Errorf("refusing to trust the block at height %d: %s", height, strings.Join(problems, "; "))
+	return agreement, fmt.Errorf("refusing to trust the block at height %d: %s", height, strings.Join(problems, "; "))
+}
+
+// Warnings says what the trust root was not checked against: each witness that
+// could not answer, and, when neither a trusted hash nor a witness confirmed the
+// block, that it rests on the RPC in the config alone. A run with that one RPC
+// still builds; these say so.
+func (r TrustRoot) Warnings() []string {
+	warnings := make([]string, 0, len(r.UnansweredWitnesses)+1)
+	for _, unanswered := range r.UnansweredWitnesses {
+		warnings = append(warnings, "skipped "+unanswered)
+	}
+	if !r.Pinned && r.Witnesses == 0 {
+		warnings = append(warnings, fmt.Sprintf(
+			"the trust root was not cross-checked: no --trusted-hash, and no witness RPC confirmed block %d (%s), "+
+				"so the client trusts it on the word of the RPC in the config alone. Cross-check it on a production "+
+				"deployment (docs/runbooks/PRODUCTION_DEPLOYMENT.md, \"Pinning the trust root\")", r.Height, r.BlockHash))
+	}
+	return warnings
 }
 
 // trustRootOf summarises what genesis was built from.
-func trustRootOf(genesis *SpectreClientGenesis, blockHash []byte, pinned bool, witnesses int) (TrustRoot, error) {
+func trustRootOf(genesis *SpectreClientGenesis, blockHash []byte, pinned bool, agreement trustRootAgreement) (TrustRoot, error) {
 	encoded, err := EncodeConsensusState(genesis.TrustedConsensusState)
 	if err != nil {
 		return TrustRoot{}, fmt.Errorf("encode consensus state: %w", err)
 	}
 	clientState := genesis.TrustedClientState
 	return TrustRoot{
-		ChainID:            clientState.ChainId,
-		Height:             clientState.LatestHeight.RevisionHeight,
-		BlockHash:          "0x" + hex.EncodeToString(blockHash),
-		ConsensusStateHash: crypto.Keccak256Hash(encoded).Hex(),
-		TrustingPeriod:     clientState.TrustingPeriod,
-		UnbondingPeriod:    clientState.UnbondingPeriod,
-		Pinned:             pinned,
-		Witnesses:          witnesses,
+		ChainID:             clientState.ChainId,
+		Height:              clientState.LatestHeight.RevisionHeight,
+		BlockHash:           "0x" + hex.EncodeToString(blockHash),
+		ConsensusStateHash:  crypto.Keccak256Hash(encoded).Hex(),
+		TrustingPeriod:      clientState.TrustingPeriod,
+		UnbondingPeriod:     clientState.UnbondingPeriod,
+		Pinned:              pinned,
+		Witnesses:           agreement.agreed,
+		UnansweredWitnesses: agreement.unanswered,
 	}, nil
 }

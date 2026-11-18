@@ -79,10 +79,8 @@ func (w *Worker) CreateCosmosClient(stdCtx context.Context, cosmos CosmosEndpoin
 	root := genesis.TrustRoot
 	log.Printf("[CreateCosmosClient] trust root: chainId=%s height=%d blockHash=%s consensusStateHash=%s pinned=%v witnesses=%d",
 		root.ChainID, root.Height, root.BlockHash, root.ConsensusStateHash, root.Pinned, root.Witnesses)
-	if !root.Pinned {
-		log.Printf("WARN [CreateCosmosClient] the trust root is not pinned (no --trusted-hash): this client will trust "+
-			"block %d (%s) on the word of the Cosmos RPC and %d witness(es). Pin it on a production deployment "+
-			"(docs/runbooks/PRODUCTION_DEPLOYMENT.md, \"Pinning the trust root\")", root.Height, root.BlockHash, root.Witnesses)
+	for _, warning := range root.Warnings() {
+		log.Printf("WARN [CreateCosmosClient] %s", warning)
 	}
 
 	clientStateEncoded, err := relayerclient.EncodeClientState(clientState)
@@ -846,7 +844,7 @@ func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, 
 	}
 
 	// Everything above came from one beacon node; the client will trust all of it
-	// (#599 LC-12). Nothing is broadcast unless every witness reports the same.
+	// (#599 LC-12). Nothing is broadcast if a witness reports otherwise.
 	primary := ethTrustRoot{
 		genesisTime:                  genesis.GenesisTime,
 		genesisValidatorsRoot:        genesis.GenesisValidatorsRoot,
@@ -861,7 +859,7 @@ func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, 
 		currentSyncCommittee:         *currentSyncCommittee,
 		nextSyncCommittee:            *nextSyncCommittee,
 	}
-	if err := checkEthTrustRootWitnesses(stdCtx, witnesses, primary, latestPeriod); err != nil {
+	if _, err := checkEthTrustRootWitnesses(stdCtx, witnesses, primary, latestPeriod); err != nil {
 		return "", err
 	}
 

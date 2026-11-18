@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func TestGetGenesis_ChecksTheTrustRoot(t *testing.T) {
 		}
 	}
 
-	t.Run("unchecked, it trusts the primary's latest block and says it is not pinned", func(t *testing.T) {
+	t.Run("unchecked, it trusts the primary's latest block and warns that nothing confirmed it", func(t *testing.T) {
 		node := primary(t, real, trustRootUnbonding)
 
 		genesis, err := GetGenesis(node.Client(t), TrustRootCheck{}, 0, "2/3", "", 0)
@@ -71,8 +72,27 @@ func TestGetGenesis_ChecksTheTrustRoot(t *testing.T) {
 			TrustingPeriod:     unbondingSeconds * 2 / 3,
 			UnbondingPeriod:    unbondingSeconds,
 		}
-		if genesis.TrustRoot != want {
+		if !reflect.DeepEqual(genesis.TrustRoot, want) {
 			t.Fatalf("trust root = %+v\nwant %+v", genesis.TrustRoot, want)
+		}
+		if warnings := genesis.TrustRoot.Warnings(); len(warnings) != 1 || !strings.Contains(warnings[0], "not cross-checked") {
+			t.Fatalf("warnings = %q; want one saying the trust root was not cross-checked", warnings)
+		}
+	})
+
+	t.Run("a list of witnesses that all agree is enough without a trusted hash", func(t *testing.T) {
+		node := primary(t, real, trustRootUnbonding)
+		check := TrustRootCheck{Witnesses: []TrustRootWitness{
+			witness(t, "w1", real, trustRootUnbonding),
+			witness(t, "w2", real, trustRootUnbonding),
+		}}
+
+		genesis, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
+		if err != nil {
+			t.Fatalf("GetGenesis: %v", err)
+		}
+		if root := genesis.TrustRoot; root.Pinned || root.Witnesses != 2 || len(root.Warnings()) != 0 {
+			t.Fatalf("trust root = %+v, warnings %q; want two witnesses and no warning", root, root.Warnings())
 		}
 	})
 
@@ -150,15 +170,64 @@ func TestGetGenesis_ChecksTheTrustRoot(t *testing.T) {
 		refused(t, err, "witness w1: unbonding period")
 	})
 
-	t.Run("a witness that cannot answer", func(t *testing.T) {
+	silent := func(t *testing.T) TrustRootWitness {
+		return TrustRootWitness{Name: "w-silent", Client: rpcmock.NewCosmosNode(t).Client(t)}
+	}
+
+	t.Run("a witness that cannot answer is skipped with a warning", func(t *testing.T) {
 		node := primary(t, real, trustRootUnbonding)
-		silent := TrustRootWitness{Name: "w-silent", Client: rpcmock.NewCosmosNode(t).Client(t)}
+		check := TrustRootCheck{Witnesses: []TrustRootWitness{witness(t, "w1", real, trustRootUnbonding), silent(t)}}
+
+		genesis, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
+		if err != nil {
+			t.Fatalf("GetGenesis: %v", err)
+		}
+		root := genesis.TrustRoot
+		if root.Witnesses != 1 || len(root.UnansweredWitnesses) != 1 ||
+			!strings.Contains(root.UnansweredWitnesses[0], "witness w-silent: did not answer: failed to fetch the header") {
+			t.Fatalf("trust root = %+v; want one agreeing witness and w-silent listed as unanswered", root)
+		}
+		warnings := root.Warnings()
+		if len(warnings) != 1 || !strings.Contains(warnings[0], "skipped witness w-silent") {
+			t.Fatalf("warnings = %q; want only the skipped witness", warnings)
+		}
+	})
+
+	t.Run("with every witness silent, the primary alone still builds the client, with warnings", func(t *testing.T) {
+		node := primary(t, real, trustRootUnbonding)
 		// An explicit height, so the witness is first asked for the header itself.
-		check := TrustRootCheck{Height: trustRootHeight, Witnesses: []TrustRootWitness{silent}}
+		check := TrustRootCheck{Height: trustRootHeight, Witnesses: []TrustRootWitness{silent(t)}}
+
+		genesis, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
+		if err != nil {
+			t.Fatalf("GetGenesis: %v", err)
+		}
+		warnings := genesis.TrustRoot.Warnings()
+		if genesis.TrustRoot.Witnesses != 0 || len(warnings) != 2 ||
+			!strings.Contains(warnings[0], "skipped witness w-silent") || !strings.Contains(warnings[1], "not cross-checked") {
+			t.Fatalf("trust root = %+v, warnings %q; want no confirmation and both warnings", genesis.TrustRoot, warnings)
+		}
+	})
+
+	t.Run("a witness that answers with a header at another height stops it", func(t *testing.T) {
+		node := primary(t, real, trustRootUnbonding)
+		later := clienttest.NewSignedChain(t, trustRootChainID, trustRootHeight+1, "real")
+		check := TrustRootCheck{Height: trustRootHeight, Witnesses: []TrustRootWitness{
+			witness(t, "w-later", later, trustRootUnbonding),
+		}}
 
 		_, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
 
-		refused(t, err, "witness w-silent: failed to fetch the header")
+		refused(t, err, "witness w-later: did not return the header at height 10")
+	})
+
+	t.Run("a witness that reports another block stops it even when another cannot answer", func(t *testing.T) {
+		node := primary(t, real, trustRootUnbonding)
+		check := TrustRootCheck{Witnesses: []TrustRootWitness{silent(t), witness(t, "w-fake", fake, trustRootUnbonding)}}
+
+		_, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
+
+		refused(t, err, "witness w-fake: header hashes to")
 	})
 }
 
@@ -229,11 +298,21 @@ func TestSelectTrustedHeight(t *testing.T) {
 		}
 	})
 
-	t.Run("a witness far behind is refused rather than followed into the past", func(t *testing.T) {
-		check := TrustRootCheck{Witnesses: []TrustRootWitness{witnessAt(t, 10)}}
-		_, err := selectTrustedHeight(t.Context(), statusNode(t, 10+maxWitnessLagBlocks+1).Client(t), check)
-		if err == nil || !strings.Contains(err.Error(), "blocks behind") {
-			t.Fatalf("err = %v; want the lagging witness refused", err)
+	t.Run("a witness far behind is left out rather than followed into the past", func(t *testing.T) {
+		latest := 10 + maxWitnessLagBlocks + 1
+		check := TrustRootCheck{Witnesses: []TrustRootWitness{witnessAt(t, 10), witnessAt(t, latest-1)}}
+		height, err := selectTrustedHeight(t.Context(), statusNode(t, latest).Client(t), check)
+		if err != nil || height != latest-1 {
+			t.Fatalf("height=%d err=%v; want %d", height, err, latest-1)
+		}
+	})
+
+	t.Run("a witness that does not answer is left out", func(t *testing.T) {
+		silent := TrustRootWitness{Name: "w-silent", Client: rpcmock.NewCosmosNode(t).Client(t)}
+		check := TrustRootCheck{Witnesses: []TrustRootWitness{silent, witnessAt(t, 108)}}
+		height, err := selectTrustedHeight(t.Context(), statusNode(t, 110).Client(t), check)
+		if err != nil || height != 108 {
+			t.Fatalf("height=%d err=%v; want 108", height, err)
 		}
 	})
 }
@@ -244,25 +323,57 @@ func TestCheckTrustRootAgreement_NamesEveryProblem(t *testing.T) {
 	primary := trustRootObservation{source: "primary", blockHash: primaryHash, unbonding: 100}
 	witnesses := []trustRootObservation{
 		{source: "witness agrees", blockHash: primaryHash, unbonding: 100},
-		{source: "witness down", err: fmt.Errorf("connection refused")},
+		{source: "witness down", err: fmt.Errorf("%w: connection refused", errWitnessUnavailable)},
+		{source: "witness wrong answer", err: fmt.Errorf("did not return the header at height 7")},
 		{source: "witness other chain", blockHash: bytes.Repeat([]byte{0xcc}, 32), unbonding: 100},
 	}
 
-	err := checkTrustRootAgreement(7, check, primary, witnesses)
+	agreement, err := checkTrustRootAgreement(7, check, primary, witnesses)
 
 	if err == nil {
 		t.Fatal("accepted; want refused")
 	}
-	for _, want := range []string{"height 7", "not the trusted hash", "witness down: connection refused", "witness other chain: header hashes to"} {
+	for _, want := range []string{"height 7", "not the trusted hash", "witness wrong answer: did not return", "witness other chain: header hashes to"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error = %v; want it to mention %q", err, want)
 		}
 	}
-	if strings.Contains(err.Error(), "witness agrees") {
-		t.Fatalf("error = %v; the agreeing witness is not a problem", err)
+	for _, notWant := range []string{"witness agrees", "witness down"} {
+		if strings.Contains(err.Error(), notWant) {
+			t.Fatalf("error = %v; %q is not a reason to refuse", err, notWant)
+		}
 	}
-	if err := checkTrustRootAgreement(7, TrustRootCheck{}, primary, witnesses[:1]); err != nil {
-		t.Fatalf("an agreeing witness was refused: %v", err)
+	if agreement.agreed != 1 || !reflect.DeepEqual(agreement.unanswered, []string{"witness down: did not answer: connection refused"}) {
+		t.Fatalf("agreement = %+v; want one agreeing witness and witness down unanswered", agreement)
+	}
+	if _, err := checkTrustRootAgreement(7, TrustRootCheck{}, primary, witnesses[:2]); err != nil {
+		t.Fatalf("an agreeing witness and a silent one were refused: %v", err)
+	}
+}
+
+func TestTrustRoot_Warnings(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		root TrustRoot
+		want []string
+	}{
+		{"pinned by a trusted hash, no witness", TrustRoot{Pinned: true}, nil},
+		{"confirmed by a witness, no hash", TrustRoot{Witnesses: 1}, nil},
+		{"neither", TrustRoot{Height: 7, BlockHash: "0xab"}, []string{"not cross-checked", "block 7 (0xab)"}},
+		{"a skipped witness beside a confirming one", TrustRoot{Witnesses: 1, UnansweredWitnesses: []string{"witness w: did not answer: x"}},
+			[]string{"skipped witness w: did not answer: x"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.Join(tc.root.Warnings(), "\n")
+			if len(tc.want) == 0 && got != "" {
+				t.Fatalf("warnings = %q; want none", got)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Fatalf("warnings = %q; want them to mention %q", got, want)
+				}
+			}
+		})
 	}
 }
 

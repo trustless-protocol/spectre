@@ -59,6 +59,9 @@ func Genesis(logger *zap.Logger) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to get genesis: %w", err)
 			}
+			for _, warning := range genesis.TrustRoot.Warnings() {
+				logger.Warn("genesis: " + warning)
+			}
 
 			outputType, err := cmd.Flags().GetString(flagOutput)
 			if err != nil {

@@ -387,7 +387,8 @@ func CreateClientsCosmos(logger *zap.Logger) *cobra.Command {
 	cmd.Flags().String(flagWasmChecksum, "", "wasm checksum for Ethereum light client (hex)")
 	cmd.Flags().StringArray(flagL2Config, nil, "path to an L2 client config JSON; repeatable, one per L2 rollup source — creates its L2 wasm client on Cosmos")
 	cmd.Flags().StringArray(flagWitnessBeacon, nil,
-		"another beacon API that must report the same checkpoint, sync committees, genesis and fork schedule for the Ethereum client; repeatable")
+		"another beacon API that must report the same checkpoint, sync committees, genesis and fork schedule for the Ethereum client; "+
+			"repeatable. One that reports another stops the run; one that does not answer is skipped with a warning")
 	return cmd
 }
 

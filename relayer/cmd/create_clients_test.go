@@ -195,11 +195,12 @@ func TestDeployCosmosClientOnEth_ChecksTheTrustRootBeforeSpendingAnything(t *tes
 	assertNothingSpent(t, evmNode, cosmosNode)
 }
 
-// TestDeployCosmosClientOnEth_SendsNothingUnlessEveryWitnessAgrees is #599 LC-12
-// at the command level with real answers: the RPC in the config serves a block
-// signed by its validators, and a witness that reports another chain's block
-// stops the deploy before any transaction is sent.
-func TestDeployCosmosClientOnEth_SendsNothingUnlessEveryWitnessAgrees(t *testing.T) {
+// TestDeployCosmosClientOnEth_SendsNothingWhenAWitnessDisagrees is #599 LC-12 at
+// the command level with real answers: the RPC in the config serves a block
+// signed by its validators, a witness that reports another chain's block stops
+// the deploy before any transaction is sent, and one that does not answer is
+// skipped.
+func TestDeployCosmosClientOnEth_SendsNothingWhenAWitnessDisagrees(t *testing.T) {
 	const chainID, height, unbonding = "trust-root-1", int64(10), 21 * 24 * time.Hour
 	real := clienttest.NewSignedChain(t, chainID, height, "real")
 	fake := clienttest.NewSignedChain(t, chainID, height, "fake")
@@ -207,14 +208,18 @@ func TestDeployCosmosClientOnEth_SendsNothingUnlessEveryWitnessAgrees(t *testing
 	// whatever the environment running the test holds.
 	t.Setenv("ETH_PRIVATE_KEY", "")
 
-	deploy := func(t *testing.T, witnessChain clienttest.SignedChain) (*rpcmock.EVMNode, error) {
+	// deploy runs the command with one witness serving witnessChain, or answering
+	// nothing at all when witnessChain is nil.
+	deploy := func(t *testing.T, witnessChain *clienttest.SignedChain) (*rpcmock.EVMNode, error) {
 		t.Helper()
 		evmNode, cosmosNode, witnessNode := rpcmock.NewEVMNode(t), rpcmock.NewCosmosNode(t), rpcmock.NewCosmosNode(t)
 		for _, a := range []common.Address{updateClientAddr, membershipAddr, misbehaviourAddr} {
 			evmNode.SetCode(a, deployedCode)
 		}
 		clienttest.ServeSignedChain(cosmosNode, real, unbonding)
-		clienttest.ServeSignedChain(witnessNode, witnessChain, unbonding)
+		if witnessChain != nil {
+			clienttest.ServeSignedChain(witnessNode, *witnessChain, unbonding)
+		}
 		check := tendermintClient.TrustRootCheck{Witnesses: []tendermintClient.TrustRootWitness{
 			{Name: "w0", Client: witnessNode.Client(t)},
 		}}
@@ -224,14 +229,21 @@ func TestDeployCosmosClientOnEth_SendsNothingUnlessEveryWitnessAgrees(t *testing
 	}
 
 	t.Run("an agreeing witness lets the deploy reach signing", func(t *testing.T) {
-		_, err := deploy(t, real)
+		_, err := deploy(t, &real)
+		if err == nil || !strings.Contains(err.Error(), "private key") {
+			t.Fatalf("error = %v; want the deploy past the trust root, stopped at its signing key", err)
+		}
+	})
+
+	t.Run("a witness that does not answer is skipped, and the deploy reaches signing", func(t *testing.T) {
+		_, err := deploy(t, nil)
 		if err == nil || !strings.Contains(err.Error(), "private key") {
 			t.Fatalf("error = %v; want the deploy past the trust root, stopped at its signing key", err)
 		}
 	})
 
 	t.Run("a witness on another chain stops it before any transaction", func(t *testing.T) {
-		evmNode, err := deploy(t, fake)
+		evmNode, err := deploy(t, &fake)
 		if err == nil || !strings.Contains(err.Error(), "witness w0: header hashes to") {
 			t.Fatalf("error = %v; want the witness to refuse the trust root", err)
 		}

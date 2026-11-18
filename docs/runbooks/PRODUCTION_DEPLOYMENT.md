@@ -212,30 +212,33 @@ never be frozen by the real one. Check that block before the client exists.
 
 | Flag | Effect |
 |---|---|
-| `--trusted-block H` | Trust the block at height `H`. Default: the latest height that the RPC and every witness can serve. |
-| `--trusted-hash 0x…` | Refuse unless the header at `H` has this hash. Needs `--trusted-block`. |
+| `--trusted-block H` | Trust the block at height `H`. Default: the latest height that the RPC and every answering witness can serve. |
+| `--trusted-hash 0x…` | Optional. Refuse unless the header at `H` has this hash. Needs `--trusted-block`. |
 | `--unbonding-period S` | Refuse unless the chain's staking unbonding period is `S` seconds. The hash does not cover it. |
-| `--witness-rpc URL` | Repeatable. Refuse unless this RPC reports the same header hash and unbonding period. |
+| `--witness-rpc URL` | Repeatable. Refuse if this RPC reports another header hash or unbonding period. An RPC that does not answer is skipped with a warning. |
 
 The relayer also checks that the header is the one it asked for and that more
 than 2/3 of its own validator set signed it. A check that fails stops the command
-before any transaction is sent. A witness that disagrees, or cannot answer, stops
-it as well: there is no majority vote, because agreement means something only
-when the sources are independent, which the relayer cannot check. Without these
-flags the command behaves as before, which is fine for a devnet, and logs that
-the trust root is not pinned.
+before any transaction is sent. A witness that disagrees stops it as well: there
+is no majority vote, because agreement means something only when the sources are
+independent, which the relayer cannot check. A witness that cannot answer (down,
+unreachable, or no longer holding block `H`) is skipped with a warning, so the
+command still runs when only the RPC in `config.json` answers. When neither
+`--trusted-hash` nor a witness confirms the block, as on a devnet without these
+flags, the command logs that the trust root was not cross-checked.
 
 For a production client:
 
-1. Choose a recent height `H`. Get its block hash from at least two sources that
-   do not depend on the RPC in `config.json`: your own full node, a block
-   explorer, a validator operator. Get the staking unbonding period the same way.
-2. Run `./relayer create-clients-eth` with `--trusted-block`, `--trusted-hash`,
-   `--unbonding-period` and at least two `--witness-rpc` endpoints run by
-   different operators, one of them your own node. It logs the trust root it
-   used (`[CreateCosmosClient] trust root:` and the `clientState:` line).
+1. Choose a recent height `H`. Optionally, get its block hash and the staking
+   unbonding period from a source that does not depend on the RPC in
+   `config.json`, such as a validator operator.
+2. Run `./relayer create-clients-eth` with `--trusted-block` and one
+   `--witness-rpc` for each RPC in your list of trusted RPCs, plus
+   `--trusted-hash` and `--unbonding-period` if step 1 gave them. It logs the
+   trust root it used (`[CreateCosmosClient] trust root:` and the `clientState:`
+   line). A `skipped witness` warning means that RPC confirmed nothing.
 3. Have someone else compute the same values on their own node:
-   `TENDERMINT_RPC_URL=<their node> ./relayer genesis --trusted-block H --trusted-hash <hash>`,
+   `TENDERMINT_RPC_URL=<their node> ./relayer genesis --trusted-block H`,
    with the same `--trusting-period` if one was given. The `TrustRoot` it prints
    must equal what step 2 logged.
 4. Record those values with the launch and pass them to `ProductionVerify` as
@@ -249,20 +252,21 @@ For a production client:
 API: the genesis, the fork schedule, a finalized checkpoint with its sync
 committee, and the next sync committee from a light client update. The client
 stores both committees as given and trusts what they sign. `--witness-beacon URL`
-(repeatable) refuses unless every witness reports the same genesis, fork
+(repeatable) refuses if a witness reports another genesis, fork
 schedule, block root at the checkpoint slot, checkpoint header (with the
-execution block's hash, state root, timestamp and number), and current and next
-sync committees. The rule is the one above: a single witness that disagrees
-or cannot answer stops the command before `MsgCreateClient` is sent. A witness
-must serve a light-client bootstrap for the checkpoint the primary chose, and
-beacon nodes keep those only for recent checkpoints. Without witnesses the
-command logs that the trust root was not cross-checked.
+execution block's hash, state root, timestamp and number), or current or next
+sync committee. The rule is the one above: a witness that disagrees stops the
+command before `MsgCreateClient` is sent, and one that cannot answer is skipped
+with a warning. A beacon node that no longer keeps the light-client bootstrap for
+the checkpoint the primary chose (they keep them only for recent checkpoints)
+counts as not answering. When no witness confirms the trust root, the command
+logs that it was not cross-checked.
 
 This client has no out-of-band pin yet. Pinning the checkpoint root would bind
 the current committee but not the next one, which comes from a light client
 update: binding it needs that update's sync aggregate signature verified, and
-the relayer does not do that. Until it does, a production client needs at least
-two witness beacons run by different operators, one of them your own node.
+the relayer does not do that. Until it does, pass the beacon nodes of your list
+of trusted endpoints as `--witness-beacon`.
 
 ### Governed client migration
 

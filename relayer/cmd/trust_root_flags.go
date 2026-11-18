@@ -34,13 +34,14 @@ func beaconWitnessesFromFlags(cmd *cobra.Command) ([]services.BeaconWitness, err
 
 func addCosmosTrustRootFlags(cmd *cobra.Command) {
 	cmd.Flags().Int64(flagTrustedBlock, 0,
-		"height of the trusted block; 0 selects the latest height the RPC and every witness can serve")
+		"height of the trusted block; 0 selects the latest height the RPC and every answering witness can serve")
 	cmd.Flags().String(flagTrustedHash, "",
 		"header hash (hex) of the trusted block, obtained from a source other than the RPC; requires --"+flagTrustedBlock)
 	cmd.Flags().Uint32(flagUnbonding, 0,
 		"expected staking unbonding period in seconds; 0 skips the check")
 	cmd.Flags().StringArray(flagWitnessRPC, nil,
-		"another Cosmos RPC that must report the same trusted block and unbonding period; repeatable")
+		"another Cosmos RPC that must report the same trusted block and unbonding period; repeatable. "+
+			"One that reports another stops the run; one that does not answer is skipped with a warning")
 }
 
 // cosmosTrustRootCheckFromFlags reads the flags added by addCosmosTrustRootFlags

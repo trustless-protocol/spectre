@@ -6,7 +6,9 @@
 // committee, and the next sync committee from a light client update. The 08-wasm
 // client stores both committees as given and from then on accepts what they sign,
 // so a wrong or compromised beacon node could install committees of its own.
-// Witness beacon nodes must report exactly the same values.
+// Witness beacon nodes must report exactly the same values. One that reports other
+// values stops the run; one that cannot answer is skipped with a warning, so the
+// run still works when the beacon node in the config is the only one answering.
 //
 // There is no out-of-band anchor here. Pinning the checkpoint root alone would not
 // bind the next sync committee, which comes from a light client update: binding it
@@ -17,6 +19,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -27,6 +30,12 @@ import (
 
 // ethTrustRootWitnessTimeout bounds everything asked of one witness.
 const ethTrustRootWitnessTimeout = 90 * time.Second
+
+// errBeaconWitnessUnavailable marks a witness beacon node that could not be asked,
+// or does not hold what was asked (such as a bootstrap for an old checkpoint): it
+// is skipped with a warning. A witness that answers with other values is not
+// unavailable; it stops the run.
+var errBeaconWitnessUnavailable = errors.New("did not answer")
 
 // BeaconWitness is a beacon API consulted only to cross-check the trust root of a
 // new Ethereum light client.
@@ -103,19 +112,23 @@ func (r ethTrustRoot) fields() []ethTrustRootField {
 
 // observeEthTrustRoot asks one beacon node for everything a client created from
 // the given checkpoint would trust: the checkpoint itself is the primary's, so a
-// node on another chain, or one that does not know that checkpoint, disagrees.
+// node on another chain disagrees. A request that fails wraps
+// errBeaconWitnessUnavailable; an answer that cannot be read does not.
 func observeEthTrustRoot(stdCtx context.Context, beaconURL, checkpointSlot, checkpointRoot string, period uint64) (ethTrustRoot, error) {
 	ctx, cancel := context.WithTimeout(stdCtx, ethTrustRootWitnessTimeout)
 	defer cancel()
 
+	unavailable := func(what string, err error) error {
+		return fmt.Errorf("%w: %s: %w", errBeaconWitnessUnavailable, what, err)
+	}
 	root := ethTrustRoot{checkpointSlot: checkpointSlot}
 	genesis, err := relayerclient.GetBeaconGenesis(ctx, beaconURL)
 	if err != nil {
-		return root, fmt.Errorf("genesis: %w", err)
+		return root, unavailable("genesis", err)
 	}
 	spec, err := relayerclient.GetBeaconSpec(ctx, beaconURL)
 	if err != nil {
-		return root, fmt.Errorf("spec: %w", err)
+		return root, unavailable("spec", err)
 	}
 	forkParameters, err := spec.ToForkParameters()
 	if err != nil {
@@ -123,11 +136,11 @@ func observeEthTrustRoot(stdCtx context.Context, beaconURL, checkpointSlot, chec
 	}
 	blockRoot, err := relayerclient.GetBeaconBlockRoot(ctx, beaconURL, checkpointSlot)
 	if err != nil {
-		return root, fmt.Errorf("block root at slot %s: %w", checkpointSlot, err)
+		return root, unavailable("block root at slot "+checkpointSlot, err)
 	}
 	bootstrap, err := relayerclient.GetLightClientBootstrap(ctx, beaconURL, checkpointRoot)
 	if err != nil {
-		return root, fmt.Errorf("bootstrap for %s: %w", checkpointRoot, err)
+		return root, unavailable("bootstrap for "+checkpointRoot, err)
 	}
 	current, err := bootstrap.Data.CurrentSyncCommittee.ToSummarizedSyncCommittee()
 	if err != nil {
@@ -135,10 +148,10 @@ func observeEthTrustRoot(stdCtx context.Context, beaconURL, checkpointSlot, chec
 	}
 	updates, err := relayerclient.GetLightClientUpdates(ctx, beaconURL, period, 1)
 	if err != nil {
-		return root, fmt.Errorf("light client update for period %d: %w", period, err)
+		return root, unavailable(fmt.Sprintf("light client update for period %d", period), err)
 	}
 	if len(updates) == 0 || updates[0].NextSyncCommittee == nil {
-		return root, fmt.Errorf("no next sync committee for period %d", period)
+		return root, fmt.Errorf("%w: no next sync committee for period %d", errBeaconWitnessUnavailable, period)
 	}
 	next, err := updates[0].NextSyncCommittee.ToSummarizedSyncCommittee()
 	if err != nil {
@@ -165,29 +178,48 @@ type ethTrustRootObservation struct {
 	err    error
 }
 
-// checkEthTrustRootAgreement refuses unless every witness reports exactly what the
-// primary reports. As for the Cosmos client, there is no majority vote: agreement
-// means something only when the sources are independent, which nothing here can
-// check, so one dissenting or silent witness is enough to stop.
-func checkEthTrustRootAgreement(primary ethTrustRoot, witnesses []ethTrustRootObservation) error {
+// ethTrustRootAgreement is what the witness beacon nodes said about the trust root.
+type ethTrustRootAgreement struct {
+	// agreed counts the witnesses that reported exactly what the primary reports.
+	agreed int
+	// unanswered names each witness that could not answer, with the reason.
+	unanswered []string
+}
+
+// checkEthTrustRootAgreement refuses unless every witness that answers reports
+// exactly what the primary reports. As for the Cosmos client, there is no majority
+// vote: agreement means something only when the sources are independent, which
+// nothing here can check, so one dissenting witness is enough to stop. A witness
+// that cannot answer is skipped and listed, not counted as agreeing.
+func checkEthTrustRootAgreement(primary ethTrustRoot, witnesses []ethTrustRootObservation) (ethTrustRootAgreement, error) {
 	want := primary.fields()
+	var agreement ethTrustRootAgreement
 	var problems []string
 	for _, witness := range witnesses {
+		if errors.Is(witness.err, errBeaconWitnessUnavailable) {
+			agreement.unanswered = append(agreement.unanswered, fmt.Sprintf("%s: %v", witness.source, witness.err))
+			continue
+		}
 		if witness.err != nil {
 			problems = append(problems, fmt.Sprintf("%s: %v", witness.source, witness.err))
 			continue
 		}
+		agreed := true
 		for i, got := range witness.root.fields() {
 			if got.value != want[i].value {
+				agreed = false
 				problems = append(problems, fmt.Sprintf("%s: %s is %s, the primary's %s",
 					witness.source, want[i].name, shortValue(got.value), shortValue(want[i].value)))
 			}
 		}
+		if agreed {
+			agreement.agreed++
+		}
 	}
 	if len(problems) == 0 {
-		return nil
+		return agreement, nil
 	}
-	return fmt.Errorf("refusing the Ethereum client's trust root at slot %s: %s",
+	return agreement, fmt.Errorf("refusing the Ethereum client's trust root at slot %s: %s",
 		primary.checkpointSlot, strings.Join(problems, "; "))
 }
 
@@ -200,24 +232,29 @@ func shortValue(value string) string {
 	return value[:limit] + "…"
 }
 
-// checkEthTrustRootWitnesses asks every witness and refuses the trust root unless
-// all of them agree with the primary.
-func checkEthTrustRootWitnesses(stdCtx context.Context, witnesses []BeaconWitness, primary ethTrustRoot, period uint64) error {
+// checkEthTrustRootWitnesses asks every witness and refuses the trust root if one
+// that answers disagrees with the primary. It warns about each witness that could
+// not answer, and when none confirmed the trust root.
+func checkEthTrustRootWitnesses(stdCtx context.Context, witnesses []BeaconWitness, primary ethTrustRoot, period uint64) (ethTrustRootAgreement, error) {
 	observations := make([]ethTrustRootObservation, 0, len(witnesses))
 	for _, witness := range witnesses {
 		root, err := observeEthTrustRoot(stdCtx, witness.URL, primary.checkpointSlot, primary.checkpointRoot, period)
 		observations = append(observations, ethTrustRootObservation{source: "witness " + witness.Name, root: root, err: err})
 	}
-	if err := checkEthTrustRootAgreement(primary, observations); err != nil {
-		return err
+	agreement, err := checkEthTrustRootAgreement(primary, observations)
+	if err != nil {
+		return agreement, err
 	}
 	log.Printf("[CreateEthClient] trust root: checkpoint slot=%s root=%s currentSyncCommittee=%s nextSyncCommittee=%s witnesses=%d",
 		primary.checkpointSlot, primary.checkpointRoot, primary.currentSyncCommittee.PubkeysHash,
-		primary.nextSyncCommittee.PubkeysHash, len(witnesses))
-	if len(witnesses) == 0 {
-		log.Printf("WARN [CreateEthClient] the trust root was not cross-checked (no --witness-beacon): this client " +
-			"will trust the checkpoint and sync committees of one beacon node. Cross-check it on a production " +
-			"deployment (docs/runbooks/PRODUCTION_DEPLOYMENT.md, \"Pinning the trust root\")")
+		primary.nextSyncCommittee.PubkeysHash, agreement.agreed)
+	for _, unanswered := range agreement.unanswered {
+		log.Printf("WARN [CreateEthClient] skipped %s", unanswered)
 	}
-	return nil
+	if agreement.agreed == 0 {
+		log.Printf("WARN [CreateEthClient] the trust root was not cross-checked: no witness beacon confirmed it, so " +
+			"this client trusts the checkpoint and sync committees of the beacon node in the config alone. Cross-check " +
+			"it on a production deployment (docs/runbooks/PRODUCTION_DEPLOYMENT.md, \"Pinning the trust root\")")
+	}
+	return agreement, nil
 }
