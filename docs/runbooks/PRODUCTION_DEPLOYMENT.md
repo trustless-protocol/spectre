@@ -12,6 +12,7 @@ configuration after deployment.
   - [Cancelling a scheduled upgrade](#cancelling-a-scheduled-upgrade)
 - [Escrow launch gate](#escrow-launch-gate)
 - [Light-client provisioning](#light-client-provisioning)
+  - [Pinning the trust root](#pinning-the-trust-root)
   - [Governed client migration](#governed-client-migration)
   - [Migrating the Ethereum 08-wasm client on Cosmos](#migrating-the-ethereum-08-wasm-client-on-cosmos)
 - [Pausing](#pausing)
@@ -179,13 +180,68 @@ front ends and relayer configurations must use the launch ids listed in
 `getClient` and `getCounterparty`.
 
 Once the launch clients are registered, re-run `ProductionVerify.s.sol` with
-`PRODUCTION_LIGHT_CLIENTS='{"lightClients":["0x..", ..]}'`: one light-client
-address per id in `PRODUCTION_ESCROW_CONFIG` `.clients`, in the same order.
+`PRODUCTION_LIGHT_CLIENTS`: one entry per id in `PRODUCTION_ESCROW_CONFIG`
+`.clients`, in the same order, each holding the client's address and the trust
+root it was created from (see [Pinning the trust root](#pinning-the-trust-root)):
+
+```json
+{"lightClients":[{"address":"0x…","chainId":"cosmoshub-4","trustedHeight":1234,
+  "consensusStateHash":"0x…","trustingPeriod":1209600,"unbondingPeriod":1814400}]}
+```
+
 Verification then requires `getClient(<launch id>)` to return exactly that
-address, so a launch id registered to any other contract fails. The variable is
-optional because the clients do not exist when the bootstrap is first verified;
-when it is unset the script logs that registration was not verified and passes,
-so a pass without it says nothing about the launch clients.
+address, so a launch id registered to any other contract fails. It also reads
+the client: its chain id and both periods must match, it must not be frozen, and
+`getConsensusStateHash(trustedHeight)` must equal `consensusStateHash`. That hash
+covers the trusted header's app hash, time and next validators hash, which the
+client's first pinned validator set is bound to, so a client created from any
+other block fails. Consensus states are never deleted, so the check still holds
+after the relayer has updated the client. The variable is optional because the
+clients do not exist when the bootstrap is first verified; when it is unset the
+script logs that registration was not verified and passes, so a pass without it
+says nothing about the launch clients.
+
+### Pinning the trust root
+
+A `SpectreClient` trusts the validator set of the block it is created from for
+as long as it lives. Every later update is proven against that set, and
+misbehaviour is judged against it too, so a client created from a fake chain can
+never be frozen by the real one. Check that block before the client exists.
+
+`./relayer create-clients-eth` and `./relayer genesis` take the same flags:
+
+| Flag | Effect |
+|---|---|
+| `--trusted-block H` | Trust the block at height `H`. Default: the latest height that the RPC and every witness can serve. |
+| `--trusted-hash 0x…` | Refuse unless the header at `H` has this hash. Needs `--trusted-block`. |
+| `--unbonding-period S` | Refuse unless the chain's staking unbonding period is `S` seconds. The hash does not cover it. |
+| `--witness-rpc URL` | Repeatable. Refuse unless this RPC reports the same header hash and unbonding period. |
+
+The relayer also checks that the header is the one it asked for and that more
+than 2/3 of its own validator set signed it. A check that fails stops the command
+before any transaction is sent. A witness that disagrees, or cannot answer, stops
+it as well: there is no majority vote, because agreement means something only
+when the sources are independent, which the relayer cannot check. Without these
+flags the command behaves as before, which is fine for a devnet, and logs that
+the trust root is not pinned.
+
+For a production client:
+
+1. Choose a recent height `H`. Get its block hash from at least two sources that
+   do not depend on the RPC in `config.json`: your own full node, a block
+   explorer, a validator operator. Get the staking unbonding period the same way.
+2. Run `./relayer create-clients-eth` with `--trusted-block`, `--trusted-hash`,
+   `--unbonding-period` and at least two `--witness-rpc` endpoints run by
+   different operators, one of them your own node. It logs the trust root it
+   used (`[CreateCosmosClient] trust root:` and the `clientState:` line).
+3. Have someone else compute the same values on their own node:
+   `TENDERMINT_RPC_URL=<their node> ./relayer genesis --trusted-block H --trusted-hash <hash>`,
+   with the same `--trusting-period` if one was given. The `TrustRoot` it prints
+   must equal what step 2 logged.
+4. Record those values with the launch and pass them to `ProductionVerify` as
+   `PRODUCTION_LIGHT_CLIENTS`: `chainId` is `ChainID`, `trustedHeight` is
+   `Height`, `consensusStateHash` is `ConsensusStateHash`, and the two periods
+   are `TrustingPeriod` and `UnbondingPeriod`.
 
 ### Governed client migration
 

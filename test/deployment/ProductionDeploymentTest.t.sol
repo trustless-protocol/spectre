@@ -13,6 +13,10 @@ import { ICS20Transfer } from "contracts/apps/ics20/ICS20Transfer.sol";
 import { IICS02Client } from "contracts/core/interfaces/IICS02Client.sol";
 import { SignatureVerifier } from "contracts/light-clients/spectre/SignatureVerifier.sol";
 import { IBCRolesLib } from "contracts/shared/access/IBCRolesLib.sol";
+import { ILightClient } from "contracts/light-clients/interfaces/ILightClient.sol";
+import { ISpectreClient } from "contracts/light-clients/spectre/interfaces/ISpectreClient.sol";
+import { ISpectreTendermintMsgs } from "contracts/light-clients/spectre/messages/ISpectreTendermintMsgs.sol";
+import { IICS02ClientMsgs } from "contracts/core/messages/IICS02ClientMsgs.sol";
 import { TestERC20 } from "test/mocks/TestERC20.sol";
 
 contract ProductionVerifierMock {
@@ -24,6 +28,16 @@ contract ProductionUpgraderMock { }
 /// @notice Exercises the production deployment and verification scripts together.
 contract ProductionDeploymentTest is Test {
     using stdJson for string;
+
+    /// @dev One PRODUCTION_LIGHT_CLIENTS entry.
+    struct LaunchTrustRoot {
+        address client;
+        string chainId;
+        uint256 trustedHeight;
+        bytes32 consensusStateHash;
+        uint256 trustingPeriod;
+        uint256 unbondingPeriod;
+    }
 
     uint256 internal constant SECURITY_DELAY = 2 days;
 
@@ -142,10 +156,13 @@ contract ProductionDeploymentTest is Test {
 
         // Optional launch-client registration check: the launch clients are registered through governance after
         // the bootstrap, so it only runs once PRODUCTION_LIGHT_CLIENTS is set. The governed addClient round trip
-        // (two timelocks) is not replayed here; getClient is mocked to stand in for its result.
+        // (two timelocks) is not replayed here; getClient is mocked to stand in for its result, and the client's
+        // getters for a deployed SpectreClient.
         address router = vm.envAddress("ICS26_ROUTER");
         address lightClient = address(new ProductionVerifierMock());
-        _setLightClients(lightClient);
+        LaunchTrustRoot memory root = _baseTrustRoot(lightClient);
+        _mockSpectreClient(root, false);
+        vm.setEnv("PRODUCTION_LIGHT_CLIENTS", _lightClientsJson(root, 1));
 
         vm.expectRevert("launch client not registered");
         verifier.run();
@@ -153,19 +170,48 @@ contract ProductionDeploymentTest is Test {
         vm.mockCall(router, abi.encodeCall(IICS02Client.getClient, ("eth-main")), abi.encode(lightClient));
         assertTrue(verifier.run());
 
-        vm.mockCall(router, abi.encodeCall(IICS02Client.getClient, ("eth-main")), abi.encode(address(0xBAD)));
-        vm.expectRevert("launch client address mismatch");
+        // #599 LC-12: the registered client must start from the trust root recorded when it was created.
+        LaunchTrustRoot memory wrong = _baseTrustRoot(lightClient);
+        wrong.chainId = "other-1";
+        _expectLightClientsRejected(verifier, wrong, "launch client chain id mismatch");
+
+        wrong = _baseTrustRoot(lightClient);
+        wrong.consensusStateHash = keccak256("another block");
+        _expectLightClientsRejected(verifier, wrong, "launch client trust root mismatch");
+
+        // The client stores no consensus state at a height it was not created from.
+        wrong = _baseTrustRoot(lightClient);
+        wrong.trustedHeight += 1;
+        _expectLightClientsRejected(verifier, wrong, "launch client trust root mismatch");
+
+        wrong = _baseTrustRoot(lightClient);
+        wrong.trustingPeriod = 1;
+        _expectLightClientsRejected(verifier, wrong, "launch client trusting period mismatch");
+
+        wrong = _baseTrustRoot(lightClient);
+        wrong.unbondingPeriod = 1;
+        _expectLightClientsRejected(verifier, wrong, "launch client unbonding period mismatch");
+
+        wrong = _baseTrustRoot(lightClient);
+        wrong.consensusStateHash = bytes32(0);
+        _expectLightClientsRejected(verifier, wrong, "expected trust root is empty");
+
+        _mockSpectreClient(root, true);
+        _expectLightClientsRejected(verifier, root, "launch client is frozen");
+        _mockSpectreClient(root, false);
+
+        // An address-only entry, the format from before LC-12, says nothing about the trust root.
+        vm.setEnv("PRODUCTION_LIGHT_CLIENTS", string.concat('{"lightClients":["', vm.toString(lightClient), '"]}'));
+        vm.expectRevert("light client trust root missing");
         verifier.run();
+
+        vm.mockCall(router, abi.encodeCall(IICS02Client.getClient, ("eth-main")), abi.encode(address(0xBAD)));
+        _expectLightClientsRejected(verifier, root, "launch client address mismatch");
         vm.clearMockedCalls();
 
-        vm.setEnv("PRODUCTION_LIGHT_CLIENTS", string.concat('{"lightClients":["', vm.toString(address(0xBAD)), '"]}'));
-        vm.expectRevert("expected light client has no code");
-        verifier.run();
+        _expectLightClientsRejected(verifier, _baseTrustRoot(address(0xBAD)), "expected light client has no code");
 
-        vm.setEnv(
-            "PRODUCTION_LIGHT_CLIENTS",
-            string.concat('{"lightClients":["', vm.toString(lightClient), '","', vm.toString(lightClient), '"]}')
-        );
+        vm.setEnv("PRODUCTION_LIGHT_CLIENTS", _lightClientsJson(root, 2));
         vm.expectRevert("light client count mismatch");
         verifier.run();
 
@@ -240,8 +286,77 @@ contract ProductionDeploymentTest is Test {
         }
     }
 
-    function _setLightClients(address lightClient) internal {
-        vm.setEnv("PRODUCTION_LIGHT_CLIENTS", string.concat('{"lightClients":["', vm.toString(lightClient), '"]}'));
+    /// @dev The trust root a launch client was created from, as `relayer genesis` prints it.
+    function _baseTrustRoot(address client) internal pure returns (LaunchTrustRoot memory) {
+        return LaunchTrustRoot({
+            client: client,
+            chainId: "cosmoshub-4",
+            trustedHeight: 1234,
+            consensusStateHash: keccak256("trusted consensus state"),
+            trustingPeriod: 1_209_600,
+            unbondingPeriod: 1_814_400
+        });
+    }
+
+    /// @dev Stands in for a SpectreClient created from `root` and since moved on by the relayer.
+    function _mockSpectreClient(LaunchTrustRoot memory root, bool frozen) internal {
+        ISpectreTendermintMsgs.ClientState memory state = ISpectreTendermintMsgs.ClientState({
+            chainId: root.chainId,
+            trustLevel: ISpectreTendermintMsgs.TrustThreshold({ numerator: 2, denominator: 3 }),
+            latestHeight: IICS02ClientMsgs.Height({
+                    revisionNumber: 4, revisionHeight: uint64(root.trustedHeight) + 100
+                }),
+            trustingPeriod: uint32(root.trustingPeriod),
+            unbondingPeriod: uint32(root.unbondingPeriod),
+            isFrozen: frozen,
+            clockDrift: 30
+        });
+        vm.mockCall(root.client, abi.encodeCall(ILightClient.getClientState, ()), abi.encode(abi.encode(state)));
+        vm.mockCall(
+            root.client,
+            abi.encodeCall(ISpectreClient.getConsensusStateHash, (uint64(root.trustedHeight))),
+            abi.encode(root.consensusStateHash)
+        );
+        vm.mockCall(
+            root.client,
+            abi.encodeCall(ISpectreClient.getConsensusStateHash, (uint64(root.trustedHeight) + 1)),
+            abi.encode(bytes32(0))
+        );
+    }
+
+    function _lightClientsJson(LaunchTrustRoot memory root, uint256 copies) internal pure returns (string memory json) {
+        string memory entry = string.concat(
+            '{"address":"',
+            vm.toString(root.client),
+            '","chainId":"',
+            root.chainId,
+            '","trustedHeight":',
+            vm.toString(root.trustedHeight),
+            ',"consensusStateHash":"',
+            vm.toString(root.consensusStateHash),
+            '","trustingPeriod":',
+            vm.toString(root.trustingPeriod),
+            ',"unbondingPeriod":',
+            vm.toString(root.unbondingPeriod),
+            "}"
+        );
+        json = '{"lightClients":[';
+        for (uint256 i = 0; i < copies; ++i) {
+            json = string.concat(json, i == 0 ? "" : ",", entry);
+        }
+        json = string.concat(json, "]}");
+    }
+
+    function _expectLightClientsRejected(
+        ProductionVerify verifier,
+        LaunchTrustRoot memory expected,
+        string memory reason
+    )
+        internal
+    {
+        vm.setEnv("PRODUCTION_LIGHT_CLIENTS", _lightClientsJson(expected, 1));
+        vm.expectRevert(bytes(reason));
+        verifier.run();
     }
 
     function _setAddressEnv(string memory name, address value) internal {
