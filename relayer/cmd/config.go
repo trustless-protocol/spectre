@@ -30,6 +30,7 @@ const (
 	flagTrustedHash    = "trusted-hash"
 	flagUnbonding      = "unbonding-period"
 	flagWitnessRPC     = "witness-rpc"
+	flagWitnessBeacon  = "witness-beacon"
 	flagForceRotation  = "force-rotation"
 	flagTargetHeight   = "target-height"
 	flagMaxHops        = "max-hops"

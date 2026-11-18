@@ -243,6 +243,26 @@ For a production client:
    `Height`, `consensusStateHash` is `ConsensusStateHash`, and the two periods
    are `TrustingPeriod` and `UnbondingPeriod`.
 
+#### The Ethereum client on Cosmos
+
+`./relayer create-clients-cosmos` builds the Ethereum client from one beacon
+API: the genesis, the fork schedule, a finalized checkpoint with its sync
+committee, and the next sync committee from a light client update. The client
+stores both committees as given and trusts what they sign. `--witness-beacon URL`
+(repeatable) refuses unless every witness reports the same genesis, fork
+schedule, block root at the checkpoint slot, checkpoint header, and current and
+next sync committees. The rule is the one above: a single witness that disagrees
+or cannot answer stops the command before `MsgCreateClient` is sent. A witness
+must serve a light-client bootstrap for the checkpoint the primary chose, and
+beacon nodes keep those only for recent checkpoints. Without witnesses the
+command logs that the trust root was not cross-checked.
+
+This client has no out-of-band pin yet. Pinning the checkpoint root would bind
+the current committee but not the next one, which comes from a light client
+update: binding it needs that update's sync aggregate signature verified, and
+the relayer does not do that. Until it does, a production client needs at least
+two witness beacons run by different operators, one of them your own node.
+
 ### Governed client migration
 
 Migration is scoped by `LIGHT_CLIENT_MIGRATOR_ROLE_<clientId>`. No deployment

@@ -11,7 +11,26 @@ import (
 	"github.com/spf13/cobra"
 
 	tendermintClient "relayer/client"
+	"relayer/services"
 )
+
+// beaconWitnessesFromFlags reads --witness-beacon: other beacon APIs that must
+// report the same trust root for a new Ethereum light client on Cosmos.
+func beaconWitnessesFromFlags(cmd *cobra.Command) ([]services.BeaconWitness, error) {
+	endpoints, err := cmd.Flags().GetStringArray(flagWitnessBeacon)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get witness beacons: %w", err)
+	}
+	witnesses := make([]services.BeaconWitness, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		if err := validateURL(endpoint, "--"+flagWitnessBeacon); err != nil {
+			return nil, err
+		}
+		// An API key in the URL must not reach the errors that name a witness.
+		witnesses = append(witnesses, services.BeaconWitness{Name: redact.URL(endpoint), URL: endpoint})
+	}
+	return witnesses, nil
+}
 
 func addCosmosTrustRootFlags(cmd *cobra.Command) {
 	cmd.Flags().Int64(flagTrustedBlock, 0,

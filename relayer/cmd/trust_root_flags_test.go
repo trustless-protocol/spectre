@@ -61,6 +61,30 @@ func TestCosmosTrustRootCheckFromFlags(t *testing.T) {
 		}
 	})
 
+	t.Run("beacon witnesses are named by host only, and must be URLs", func(t *testing.T) {
+		cmd := &cobra.Command{Use: "test"}
+		cmd.Flags().StringArray(flagWitnessBeacon, nil, "")
+		if err := cmd.Flags().Parse([]string{"--" + flagWitnessBeacon, "https://beacon.example.org/SECRET-KEY"}); err != nil {
+			t.Fatal(err)
+		}
+		witnesses, err := beaconWitnessesFromFlags(cmd)
+		if err != nil || len(witnesses) != 1 {
+			t.Fatalf("witnesses = %+v, err = %v", witnesses, err)
+		}
+		if witnesses[0].URL != "https://beacon.example.org/SECRET-KEY" || strings.Contains(witnesses[0].Name, "SECRET-KEY") {
+			t.Fatalf("witness = %+v; want the full URL to dial and the host alone as its name", witnesses[0])
+		}
+
+		bad := &cobra.Command{Use: "test"}
+		bad.Flags().StringArray(flagWitnessBeacon, nil, "")
+		if err := bad.Flags().Parse([]string{"--" + flagWitnessBeacon, "not a url"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := beaconWitnessesFromFlags(bad); err == nil {
+			t.Fatal("a witness that is not a URL was accepted")
+		}
+	})
+
 	t.Run("no flags is the unchecked devnet default", func(t *testing.T) {
 		check, err := cosmosTrustRootCheckFromFlags(trustRootCommand(t))
 		if err != nil || check.Height != 0 || len(check.Hash) != 0 || len(check.Witnesses) != 0 {

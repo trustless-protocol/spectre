@@ -661,7 +661,7 @@ func (w *Worker) buildCosmosClientUpdateMsg(stdCtx context.Context, ctx cosmosCl
 	return result, nil
 }
 
-func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, counterpartyClientID string, checksum string) (string, error) {
+func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, counterpartyClientID string, checksum string, witnesses []BeaconWitness) (string, error) {
 	beaconAPIURL := evm.BeaconAPIURL
 	if beaconAPIURL == "" {
 		return "", fmt.Errorf("beacon API URL is not configured")
@@ -837,9 +837,32 @@ func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, 
 		return "", fmt.Errorf("no light client updates returned for period %d", latestPeriod)
 	}
 
+	if lightClientUpdates[0].NextSyncCommittee == nil {
+		return "", fmt.Errorf("the light client update for period %d carries no next sync committee", latestPeriod)
+	}
 	nextSyncCommittee, err := lightClientUpdates[0].NextSyncCommittee.ToSummarizedSyncCommittee()
 	if err != nil {
 		return "", fmt.Errorf("failed to hash pubkeys for NextSyncCommittee: %w", err)
+	}
+
+	// Everything above came from one beacon node; the client will trust all of it
+	// (#599 LC-12). Nothing is broadcast unless every witness reports the same.
+	primary := ethTrustRoot{
+		genesisTime:                  genesis.GenesisTime,
+		genesisValidatorsRoot:        genesis.GenesisValidatorsRoot,
+		forkParameters:               forkParameters,
+		secondsPerSlot:               spec.SecondsPerSlot,
+		slotsPerEpoch:                spec.SlotsPerEpoch,
+		epochsPerSyncCommitteePeriod: spec.EpochsPerSyncCommitteePeriod,
+		syncCommitteeSize:            spec.SyncCommitteeSize,
+		checkpointSlot:               checkpointSlot,
+		checkpointRoot:               blockRoot,
+		checkpointHeader:             bootstrap.Data.Header,
+		currentSyncCommittee:         *currentSyncCommittee,
+		nextSyncCommittee:            *nextSyncCommittee,
+	}
+	if err := checkEthTrustRootWitnesses(stdCtx, witnesses, primary, latestPeriod); err != nil {
+		return "", err
 	}
 
 	consensusState := relayerclient.EthereumConsensusState{

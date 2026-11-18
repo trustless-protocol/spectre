@@ -95,7 +95,7 @@ func buildCreateClientsDeps(logger *zap.Logger, cfg *appConfig, wasmClientID str
 // registers the counterparty, and persists the resulting cosmos_wasm_client_id
 // back into config. Returns the created id. Run this BEFORE the ETH step so the
 // real id (not a guessed one) can be wired into the ETH router counterparty.
-func runCreateClientsCosmos(logger *zap.Logger, cfg *appConfig, configPath, wasmChecksum string) (string, error) {
+func runCreateClientsCosmos(logger *zap.Logger, cfg *appConfig, configPath, wasmChecksum string, witnesses []services.BeaconWitness) (string, error) {
 	if wasmChecksum == "" {
 		wasmChecksum = os.Getenv("WASM_CHECKSUM")
 	}
@@ -144,7 +144,7 @@ func runCreateClientsCosmos(logger *zap.Logger, cfg *appConfig, configPath, wasm
 
 	worker := services.NewWorker(&transaction.Handler{}, nil)
 	logger.Sugar().Infof("Creating Ethereum light client on Cosmos (checksum=%s)...", wasmChecksum)
-	wasmClientID, err := worker.CreateEthClient(context.Background(), deps.Cosmos, deps.EVM, deps.IDs.CosmosOnEVM, wasmChecksum)
+	wasmClientID, err := worker.CreateEthClient(context.Background(), deps.Cosmos, deps.EVM, deps.IDs.CosmosOnEVM, wasmChecksum, witnesses)
 	if err != nil {
 		return "", fmt.Errorf("failed to create Ethereum client on Cosmos: %w", err)
 	}
@@ -292,6 +292,14 @@ func CreateClientsCosmos(logger *zap.Logger) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			witnesses, err := beaconWitnessesFromFlags(cmd)
+			if err != nil {
+				return err
+			}
+			if len(witnesses) != 0 && len(l2Configs) != 0 {
+				return fmt.Errorf("--%s checks the Ethereum client, which a run with --%s does not create",
+					flagWitnessBeacon, flagL2Config)
+			}
 			// start's Cosmos signer lock (#575), held across every client this run
 			// creates.
 			releaseSignerLock, err := acquireCosmosSignerLock()
@@ -323,7 +331,7 @@ func CreateClientsCosmos(logger *zap.Logger) *cobra.Command {
 			// Splitting the invocations removes the ambiguity instead of trying to detect
 			// it, and matches the one-command-per-chain direction of #255.
 			if len(l2Configs) == 0 {
-				if _, err := runCreateClientsCosmos(logger, cfg, configPath, wasmChecksum); err != nil {
+				if _, err := runCreateClientsCosmos(logger, cfg, configPath, wasmChecksum, witnesses); err != nil {
 					return err
 				}
 				return nil
@@ -378,6 +386,8 @@ func CreateClientsCosmos(logger *zap.Logger) *cobra.Command {
 	cmd.Flags().String(flagConfigPath, "config.json", "path to JSON config file")
 	cmd.Flags().String(flagWasmChecksum, "", "wasm checksum for Ethereum light client (hex)")
 	cmd.Flags().StringArray(flagL2Config, nil, "path to an L2 client config JSON; repeatable, one per L2 rollup source — creates its L2 wasm client on Cosmos")
+	cmd.Flags().StringArray(flagWitnessBeacon, nil,
+		"another beacon API that must report the same checkpoint, sync committees, genesis and fork schedule for the Ethereum client; repeatable")
 	return cmd
 }
 

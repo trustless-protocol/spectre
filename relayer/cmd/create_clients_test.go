@@ -62,7 +62,7 @@ func TestCreateClientsCosmos_RefusesAConfigItCannotRecordInto(t *testing.T) {
 		t.Fatal("beacon URL empty — the earlier guard would abort and this fixture proves nothing")
 	}
 
-	_, err = runCreateClientsCosmos(zap.NewNop(), sel, configPath, "deadbeef")
+	_, err = runCreateClientsCosmos(zap.NewNop(), sel, configPath, "deadbeef", nil)
 	if err == nil {
 		t.Fatal("runCreateClientsCosmos succeeded; want a refusal before any client is created")
 	}
