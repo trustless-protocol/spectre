@@ -5,11 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
 
 	tendermintClient "relayer/client"
+	"relayer/client/clienttest"
 	"relayer/rpcmock"
 	"relayer/services"
 	"relayer/transaction"
@@ -191,6 +193,52 @@ func TestDeployCosmosClientOnEth_ChecksTheTrustRootBeforeSpendingAnything(t *tes
 		t.Fatalf("error = %v; want the trust root check refused", err)
 	}
 	assertNothingSpent(t, evmNode, cosmosNode)
+}
+
+// TestDeployCosmosClientOnEth_SendsNothingUnlessEveryWitnessAgrees is #599 LC-12
+// at the command level with real answers: the RPC in the config serves a block
+// signed by its validators, and a witness that reports another chain's block
+// stops the deploy before any transaction is sent.
+func TestDeployCosmosClientOnEth_SendsNothingUnlessEveryWitnessAgrees(t *testing.T) {
+	const chainID, height, unbonding = "trust-root-1", int64(10), 21 * 24 * time.Hour
+	real := clienttest.NewSignedChain(t, chainID, height, "real")
+	fake := clienttest.NewSignedChain(t, chainID, height, "fake")
+	// The agreeing run gets as far as signing the deploy, which an empty key stops,
+	// whatever the environment running the test holds.
+	t.Setenv("ETH_PRIVATE_KEY", "")
+
+	deploy := func(t *testing.T, witnessChain clienttest.SignedChain) (*rpcmock.EVMNode, error) {
+		t.Helper()
+		evmNode, cosmosNode, witnessNode := rpcmock.NewEVMNode(t), rpcmock.NewCosmosNode(t), rpcmock.NewCosmosNode(t)
+		for _, a := range []common.Address{updateClientAddr, membershipAddr, misbehaviourAddr} {
+			evmNode.SetCode(a, deployedCode)
+		}
+		clienttest.ServeSignedChain(cosmosNode, real, unbonding)
+		clienttest.ServeSignedChain(witnessNode, witnessChain, unbonding)
+		check := tendermintClient.TrustRootCheck{Witnesses: []tendermintClient.TrustRootWitness{
+			{Name: "w0", Client: witnessNode.Client(t)},
+		}}
+		return evmNode, deployWithTrustRoot(t, evmNode, cosmosNode, services.EVMContracts{
+			UpdateClient: updateClientAddr, Membership: membershipAddr, Misbehaviour: misbehaviourAddr,
+		}, check)
+	}
+
+	t.Run("an agreeing witness lets the deploy reach signing", func(t *testing.T) {
+		_, err := deploy(t, real)
+		if err == nil || !strings.Contains(err.Error(), "private key") {
+			t.Fatalf("error = %v; want the deploy past the trust root, stopped at its signing key", err)
+		}
+	})
+
+	t.Run("a witness on another chain stops it before any transaction", func(t *testing.T) {
+		evmNode, err := deploy(t, fake)
+		if err == nil || !strings.Contains(err.Error(), "witness w0: header hashes to") {
+			t.Fatalf("error = %v; want the witness to refuse the trust root", err)
+		}
+		if sent := evmNode.SentRawTxs(); len(sent) != 0 {
+			t.Fatalf("%d transaction(s) were sent after the refusal; want none", len(sent))
+		}
+	})
 }
 
 // assertNothingSpent proves the refusal came first: no transaction reached the

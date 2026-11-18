@@ -8,19 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"relayer/client/clienttest"
 	"relayer/rpcmock"
 
-	abci "github.com/cometbft/cometbft/abci/types"
-	cmted25519 "github.com/cometbft/cometbft/crypto/ed25519"
-	"github.com/cometbft/cometbft/crypto/tmhash"
 	"github.com/cometbft/cometbft/p2p"
-	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
-	cmtversion "github.com/cometbft/cometbft/proto/tendermint/version"
 	coretypes "github.com/cometbft/cometbft/rpc/core/types"
 	commettypes "github.com/cometbft/cometbft/types"
-	"github.com/cometbft/cometbft/version"
-	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
-	"github.com/cosmos/gogoproto/proto"
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
@@ -30,115 +23,19 @@ const (
 	trustRootUnbonding       = 21 * 24 * time.Hour
 )
 
-// trustRootChain is one signed block of a stand-in Cosmos chain: its header, the
-// commit for it signed by every member of a four-validator set, and that set.
-type trustRootChain struct {
-	header *commettypes.Header
-	commit *commettypes.Commit
-	vals   *commettypes.ValidatorSet
-}
-
-// newTrustRootChain signs a block at trustRootHeight. appHash tells two chains
-// apart: another value gives another header hash, signed just as validly, which
-// is what a fake chain looks like to a client that has not pinned its root.
-func newTrustRootChain(t *testing.T, appHash string) trustRootChain {
-	t.Helper()
-	privVals := make([]commettypes.PrivValidator, 4)
-	validators := make([]*commettypes.Validator, len(privVals))
-	for i := range privVals {
-		privVal := commettypes.NewMockPVWithParams(
-			cmted25519.GenPrivKeyFromSecret(fmt.Appendf(nil, "trust-root-%d", i)), false, false)
-		pubKey, err := privVal.GetPubKey()
-		if err != nil {
-			t.Fatalf("validator %d public key: %v", i, err)
-		}
-		privVals[i] = privVal
-		validators[i] = commettypes.NewValidator(pubKey, 10)
-	}
-	vals := commettypes.NewValidatorSet(validators)
-
-	// MakeExtCommit gives validator index i to its i-th signer, so the signers go in
-	// the order of the set, which NewValidatorSet sorted.
-	signers := make([]commettypes.PrivValidator, len(privVals))
-	for i, validator := range vals.Validators {
-		for _, privVal := range privVals {
-			pubKey, _ := privVal.GetPubKey()
-			if bytes.Equal(pubKey.Address(), validator.Address) {
-				signers[i] = privVal
-			}
-		}
-	}
-
-	header := &commettypes.Header{
-		Version:            cmtversion.Consensus{Block: version.BlockProtocol},
-		ChainID:            trustRootChainID,
-		Height:             trustRootHeight,
-		Time:               time.Unix(1_700_000_000, 0).UTC(),
-		ValidatorsHash:     vals.Hash(),
-		NextValidatorsHash: vals.Hash(),
-		ConsensusHash:      tmhash.Sum([]byte("consensus params")),
-		AppHash:            tmhash.Sum([]byte(appHash)),
-		ProposerAddress:    vals.Validators[0].Address,
-	}
-	blockID := commettypes.BlockID{
-		Hash:          header.Hash(),
-		PartSetHeader: commettypes.PartSetHeader{Total: 1, Hash: tmhash.Sum([]byte("parts"))},
-	}
-	voteSet := commettypes.NewVoteSet(trustRootChainID, trustRootHeight, 0, cmtproto.PrecommitType, vals)
-	extCommit, err := commettypes.MakeExtCommit(blockID, trustRootHeight, 0, voteSet, signers, header.Time, false)
-	if err != nil {
-		t.Fatalf("sign the block: %v", err)
-	}
-	return trustRootChain{header: header, commit: extCommit.ToCommit(), vals: vals}
-}
-
-// serveTrustRootChain makes node answer as a node of chain whose latest block is
-// the signed one, with the same validator set at every height.
-func serveTrustRootChain(node *rpcmock.CosmosNode, chain trustRootChain, unbonding time.Duration) {
-	node.Handle("status", func(json.RawMessage) (any, error) {
-		return &coretypes.ResultStatus{
-			NodeInfo: p2p.DefaultNodeInfo{},
-			SyncInfo: coretypes.SyncInfo{LatestBlockHeight: chain.header.Height},
-		}, nil
-	})
-	node.Handle("commit", func(json.RawMessage) (any, error) {
-		return &coretypes.ResultCommit{
-			SignedHeader:    commettypes.SignedHeader{Header: chain.header, Commit: chain.commit},
-			CanonicalCommit: true,
-		}, nil
-	})
-	node.Handle("validators", func(json.RawMessage) (any, error) {
-		return &coretypes.ResultValidators{
-			BlockHeight: chain.header.Height,
-			Validators:  chain.vals.Validators,
-			Count:       chain.vals.Size(),
-			Total:       chain.vals.Size(),
-		}, nil
-	})
-	node.Handle("abci_query", func(json.RawMessage) (any, error) {
-		params := stakingtypes.DefaultParams()
-		params.UnbondingTime = unbonding
-		value, err := proto.Marshal(&stakingtypes.QueryParamsResponse{Params: params})
-		if err != nil {
-			return nil, err
-		}
-		return &coretypes.ResultABCIQuery{Response: abci.ResponseQuery{Value: value}}, nil
-	})
-}
-
 func TestGetGenesis_ChecksTheTrustRoot(t *testing.T) {
-	real := newTrustRootChain(t, "real")
-	fake := newTrustRootChain(t, "fake")
-	realHash := real.header.Hash()
+	real := clienttest.NewSignedChain(t, trustRootChainID, trustRootHeight, "real")
+	fake := clienttest.NewSignedChain(t, trustRootChainID, trustRootHeight, "fake")
+	realHash := real.Header.Hash()
 	unbondingSeconds := uint32(trustRootUnbonding.Seconds())
 
-	primary := func(t *testing.T, chain trustRootChain, unbonding time.Duration) *rpcmock.CosmosNode {
+	primary := func(t *testing.T, chain clienttest.SignedChain, unbonding time.Duration) *rpcmock.CosmosNode {
 		t.Helper()
 		node := rpcmock.NewCosmosNode(t)
-		serveTrustRootChain(node, chain, unbonding)
+		clienttest.ServeSignedChain(node, chain, unbonding)
 		return node
 	}
-	witness := func(t *testing.T, name string, chain trustRootChain, unbonding time.Duration) TrustRootWitness {
+	witness := func(t *testing.T, name string, chain clienttest.SignedChain, unbonding time.Duration) TrustRootWitness {
 		t.Helper()
 		return TrustRootWitness{Name: name, Client: primary(t, chain, unbonding).Client(t)}
 	}
@@ -202,10 +99,10 @@ func TestGetGenesis_ChecksTheTrustRoot(t *testing.T) {
 
 	t.Run("a primary whose commit its validators did not sign", func(t *testing.T) {
 		forged := real
-		commit := *real.commit
-		commit.Signatures = append([]commettypes.CommitSig(nil), real.commit.Signatures...)
+		commit := *real.Commit
+		commit.Signatures = append([]commettypes.CommitSig(nil), real.Commit.Signatures...)
 		commit.Signatures[0].Signature = bytes.Repeat([]byte{0x01}, len(commit.Signatures[0].Signature))
-		forged.commit = &commit
+		forged.Commit = &commit
 		node := primary(t, forged, trustRootUnbonding)
 
 		_, err := GetGenesis(node.Client(t), TrustRootCheck{}, 0, "2/3", "", 0)
@@ -266,13 +163,13 @@ func TestGetGenesis_ChecksTheTrustRoot(t *testing.T) {
 }
 
 func TestVerifyTrustedHeader(t *testing.T) {
-	chain := newTrustRootChain(t, "real")
+	chain := clienttest.NewSignedChain(t, trustRootChainID, trustRootHeight, "real")
 	lightBlock := func() *LightBlock {
-		commit := *chain.commit
-		commit.Signatures = append([]commettypes.CommitSig(nil), chain.commit.Signatures...)
+		commit := *chain.Commit
+		commit.Signatures = append([]commettypes.CommitSig(nil), chain.Commit.Signatures...)
 		return &LightBlock{
-			SignedHeader: commettypes.SignedHeader{Header: chain.header, Commit: &commit},
-			ValSet:       *chain.vals,
+			SignedHeader: commettypes.SignedHeader{Header: chain.Header, Commit: &commit},
+			ValSet:       *chain.Vals,
 			BlockHeight:  trustRootHeight,
 		}
 	}
