@@ -46,9 +46,11 @@ abstract contract DeployAccessManagerWithRoles {
         }
     }
 
-    /// @notice Applies the production-only delayed role to destructive target functions.
+    /// @notice Applies the production-only delayed role to destructive target functions, and makes
+    /// UPGRADE_GUARDIAN_ROLE the role that can cancel them while they wait.
     /// @dev Test deployments intentionally retain ADMIN_ROLE for upgrade tests; production
-    /// deployments must call this helper before handing the manager to governance.
+    /// deployments must call this helper before handing the manager to governance. The guardian
+    /// role still needs a member: the caller grants it.
     function accessManagerSetProductionUpgradeRoles(
         IAccessManager accessManager,
         address ics26,
@@ -62,6 +64,9 @@ abstract contract DeployAccessManagerWithRoles {
         bytes4[] memory verifierSelectors = new bytes4[](1);
         verifierSelectors[0] = SignatureVerifier.setBucket.selector;
         accessManager.setTargetFunctionRole(signatureVerifier, verifierSelectors, IBCRolesLib.UPGRADER_ROLE);
+        // Left at its default, the guardian is ADMIN_ROLE: governance, whose own timelock is at least as long as
+        // the upgrade delay, so a cancel it schedules would only execute after the upgrade it is meant to stop.
+        accessManager.setRoleGuardian(IBCRolesLib.UPGRADER_ROLE, IBCRolesLib.UPGRADE_GUARDIAN_ROLE);
     }
 
     /// @notice Grants a role without coupling production callers to the test helper's fixed role list.

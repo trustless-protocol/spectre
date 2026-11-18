@@ -56,13 +56,14 @@ library ProductionConfigLib {
         address pauser2,
         address unpauser,
         address watcher,
-        address rateLimiter
+        address rateLimiter,
+        address upgradeGuardian
     )
         internal
         pure
         returns (address[] memory principals)
     {
-        principals = new address[](9);
+        principals = new address[](10);
         principals[0] = bootstrap;
         principals[1] = governance;
         principals[2] = upgrader;
@@ -72,5 +73,6 @@ library ProductionConfigLib {
         principals[6] = unpauser;
         principals[7] = watcher;
         principals[8] = rateLimiter;
+        principals[9] = upgradeGuardian;
     }
 }

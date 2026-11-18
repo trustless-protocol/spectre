@@ -45,6 +45,7 @@ contract ProductionVerify is Script {
         address unpauser = vm.envAddress("UNPAUSER_ACCOUNT");
         address watcher = vm.envAddress("MISBEHAVIOUR_WATCHER");
         address rateLimiter = vm.envAddress("RATE_LIMITER_ACCOUNT");
+        address upgradeGuardian = vm.envAddress("UPGRADE_GUARDIAN_ACCOUNT");
         uint256 configuredDelay = vm.envOr("SECURITY_DELAY", uint256(DEFAULT_DELAY));
         LaunchConfig memory launch = _loadLaunchConfig();
 
@@ -64,7 +65,7 @@ contract ProductionVerify is Script {
         require(ICS20Transfer(transfer).authority() == address(manager), "transfer authority mismatch");
 
         address[] memory principals = ProductionConfigLib.principalList(
-            bootstrap, governance, upgrader, relayer, pauser1, pauser2, unpauser, watcher, rateLimiter
+            bootstrap, governance, upgrader, relayer, pauser1, pauser2, unpauser, watcher, rateLimiter, upgradeGuardian
         );
         ProductionConfigLib.requireDistinct(principals, "role separation failure");
 
@@ -90,6 +91,13 @@ contract ProductionVerify is Script {
         _checkRole(manager, IBCRolesLib.ADMIN_ROLE, governance, "governance admin role missing");
         _checkRoleAbsent(manager, IBCRolesLib.RATE_LIMITER_ROLE, bootstrap, "bootstrap rate limiter role still active");
         _checkRoleDelay(manager, IBCRolesLib.UPGRADER_ROLE, upgrader, delay, "upgrader role delay is too short");
+        // Without its own guardian, a scheduled upgrade can only be cancelled by governance, through a timelock
+        // at least as long as the upgrade delay: too late to stop it.
+        require(
+            manager.getRoleGuardian(IBCRolesLib.UPGRADER_ROLE) == IBCRolesLib.UPGRADE_GUARDIAN_ROLE,
+            "upgrader guardian mismatch"
+        );
+        _checkRole(manager, IBCRolesLib.UPGRADE_GUARDIAN_ROLE, upgradeGuardian, "upgrade guardian role missing");
         _checkRoleExactDelay(manager, IBCRolesLib.RELAYER_ROLE, relayer, 0, "relayer role delay mismatch");
         _checkRoleExactDelay(manager, IBCRolesLib.PAUSER_ROLE, pauser1, 0, "pauser 1 role delay mismatch");
         _checkRoleExactDelay(manager, IBCRolesLib.PAUSER_ROLE, pauser2, 0, "pauser 2 role delay mismatch");

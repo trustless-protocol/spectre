@@ -4,10 +4,15 @@ pragma solidity ^0.8.28;
 import { Test } from "forge-std/Test.sol";
 import { stdJson } from "forge-std/StdJson.sol";
 import { TimelockController } from "@openzeppelin-contracts/governance/TimelockController.sol";
+import { AccessManager } from "@openzeppelin-contracts/access/manager/AccessManager.sol";
+import { IAccessManager } from "@openzeppelin-contracts/access/manager/IAccessManager.sol";
+import { UUPSUpgradeable } from "@openzeppelin-contracts/proxy/utils/UUPSUpgradeable.sol";
 import { ProductionDeploy } from "scripts/ProductionDeploy.s.sol";
 import { ProductionVerify } from "scripts/ProductionVerify.s.sol";
 import { ICS20Transfer } from "contracts/apps/ics20/ICS20Transfer.sol";
 import { IICS02Client } from "contracts/core/interfaces/IICS02Client.sol";
+import { SignatureVerifier } from "contracts/light-clients/spectre/SignatureVerifier.sol";
+import { IBCRolesLib } from "contracts/shared/access/IBCRolesLib.sol";
 import { TestERC20 } from "test/mocks/TestERC20.sol";
 
 contract ProductionVerifierMock {
@@ -38,6 +43,7 @@ contract ProductionDeploymentTest is Test {
         _setAddressEnv("UNPAUSER_ACCOUNT", address(0xB005));
         _setAddressEnv("MISBEHAVIOUR_WATCHER", address(0xB006));
         _setAddressEnv("RATE_LIMITER_ACCOUNT", address(0xB007));
+        _setAddressEnv("UPGRADE_GUARDIAN_ACCOUNT", address(0xB008));
 
         _setAddressEnv("VERIFIER_N4", address(new ProductionVerifierMock()));
         _setAddressEnv("VERIFIER_N8", address(new ProductionVerifierMock()));
@@ -76,10 +82,29 @@ contract ProductionDeploymentTest is Test {
         assertTrue(ICS20Transfer(deployment.readAddress(".ics20Transfer")).isEscrowActive("eth-main"));
         assertTrue(new ProductionVerify().run());
 
+        _checkUpgradeGuardianCancels(deployment);
+
         ProductionVerify verifier = new ProductionVerify();
         address configuredUpgrader = vm.envAddress("UPGRADER_ACCOUNT");
         address configuredUnpauser = vm.envAddress("UNPAUSER_ACCOUNT");
         address configuredRateLimiter = vm.envAddress("RATE_LIMITER_ACCOUNT");
+        address configuredGuardian = vm.envAddress("UPGRADE_GUARDIAN_ACCOUNT");
+
+        // Verification must reject a deployment where nobody can cancel a scheduled upgrade in time: the guardian
+        // account does not hold the role, or UPGRADER_ROLE is back on its default guardian, governance.
+        _setAddressEnv("UPGRADE_GUARDIAN_ACCOUNT", address(0xB009));
+        vm.expectRevert("upgrade guardian role missing");
+        verifier.run();
+        _setAddressEnv("UPGRADE_GUARDIAN_ACCOUNT", configuredGuardian);
+
+        AccessManager manager = AccessManager(vm.envAddress("ACCESS_MANAGER"));
+        vm.prank(vm.envAddress("GOVERNANCE_ADMIN"));
+        manager.setRoleGuardian(IBCRolesLib.UPGRADER_ROLE, IBCRolesLib.ADMIN_ROLE);
+        vm.expectRevert("upgrader guardian mismatch");
+        verifier.run();
+        vm.prank(vm.envAddress("GOVERNANCE_ADMIN"));
+        manager.setRoleGuardian(IBCRolesLib.UPGRADER_ROLE, IBCRolesLib.UPGRADE_GUARDIAN_ROLE);
+        assertTrue(verifier.run());
 
         // Verification must reject old deployments that predate deploy-time role separation.
         _setAddressEnv("UNPAUSER_ACCOUNT", vm.envAddress("PAUSER_1"));
@@ -163,6 +188,56 @@ contract ProductionDeploymentTest is Test {
         _setAddressEnv("UNPAUSER_ACCOUNT", vm.envAddress("PAUSER_1"));
         vm.expectRevert("role separation failure");
         deployer.run();
+
+        _setValidEnv();
+        _setAddressEnv("UPGRADE_GUARDIAN_ACCOUNT", vm.envAddress("PAUSER_1"));
+        vm.expectRevert("role separation failure");
+        deployer.run();
+
+        _setValidEnv();
+        _setAddressEnv("UPGRADE_GUARDIAN_ACCOUNT", address(0));
+        vm.expectRevert("missing upgrade guardian");
+        deployer.run();
+    }
+
+    /// @dev GOV-01: everything UPGRADER_ROLE schedules, a router upgrade and a bucket change alike, can be cancelled
+    ///      by the guardian before it matures. Governance could not do this in time: its own timelock is at least
+    ///      as long as the upgrade delay. The guardian cannot schedule anything itself.
+    function _checkUpgradeGuardianCancels(string memory deployment) internal {
+        AccessManager manager = AccessManager(deployment.readAddress(".accessManager"));
+        address upgrader = vm.envAddress("UPGRADER_ACCOUNT");
+        address guardian = vm.envAddress("UPGRADE_GUARDIAN_ACCOUNT");
+
+        address[2] memory targets =
+            [deployment.readAddress(".ics26Router"), deployment.readAddress(".signatureVerifier")];
+        bytes4[2] memory selectors = [UUPSUpgradeable.upgradeToAndCall.selector, SignatureVerifier.setBucket.selector];
+        bytes[2] memory calls = [
+            abi.encodeCall(UUPSUpgradeable.upgradeToAndCall, (address(0xDEAD), "")),
+            abi.encodeCall(SignatureVerifier.setBucket, (uint16(4), address(0xDEAD), bytes4(0)))
+        ];
+
+        for (uint256 i = 0; i < targets.length; ++i) {
+            vm.prank(guardian);
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    IAccessManager.AccessManagerUnauthorizedCall.selector, guardian, targets[i], selectors[i]
+                )
+            );
+            manager.schedule(targets[i], calls[i], 0);
+
+            vm.prank(upgrader);
+            (bytes32 operationId,) = manager.schedule(targets[i], calls[i], 0);
+            assertEq(manager.getSchedule(operationId), block.timestamp + SECURITY_DELAY);
+
+            vm.prank(guardian);
+            manager.cancel(upgrader, targets[i], calls[i]);
+            assertEq(manager.getSchedule(operationId), 0);
+
+            vm.warp(block.timestamp + SECURITY_DELAY + 1);
+            vm.prank(upgrader);
+            vm.expectRevert(abi.encodeWithSelector(IAccessManager.AccessManagerNotScheduled.selector, operationId));
+            manager.execute(targets[i], calls[i]);
+        }
     }
 
     function _setLightClients(address lightClient) internal {

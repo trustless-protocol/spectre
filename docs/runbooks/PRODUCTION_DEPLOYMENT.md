@@ -9,6 +9,7 @@ configuration after deployment.
 
 - [Running the scripts](#running-the-scripts)
 - [Governance requirements](#governance-requirements)
+  - [Cancelling a scheduled upgrade](#cancelling-a-scheduled-upgrade)
 - [Escrow launch gate](#escrow-launch-gate)
 - [Light-client provisioning](#light-client-provisioning)
   - [Governed client migration](#governed-client-migration)
@@ -29,7 +30,7 @@ forge script scripts/ProductionVerify.s.sol:ProductionVerify --rpc-url <rpc>
 
 | Script | Variables it reads |
 |---|---|
-| Both | `GOVERNANCE_ADMIN`, `BOOTSTRAP_ACCOUNT`, `RELAYER_ACCOUNT`, `PAUSER_1`, `PAUSER_2`, `UNPAUSER_ACCOUNT`, `UPGRADER_ACCOUNT`, `RATE_LIMITER_ACCOUNT`, `MISBEHAVIOUR_WATCHER`, `SECURITY_DELAY`, `PRODUCTION_ESCROW_CONFIG`, `VERIFIER_N4` to `VERIFIER_N128` |
+| Both | `GOVERNANCE_ADMIN`, `BOOTSTRAP_ACCOUNT`, `RELAYER_ACCOUNT`, `PAUSER_1`, `PAUSER_2`, `UNPAUSER_ACCOUNT`, `UPGRADER_ACCOUNT`, `UPGRADE_GUARDIAN_ACCOUNT`, `RATE_LIMITER_ACCOUNT`, `MISBEHAVIOUR_WATCHER`, `SECURITY_DELAY`, `PRODUCTION_ESCROW_CONFIG`, `VERIFIER_N4` to `VERIFIER_N128` |
 | `ProductionVerify` only | `ACCESS_MANAGER`, `ICS26_ROUTER`, `ICS20_TRANSFER`, `SIGNATURE_VERIFIER` (the addresses the deployment returned), and the optional `PRODUCTION_LIGHT_CLIENTS` |
 
 The scripts are the reference for each variable's format and for which ones are optional; this
@@ -44,8 +45,49 @@ execution delay of zero by design, so the governance timelock is what protects
 role and selector changes made by the administrator.
 
 The `UPGRADER_ACCOUNT`, `UNPAUSER_ACCOUNT`, and `ID_CUSTOMIZER_ROLE` use the
-AccessManager delay. The relayer, pausers, and misbehaviour watcher are
-immediate operational roles.
+AccessManager delay. The relayer, pausers, misbehaviour watcher and upgrade
+guardian are immediate operational roles.
+
+### Cancelling a scheduled upgrade
+
+`UPGRADER_ROLE` covers `upgradeToAndCall` on the router and on ICS20Transfer,
+`upgradeEscrowTo`, `upgradeIBCERC20To` and `SignatureVerifier.setBucket`. The
+upgrader schedules each call in the AccessManager, and the call can execute only
+once `SECURITY_DELAY` has passed. The delay is useful only if someone can stop
+the call while it waits. Governance could, as `ADMIN_ROLE`, but it acts through
+its own timelock, which is at least as long: a cancel it schedules becomes
+executable only after the upgrade does.
+
+`ProductionDeploy` therefore makes `UPGRADE_GUARDIAN_ROLE` (role id 10) the
+guardian of `UPGRADER_ROLE` and grants it to `UPGRADE_GUARDIAN_ACCOUNT` with no
+delay. The guardian can cancel a scheduled `UPGRADER_ROLE` call at once, but it
+cannot schedule or execute one, so a compromised guardian can hold an upgrade
+back but never push one through. Governance stays the admin of both roles and
+can replace the guardian. `ProductionVerify` checks the guardian assignment and
+the grant.
+
+The guardian helps only if someone watches what is scheduled. Every scheduled
+call emits `OperationScheduled` from the AccessManager:
+
+```bash
+cast logs --rpc-url <rpc> --address <access manager> --from-block <deployment block> \
+  'OperationScheduled(bytes32 indexed operationId, uint32 indexed nonce, uint48 schedule, address caller, address target, bytes data)'
+```
+
+Compare each one with the changes governance approved. To cancel one that is not
+on the list, send its `caller`, `target` and `data` from the guardian account:
+
+```bash
+cast send --rpc-url <rpc> <access manager> 'cancel(address,address,bytes)' <caller> <target> <data>
+```
+
+The upgrader can schedule the same call again at once, so keep watching and
+cancelling until governance has revoked its `UPGRADER_ROLE`.
+
+A deployment made before the guardian existed fails `ProductionVerify`.
+Governance adds the guardian with two AccessManager calls through its timelock:
+`setRoleGuardian(9, 10)` (`UPGRADER_ROLE`, `UPGRADE_GUARDIAN_ROLE`) and
+`grantRole(10, <guardian>, 0)`.
 
 ## Escrow launch gate
 
