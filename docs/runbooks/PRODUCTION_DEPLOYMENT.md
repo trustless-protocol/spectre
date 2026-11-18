@@ -250,8 +250,9 @@ API: the genesis, the fork schedule, a finalized checkpoint with its sync
 committee, and the next sync committee from a light client update. The client
 stores both committees as given and trusts what they sign. `--witness-beacon URL`
 (repeatable) refuses unless every witness reports the same genesis, fork
-schedule, block root at the checkpoint slot, checkpoint header, and current and
-next sync committees. The rule is the one above: a single witness that disagrees
+schedule, block root at the checkpoint slot, checkpoint header (with the
+execution block's hash, state root, timestamp and number), and current and next
+sync committees. The rule is the one above: a single witness that disagrees
 or cannot answer stops the command before `MsgCreateClient` is sent. A witness
 must serve a light-client bootstrap for the checkpoint the primary chose, and
 beacon nodes keep those only for recent checkpoints. Without witnesses the

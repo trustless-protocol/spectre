@@ -1,9 +1,12 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
+
+	ibcexported "github.com/cosmos/ibc-go/v10/modules/core/exported"
 
 	"relayer/rpcmock"
 )
@@ -31,16 +34,29 @@ var (
 type ethTrustRootNode struct {
 	genesisValidatorsRoot string
 	blockRoot             string
+	execution             ethTrustRootExecution
 	nextCommitteeSeed     byte
 	servesCheckpoint      bool
+}
+
+// ethTrustRootExecution is the part of the checkpoint's execution header that the
+// client stores: its first consensus state's state root and timestamp, and its
+// latest execution block number.
+type ethTrustRootExecution struct {
+	stateRoot, timestamp, blockNumber string
 }
 
 func honestEthTrustRootNode() ethTrustRootNode {
 	return ethTrustRootNode{
 		genesisValidatorsRoot: ethTrustRootGenesis,
 		blockRoot:             ethTrustRootCheckpoint,
-		nextCommitteeSeed:     9,
-		servesCheckpoint:      true,
+		execution: ethTrustRootExecution{
+			stateRoot:   "0x" + strings.Repeat("5e", 32),
+			timestamp:   "1606824791",
+			blockNumber: "100",
+		},
+		nextCommitteeSeed: 9,
+		servesCheckpoint:  true,
 	}
 }
 
@@ -54,19 +70,28 @@ func syncCommitteeJSON(seed byte) string {
 		strings.Join(keys, ","), strings.Repeat(fmt.Sprintf("%02x", seed), 48))
 }
 
+// serveEthTrustRoot serves everything CreateEthClient asks a beacon node for, with
+// the checkpoint at ethTrustRootSlot finalized.
 func serveEthTrustRoot(t *testing.T, n ethTrustRootNode) *rpcmock.BeaconNode {
 	t.Helper()
 	node := rpcmock.NewBeaconNode(t)
 	node.Respond("/eth/v1/beacon/genesis", fmt.Sprintf(
 		`{"data":{"genesis_time":"1606824023","genesis_validators_root":%q}}`, n.genesisValidatorsRoot))
 	node.Respond("/eth/v1/config/spec", ethTrustRootSpec)
+	node.Respond("/eth/v1/beacon/light_client/finality_update", fmt.Sprintf(
+		`{"version":"electra","data":{"attested_header":{"beacon":{"slot":"96"}},`+
+			`"finalized_header":{"beacon":{"slot":%q}},"signature_slot":"97"}}`, ethTrustRootSlot))
 	node.Respond("/eth/v1/beacon/blocks/"+ethTrustRootSlot+"/root", fmt.Sprintf(`{"data":{"root":%q}}`, n.blockRoot))
+	node.Respond("/eth/v2/beacon/blocks/"+ethTrustRootSlot, fmt.Sprintf(
+		`{"version":"electra","data":{"message":{"slot":%q,"body":{"execution_payload":{"block_number":%q}}}}}`,
+		ethTrustRootSlot, n.execution.blockNumber))
 	if n.servesCheckpoint {
 		node.Respond("/eth/v1/beacon/light_client/bootstrap/"+ethTrustRootCheckpoint, fmt.Sprintf(
 			`{"data":{"header":{"beacon":{"slot":%q,"proposer_index":"7","parent_root":"0x01","state_root":"0x02",`+
-				`"body_root":"0x03"},"execution":{"block_hash":"0x04","block_number":"100"}},`+
+				`"body_root":"0x03"},"execution":{"block_hash":"0x04","state_root":%q,"timestamp":%q,"block_number":%q}},`+
 				`"current_sync_committee":%s,"current_sync_committee_branch":[]}}`,
-			ethTrustRootSlot, syncCommitteeJSON(1)))
+			ethTrustRootSlot, n.execution.stateRoot, n.execution.timestamp, n.execution.blockNumber,
+			syncCommitteeJSON(1)))
 	}
 	node.Respond("/eth/v1/beacon/light_client/updates", fmt.Sprintf(
 		`[{"version":"electra","data":{"next_sync_committee":%s}}]`, syncCommitteeJSON(n.nextCommitteeSeed)))
@@ -130,9 +155,77 @@ func TestCheckEthTrustRootWitnesses(t *testing.T) {
 		}
 	})
 
+	// Before Gloas the bootstrap carries these as given, bound to nothing the relayer
+	// checks: a primary that forged one, with the beacon header and block hash left
+	// alone, would otherwise pass every witness.
+	for _, tc := range []struct {
+		field  string
+		change func(*ethTrustRootExecution)
+	}{
+		{"state root", func(e *ethTrustRootExecution) { e.stateRoot = "0x" + strings.Repeat("66", 32) }},
+		{"timestamp", func(e *ethTrustRootExecution) { e.timestamp = "1606824803" }},
+		{"block number", func(e *ethTrustRootExecution) { e.blockNumber = "101" }},
+	} {
+		t.Run("a witness with another execution "+tc.field, func(t *testing.T) {
+			other := honestEthTrustRootNode()
+			tc.change(&other.execution)
+			refused(t, check(t, other), "witness w0: checkpoint execution "+tc.field+" is")
+		})
+	}
+
 	t.Run("a witness that does not know the checkpoint", func(t *testing.T) {
 		other := honestEthTrustRootNode()
 		other.servesCheckpoint = false
 		refused(t, check(t, other), "witness w0: bootstrap for "+ethTrustRootCheckpoint)
+	})
+}
+
+// wasmClientRecorder stands in for the transaction handler: it counts the
+// MsgCreateClient broadcasts CreateEthClient asks for. Any other method panics on
+// the nil embedded handler, which fails the test.
+type wasmClientRecorder struct {
+	TransactionHandler
+	created int
+}
+
+func (r *wasmClientRecorder) CreateWasmClient(context.Context, CosmosEndpoint, ibcexported.ClientState, ibcexported.ConsensusState, string) (string, error) {
+	r.created++
+	return "08-wasm-0", nil
+}
+
+// TestCreateEthClient_SendsNothingUnlessEveryWitnessAgrees is #599 LC-12 at the
+// level of the command: a witness that disagrees stops CreateEthClient before
+// MsgCreateClient is broadcast. The agreeing case shows the stand-in nodes are
+// complete enough for the refusal to come from the witness.
+func TestCreateEthClient_SendsNothingUnlessEveryWitnessAgrees(t *testing.T) {
+	create := func(t *testing.T, witness ethTrustRootNode) (int, error) {
+		t.Helper()
+		recorder := &wasmClientRecorder{}
+		evm := EVMEndpoint{
+			Client:       rpcmock.NewEVMNode(t).Client(t),
+			BeaconAPIURL: serveEthTrustRoot(t, honestEthTrustRootNode()).URL(),
+		}
+		witnesses := []BeaconWitness{{Name: "w0", URL: serveEthTrustRoot(t, witness).URL()}}
+		_, err := NewWorker(recorder, nil).CreateEthClient(t.Context(), CosmosEndpoint{}, evm, "client-0", "deadbeef", witnesses)
+		return recorder.created, err
+	}
+
+	t.Run("an agreeing witness lets the client be created", func(t *testing.T) {
+		created, err := create(t, honestEthTrustRootNode())
+		if err != nil || created != 1 {
+			t.Fatalf("created %d client(s), err = %v; want one and no error", created, err)
+		}
+	})
+
+	t.Run("a witness with another execution state root stops it before the broadcast", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.execution.stateRoot = "0x" + strings.Repeat("66", 32)
+		created, err := create(t, other)
+		if err == nil || !strings.Contains(err.Error(), "witness w0: checkpoint execution state root is") {
+			t.Fatalf("err = %v; want the witness to refuse the trust root", err)
+		}
+		if created != 0 {
+			t.Fatalf("%d MsgCreateClient broadcast(s) after the refusal; want none", created)
+		}
 	})
 }

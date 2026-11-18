@@ -62,9 +62,18 @@ func (r ethTrustRoot) fields() []ethTrustRootField {
 	if err != nil {
 		forks = []byte("unencodable: " + err.Error())
 	}
-	execution := r.checkpointHeader.ExecutionBlockHash
+	// The client takes its first consensus state's state root and timestamp, and its
+	// latest execution block number, from the checkpoint's execution header. Before
+	// Gloas the bootstrap carries that header as given: nothing the relayer checks
+	// binds those fields to the block hash or to the beacon header, so each one is
+	// compared. A Gloas bootstrap names the block by hash only, and the header
+	// fetched for it must hash to that value (ResolveExecution); its fields stay
+	// empty here.
+	var execution relayerclient.ExecutionPayloadHeader
+	executionBlockHash := r.checkpointHeader.ExecutionBlockHash
 	if r.checkpointHeader.Execution != nil {
-		execution = r.checkpointHeader.Execution.BlockHash
+		execution = *r.checkpointHeader.Execution
+		executionBlockHash = execution.BlockHash
 	}
 	committee := func(c relayerclient.SummarizedSyncCommittee) string {
 		return c.PubkeysHash + "/" + c.AggregatePubkey
@@ -79,7 +88,10 @@ func (r ethTrustRoot) fields() []ethTrustRootField {
 		{"sync committee size", r.syncCommitteeSize},
 		{"block root at slot " + r.checkpointSlot, r.checkpointRoot},
 		{"checkpoint header", fmt.Sprintf("%+v", r.checkpointHeader.Beacon)},
-		{"checkpoint execution block", execution},
+		{"checkpoint execution block hash", executionBlockHash},
+		{"checkpoint execution state root", execution.StateRoot},
+		{"checkpoint execution timestamp", execution.Timestamp},
+		{"checkpoint execution block number", execution.BlockNumber},
 		{"current sync committee", committee(r.currentSyncCommittee)},
 		{"next sync committee", committee(r.nextSyncCommittee)},
 	}
