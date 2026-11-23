@@ -16,6 +16,7 @@ import { IBCRolesLib } from "contracts/shared/access/IBCRolesLib.sol";
 import { ILightClient } from "contracts/light-clients/interfaces/ILightClient.sol";
 import { ISpectreClient } from "contracts/light-clients/spectre/interfaces/ISpectreClient.sol";
 import { ISpectreTendermintMsgs } from "contracts/light-clients/spectre/messages/ISpectreTendermintMsgs.sol";
+import { ISpectreClientErrors } from "contracts/light-clients/spectre/errors/ISpectreClientErrors.sol";
 import { IICS02ClientMsgs } from "contracts/core/messages/IICS02ClientMsgs.sol";
 import { TestERC20 } from "test/mocks/TestERC20.sol";
 
@@ -179,10 +180,10 @@ contract ProductionDeploymentTest is Test {
         wrong.consensusStateHash = keccak256("another block");
         _expectLightClientsRejected(verifier, wrong, "launch client trust root mismatch");
 
-        // The client stores no consensus state at a height it was not created from.
+        // The client holds no consensus state at a height it was not created from, and reverts there.
         wrong = _baseTrustRoot(lightClient);
         wrong.trustedHeight += 1;
-        _expectLightClientsRejected(verifier, wrong, "launch client trust root mismatch");
+        _expectLightClientsRejected(verifier, wrong, "launch client has no consensus state at the trusted height");
 
         wrong = _baseTrustRoot(lightClient);
         wrong.trustingPeriod = 1;
@@ -397,10 +398,11 @@ contract ProductionDeploymentTest is Test {
             abi.encodeCall(ISpectreClient.getConsensusStateHash, (uint64(root.trustedHeight))),
             abi.encode(root.consensusStateHash)
         );
-        vm.mockCall(
+        // As SpectreStore.getConsensusStateHash does for a height with no consensus state.
+        vm.mockCallRevert(
             root.client,
             abi.encodeCall(ISpectreClient.getConsensusStateHash, (uint64(root.trustedHeight) + 1)),
-            abi.encode(bytes32(0))
+            abi.encodeWithSelector(ISpectreClientErrors.ConsensusStateNotFound.selector)
         );
     }
 

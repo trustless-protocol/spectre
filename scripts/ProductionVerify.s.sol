@@ -228,11 +228,16 @@ contract ProductionVerify is Script {
         require(state.trustingPeriod == expected.trustingPeriod, "launch client trusting period mismatch");
         require(state.unbondingPeriod == expected.unbondingPeriod, "launch client unbonding period mismatch");
         require(!state.isFrozen, "launch client is frozen");
-        require(
-            ISpectreClient(expected.client).getConsensusStateHash(uint64(expected.trustedHeight))
-                == expected.consensusStateHash,
-            "launch client trust root mismatch"
-        );
+        // A SpectreClient reverts (ConsensusStateNotFound) for a height it holds no consensus state at.
+        bytes32 stored;
+        try ISpectreClient(expected.client).getConsensusStateHash(uint64(expected.trustedHeight)) returns (
+            bytes32 hash
+        ) {
+            stored = hash;
+        } catch {
+            revert("launch client has no consensus state at the trusted height");
+        }
+        require(stored == expected.consensusStateHash, "launch client trust root mismatch");
     }
 
     function _loadLaunchConfig() internal view returns (LaunchConfig memory config) {
