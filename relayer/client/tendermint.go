@@ -167,7 +167,7 @@ func GetGenesis(client *rpchttp.HTTP, check TrustRootCheck, trustingPeriod uint3
 	// GetGenesis is a one-shot CLI path with no context of its own; the ctx-less
 	// RPC is explicit here rather than hidden behind a wrapper.
 	ctx := context.Background()
-	trustedBlock, err := selectTrustedHeight(ctx, client, check)
+	trustedBlock, tips, err := selectTrustedHeight(ctx, client, check)
 	if err != nil {
 		return nil, err
 	}
@@ -191,8 +191,12 @@ func GetGenesis(client *rpchttp.HTTP, check TrustRootCheck, trustingPeriod uint3
 		unbonding: uint32(unbondingPeriod),
 	}
 	witnesses := make([]trustRootObservation, 0, len(check.Witnesses))
-	for _, witness := range check.Witnesses {
-		witnesses = append(witnesses, observeWitness(ctx, witness, trustedBlock))
+	for i, witness := range check.Witnesses {
+		var tip *witnessTip
+		if tips != nil {
+			tip = &tips[i]
+		}
+		witnesses = append(witnesses, observeWitness(ctx, witness, trustedBlock, tip))
 	}
 	agreement, err := checkTrustRootAgreement(trustedBlock, check, primary, witnesses)
 	if err != nil {

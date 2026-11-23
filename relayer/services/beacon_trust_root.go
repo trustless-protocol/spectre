@@ -7,8 +7,9 @@
 // client stores both committees as given and from then on accepts what they sign,
 // so a wrong or compromised beacon node could install committees of its own.
 // Witness beacon nodes must report exactly the same values. One that reports other
-// values stops the run; one that cannot answer is skipped with a warning, so the
-// run still works when the beacon node in the config is the only one answering.
+// values, or cannot confirm the checkpoint the primary chose, stops the run; one
+// that is down is skipped with a warning, so the run still works when the beacon
+// node in the config is the only one answering.
 //
 // There is no out-of-band anchor here. Pinning the checkpoint root alone would not
 // bind the next sync committee, which comes from a light client update: binding it
@@ -31,10 +32,11 @@ import (
 // ethTrustRootWitnessTimeout bounds everything asked of one witness.
 const ethTrustRootWitnessTimeout = 90 * time.Second
 
-// errBeaconWitnessUnavailable marks a witness beacon node that could not be asked,
-// or does not hold what was asked (such as a bootstrap for an old checkpoint): it
-// is skipped with a warning. A witness that answers with other values is not
-// unavailable; it stops the run.
+// errBeaconWitnessUnavailable marks a witness beacon node that is skipped with a
+// warning: it did not serve its genesis or spec, which do not depend on anything
+// the primary chose. A witness that answers with other values, or does not serve
+// the block root, bootstrap or light client update of the primary's checkpoint,
+// is not unavailable; it stops the run.
 var errBeaconWitnessUnavailable = errors.New("did not answer")
 
 // BeaconWitness is a beacon API consulted only to cross-check the trust root of a
@@ -112,8 +114,12 @@ func (r ethTrustRoot) fields() []ethTrustRootField {
 
 // observeEthTrustRoot asks one beacon node for everything a client created from
 // the given checkpoint would trust: the checkpoint itself is the primary's, so a
-// node on another chain disagrees. A request that fails wraps
-// errBeaconWitnessUnavailable; an answer that cannot be read does not.
+// node on another chain disagrees. Only a failed genesis or spec request wraps
+// errBeaconWitnessUnavailable. The checkpoint, and the sync committee period that
+// follows from it, are the primary's choice, so a node that does not serve them
+// has not confirmed them: otherwise a primary could choose a checkpoint off the
+// witnesses' chain, which none of them holds a bootstrap for, and be trusted
+// alone. The block root is compared first, so such a checkpoint is named as one.
 func observeEthTrustRoot(stdCtx context.Context, beaconURL, checkpointSlot, checkpointRoot string, period uint64) (ethTrustRoot, error) {
 	ctx, cancel := context.WithTimeout(stdCtx, ethTrustRootWitnessTimeout)
 	defer cancel()
@@ -136,11 +142,14 @@ func observeEthTrustRoot(stdCtx context.Context, beaconURL, checkpointSlot, chec
 	}
 	blockRoot, err := relayerclient.GetBeaconBlockRoot(ctx, beaconURL, checkpointSlot)
 	if err != nil {
-		return root, unavailable("block root at slot "+checkpointSlot, err)
+		return root, fmt.Errorf("no block root at slot %s, the primary's checkpoint: %w", checkpointSlot, err)
+	}
+	if !strings.EqualFold(blockRoot, checkpointRoot) {
+		return root, fmt.Errorf("block root at slot %s is %s, the primary's %s", checkpointSlot, blockRoot, checkpointRoot)
 	}
 	bootstrap, err := relayerclient.GetLightClientBootstrap(ctx, beaconURL, checkpointRoot)
 	if err != nil {
-		return root, unavailable("bootstrap for "+checkpointRoot, err)
+		return root, fmt.Errorf("no light client bootstrap for the primary's checkpoint %s: %w", checkpointRoot, err)
 	}
 	current, err := bootstrap.Data.CurrentSyncCommittee.ToSummarizedSyncCommittee()
 	if err != nil {
@@ -148,10 +157,10 @@ func observeEthTrustRoot(stdCtx context.Context, beaconURL, checkpointSlot, chec
 	}
 	updates, err := relayerclient.GetLightClientUpdates(ctx, beaconURL, period, 1)
 	if err != nil {
-		return root, unavailable(fmt.Sprintf("light client update for period %d", period), err)
+		return root, fmt.Errorf("no light client update for period %d, the primary's checkpoint's: %w", period, err)
 	}
 	if len(updates) == 0 || updates[0].NextSyncCommittee == nil {
-		return root, fmt.Errorf("%w: no next sync committee for period %d", errBeaconWitnessUnavailable, period)
+		return root, fmt.Errorf("no next sync committee for period %d, the primary's checkpoint's", period)
 	}
 	next, err := updates[0].NextSyncCommittee.ToSummarizedSyncCommittee()
 	if err != nil {

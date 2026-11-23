@@ -184,7 +184,7 @@ func TestGetGenesis_ChecksTheTrustRoot(t *testing.T) {
 		}
 		root := genesis.TrustRoot
 		if root.Witnesses != 1 || len(root.UnansweredWitnesses) != 1 ||
-			!strings.Contains(root.UnansweredWitnesses[0], "witness w-silent: did not answer: failed to fetch the header") {
+			!strings.Contains(root.UnansweredWitnesses[0], "witness w-silent: did not answer: failed to report its latest block") {
 			t.Fatalf("trust root = %+v; want one agreeing witness and w-silent listed as unanswered", root)
 		}
 		warnings := root.Warnings()
@@ -206,6 +206,49 @@ func TestGetGenesis_ChecksTheTrustRoot(t *testing.T) {
 		if genesis.TrustRoot.Witnesses != 0 || len(warnings) != 2 ||
 			!strings.Contains(warnings[0], "skipped witness w-silent") || !strings.Contains(warnings[1], "not cross-checked") {
 			t.Fatalf("trust root = %+v, warnings %q; want no confirmation and both warnings", genesis.TrustRoot, warnings)
+		}
+	})
+
+	// The height comes from the primary's latest block, so a witness that answers
+	// but cannot serve it is not skipped: a primary could otherwise choose a height
+	// no witness holds and be trusted alone.
+	t.Run("a primary far ahead of every witness is refused, not trusted alone", func(t *testing.T) {
+		node := primary(t, clienttest.NewSignedChain(t, trustRootChainID, 500, "fake"), trustRootUnbonding)
+		check := TrustRootCheck{Witnesses: []TrustRootWitness{witness(t, "w1", real, trustRootUnbonding)}}
+
+		_, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
+
+		refused(t, err, "witness w1: latest block 10, 490 behind the primary's 500", "--trusted-block")
+	})
+
+	t.Run("a primary behind what a witness still holds is refused, not trusted alone", func(t *testing.T) {
+		node := primary(t, fake, trustRootUnbonding)
+		pruned := rpcmock.NewCosmosNode(t)
+		clienttest.ServeSignedChain(pruned, clienttest.NewSignedChain(t, trustRootChainID, 300, "real"), trustRootUnbonding)
+		pruned.Handle("commit", func(json.RawMessage) (any, error) {
+			return nil, fmt.Errorf("height %d is not available, lowest height is 200", trustRootHeight)
+		})
+		check := TrustRootCheck{Witnesses: []TrustRootWitness{{Name: "w-pruned", Client: pruned.Client(t)}}}
+
+		_, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
+
+		refused(t, err, "witness w-pruned: did not serve the header at height 10", "its own latest block is 300")
+	})
+
+	t.Run("a witness that cannot serve the height the operator chose is skipped", func(t *testing.T) {
+		node := primary(t, real, trustRootUnbonding)
+		behind := clienttest.NewSignedChain(t, trustRootChainID, trustRootHeight-5, "real")
+		check := TrustRootCheck{Height: trustRootHeight, Witnesses: []TrustRootWitness{
+			witness(t, "w-behind", behind, trustRootUnbonding),
+		}}
+
+		genesis, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
+		if err != nil {
+			t.Fatalf("GetGenesis: %v", err)
+		}
+		if root := genesis.TrustRoot; root.Witnesses != 0 || len(root.UnansweredWitnesses) != 1 ||
+			!strings.Contains(root.UnansweredWitnesses[0], "witness w-behind: did not answer: failed to fetch the header at height 10") {
+			t.Fatalf("trust root = %+v; want w-behind skipped as unanswered", root)
 		}
 	})
 
@@ -281,9 +324,9 @@ func TestSelectTrustedHeight(t *testing.T) {
 
 	t.Run("an explicit height is used without asking anyone", func(t *testing.T) {
 		node := rpcmock.NewCosmosNode(t)
-		height, err := selectTrustedHeight(t.Context(), node.Client(t), TrustRootCheck{Height: 42})
-		if err != nil || height != 42 {
-			t.Fatalf("height=%d err=%v; want 42", height, err)
+		height, tips, err := selectTrustedHeight(t.Context(), node.Client(t), TrustRootCheck{Height: 42})
+		if err != nil || height != 42 || tips != nil {
+			t.Fatalf("height=%d tips=%v err=%v; want 42 and no tips", height, tips, err)
 		}
 		if n := node.Calls("status"); n != 0 {
 			t.Fatalf("asked for status %d time(s)", n)
@@ -292,27 +335,28 @@ func TestSelectTrustedHeight(t *testing.T) {
 
 	t.Run("otherwise the lowest latest height, which every source can serve", func(t *testing.T) {
 		check := TrustRootCheck{Witnesses: []TrustRootWitness{witnessAt(t, 108), witnessAt(t, 107)}}
-		height, err := selectTrustedHeight(t.Context(), statusNode(t, 110).Client(t), check)
-		if err != nil || height != 107 {
-			t.Fatalf("height=%d err=%v; want 107", height, err)
+		height, tips, err := selectTrustedHeight(t.Context(), statusNode(t, 110).Client(t), check)
+		if err != nil || height != 107 || !reflect.DeepEqual(tips, []witnessTip{{latest: 108}, {latest: 107}}) {
+			t.Fatalf("height=%d tips=%v err=%v; want 107 and both tips", height, tips, err)
 		}
 	})
 
-	t.Run("a witness far behind is left out rather than followed into the past", func(t *testing.T) {
+	t.Run("a witness far behind stops it rather than being left out", func(t *testing.T) {
 		latest := 10 + maxWitnessLagBlocks + 1
 		check := TrustRootCheck{Witnesses: []TrustRootWitness{witnessAt(t, 10), witnessAt(t, latest-1)}}
-		height, err := selectTrustedHeight(t.Context(), statusNode(t, latest).Client(t), check)
-		if err != nil || height != latest-1 {
-			t.Fatalf("height=%d err=%v; want %d", height, err, latest-1)
+		_, _, err := selectTrustedHeight(t.Context(), statusNode(t, latest).Client(t), check)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("witness w10: latest block 10, %d behind", latest-10)) ||
+			strings.Contains(err.Error(), fmt.Sprintf("witness w%d", latest-1)) {
+			t.Fatalf("err = %v; want only w10 named as too far behind", err)
 		}
 	})
 
 	t.Run("a witness that does not answer is left out", func(t *testing.T) {
 		silent := TrustRootWitness{Name: "w-silent", Client: rpcmock.NewCosmosNode(t).Client(t)}
 		check := TrustRootCheck{Witnesses: []TrustRootWitness{silent, witnessAt(t, 108)}}
-		height, err := selectTrustedHeight(t.Context(), statusNode(t, 110).Client(t), check)
-		if err != nil || height != 108 {
-			t.Fatalf("height=%d err=%v; want 108", height, err)
+		height, tips, err := selectTrustedHeight(t.Context(), statusNode(t, 110).Client(t), check)
+		if err != nil || height != 108 || len(tips) != 2 || tips[0].err == nil || tips[1].latest != 108 {
+			t.Fatalf("height=%d tips=%v err=%v; want 108, the silent witness's failure recorded", height, tips, err)
 		}
 	})
 }

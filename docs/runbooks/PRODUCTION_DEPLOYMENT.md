@@ -225,9 +225,11 @@ The relayer also checks that the header is the one it asked for and that more
 than 2/3 of its own validator set signed it. A check that fails stops the command
 before any transaction is sent. A witness that disagrees stops it as well: there
 is no majority vote, because agreement means something only when the sources are
-independent, which the relayer cannot check. A witness that cannot answer (down,
-unreachable, or no longer holding block `H`) is skipped with a warning, so the
-command still runs when only the RPC in `config.json` answers. When neither
+independent, which the relayer cannot check. A witness that is down, or no
+longer holds the block given with `--trusted-block`, is skipped with a warning,
+so the command still runs when only the RPC in `config.json` answers. Without
+`--trusted-block` that RPC chooses the height, so a witness that answers but
+cannot serve it, or is more than 100 blocks behind, stops the command. When neither
 `--trusted-hash` nor a witness confirms the block, as on a devnet without these
 flags, the command logs that the trust root was not cross-checked.
 
@@ -259,11 +261,11 @@ stores both committees as given and trusts what they sign. `--witness-beacon URL
 (repeatable) refuses if a witness reports another genesis, fork
 schedule, block root at the checkpoint slot, checkpoint header (with the
 execution block's hash, state root, timestamp and number), or current or next
-sync committee. The rule is the one above: a witness that disagrees stops the
-command before `MsgCreateClient` is sent, and one that cannot answer is skipped
-with a warning. A beacon node that no longer keeps the light-client bootstrap for
-the checkpoint the primary chose (they keep them only for recent checkpoints)
-counts as not answering. When no witness confirms the trust root, the command
+sync committee. A witness that disagrees stops the command before
+`MsgCreateClient` is sent, and one that does not serve its genesis or spec is
+skipped with a warning. The beacon node in the config chooses the checkpoint, so
+a witness that cannot serve its block root, bootstrap or light client update
+stops the command too. When no witness confirms the trust root, the command
 logs that it was not cross-checked.
 
 This client has no out-of-band pin yet. Pinning the checkpoint root would bind

@@ -9,9 +9,9 @@
 // header (light/client.go, initializeWithTrustOptions, cometbft v0.38.18): the
 // header must hash to a value obtained out of band, more than 2/3 of its own
 // validators must have signed it, and other RPCs ("witnesses") must report the
-// same block. A witness that reports another block stops the run; one that
-// cannot answer is skipped with a warning, so the run still works when the RPC
-// in the config is the only one answering.
+// same block. A witness that reports another block stops the run; one that is
+// down is skipped with a warning, so the run still works when the RPC in the
+// config is the only one answering.
 package client
 
 import (
@@ -29,14 +29,17 @@ import (
 
 // maxWitnessLagBlocks bounds how far behind the primary a witness may be when the
 // trusted height is chosen automatically. That height is the lowest latest height
-// among the sources, so a witness far behind would quietly move the trust root
-// into the past: it is left out of the choice instead, and is skipped when it
-// cannot serve the chosen height.
+// among the sources, so a witness far behind would move the trust root into the
+// past. Such a witness stops the run: leaving it out would let a primary that
+// reports blocks no witness has yet choose a height no witness can confirm.
 const maxWitnessLagBlocks int64 = 100
 
-// errWitnessUnavailable marks a witness that could not be asked, or could not
-// serve the trusted height: it is skipped with a warning. A witness that answers
-// with another block is not unavailable; it stops the run.
+// errWitnessUnavailable marks a witness that is skipped with a warning. Only a
+// failure the primary cannot cause counts: the witness did not report its own
+// latest block, did not serve the height the operator chose, or did not report
+// the unbonding period. A witness that answers with another block, or does not
+// serve a height chosen from the primary's latest block, is not unavailable; it
+// stops the run.
 var errWitnessUnavailable = errors.New("did not answer")
 
 // TrustRootCheck selects the block a new Cosmos light client starts from and says
@@ -122,34 +125,55 @@ func ParseTrustedHash(text string) ([]byte, error) {
 	return hash, nil
 }
 
-// selectTrustedHeight returns the height to trust. An explicit height is used as
-// given. Otherwise it is the lowest latest height among the primary and the
-// witnesses that answer and are at most maxWitnessLagBlocks behind the primary,
-// so that each of them can serve it. A witness left out of the choice is asked
-// for that height all the same, and skipped if it cannot serve it.
-func selectTrustedHeight(ctx context.Context, primary *rpchttp.HTTP, check TrustRootCheck) (int64, error) {
+// witnessTip is what a witness reported about its own chain before the trusted
+// height was chosen from the primary's.
+type witnessTip struct {
+	latest int64
+	err    error
+}
+
+// selectTrustedHeight returns the height to trust and, when that height comes
+// from the primary, what each witness reported as its latest block (tips[i] for
+// check.Witnesses[i]; nil for an explicit height, which is the operator's and is
+// used as given). The height is then the lowest latest height among the primary
+// and the witnesses that answer, so that each of them can serve it. A witness
+// that answers is never left out of the choice: one more than
+// maxWitnessLagBlocks behind the primary stops the run, since it cannot be told
+// apart from a primary that reports blocks the witnesses do not have.
+func selectTrustedHeight(ctx context.Context, primary *rpchttp.HTTP, check TrustRootCheck) (int64, []witnessTip, error) {
 	if check.Height > 0 {
-		return check.Height, nil
+		return check.Height, nil, nil
 	}
 	status, err := primary.Status(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("failed to get status: %w", err)
+		return 0, nil, fmt.Errorf("failed to get status: %w", err)
 	}
 	latest := status.SyncInfo.LatestBlockHeight
 	height := latest
-	for _, w := range check.Witnesses {
+	tips := make([]witnessTip, len(check.Witnesses))
+	var behind []string
+	for i, w := range check.Witnesses {
 		witnessStatus, err := w.Client.Status(ctx)
 		if err != nil {
+			tips[i].err = err
 			continue
 		}
-		if witnessLatest := witnessStatus.SyncInfo.LatestBlockHeight; latest-witnessLatest <= maxWitnessLagBlocks {
-			height = min(height, witnessLatest)
+		tips[i].latest = witnessStatus.SyncInfo.LatestBlockHeight
+		if lag := latest - tips[i].latest; lag > maxWitnessLagBlocks {
+			behind = append(behind, fmt.Sprintf("witness %s: latest block %d, %d behind the primary's %d",
+				w.Name, tips[i].latest, lag, latest))
 		}
+		height = min(height, tips[i].latest)
+	}
+	if len(behind) != 0 {
+		return 0, nil, fmt.Errorf("refusing to choose the trusted height: %s. A witness that far behind lags, or the "+
+			"primary reports blocks the witnesses do not have; nothing here tells the two apart. Drop the witness, or "+
+			"pass --trusted-block with a height it holds", strings.Join(behind, "; "))
 	}
 	if height <= 0 {
-		return 0, fmt.Errorf("no block to trust: the latest height reported is %d", height)
+		return 0, nil, fmt.Errorf("no block to trust: the latest height reported is %d", height)
 	}
-	return height, nil
+	return height, tips, nil
 }
 
 // verifyTrustedHeader checks that the trusted header is the one asked for, that
@@ -183,14 +207,26 @@ type trustRootObservation struct {
 }
 
 // observeWitness asks one witness for the header hash at height and for the
-// unbonding period. A failure is recorded, not returned, and judged together with
-// every other source's answer: one that failed to answer wraps
-// errWitnessUnavailable, any other is a wrong answer.
-func observeWitness(ctx context.Context, witness TrustRootWitness, height int64) trustRootObservation {
+// unbonding period. tip is what the witness reported before the height was chosen
+// from the primary's, nil for an explicit height. A failure is recorded, not
+// returned, and judged together with every other source's answer: one the primary
+// cannot cause wraps errWitnessUnavailable, any other is a wrong answer. A height
+// chosen from the primary's that the witness does not serve is a wrong answer,
+// or a primary could pick a height no witness holds and be trusted alone.
+func observeWitness(ctx context.Context, witness TrustRootWitness, height int64, tip *witnessTip) trustRootObservation {
 	observation := trustRootObservation{source: "witness " + witness.Name}
+	if tip != nil && tip.err != nil {
+		observation.err = fmt.Errorf("%w: failed to report its latest block: %w", errWitnessUnavailable, tip.err)
+		return observation
+	}
 	commit, err := witness.Client.Commit(ctx, &height)
 	if err != nil {
-		observation.err = fmt.Errorf("%w: failed to fetch the header at height %d: %w", errWitnessUnavailable, height, err)
+		if tip == nil {
+			observation.err = fmt.Errorf("%w: failed to fetch the header at height %d: %w", errWitnessUnavailable, height, err)
+		} else {
+			observation.err = fmt.Errorf("did not serve the header at height %d, chosen from the primary's latest block, "+
+				"although its own latest block is %d: %w", height, tip.latest, err)
+		}
 		return observation
 	}
 	if commit.Header == nil || commit.Header.Height != height {

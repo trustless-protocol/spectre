@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -90,7 +91,7 @@ func NewSignedChain(t testing.TB, chainID string, height int64, appHash string) 
 
 // ServeSignedChain makes node answer as a node of chain whose latest block is the
 // signed one, with the same validator set at every height and the given staking
-// unbonding period.
+// unbonding period. Like a real node, it refuses a header above its latest block.
 func ServeSignedChain(node *rpcmock.CosmosNode, chain SignedChain, unbonding time.Duration) {
 	node.Handle("status", func(json.RawMessage) (any, error) {
 		return &coretypes.ResultStatus{
@@ -98,7 +99,23 @@ func ServeSignedChain(node *rpcmock.CosmosNode, chain SignedChain, unbonding tim
 			SyncInfo: coretypes.SyncInfo{LatestBlockHeight: chain.Header.Height},
 		}, nil
 	})
-	node.Handle("commit", func(json.RawMessage) (any, error) {
+	node.Handle("commit", func(params json.RawMessage) (any, error) {
+		var asked struct {
+			Height string `json:"height"`
+		}
+		if err := json.Unmarshal(params, &asked); err != nil {
+			return nil, err
+		}
+		if asked.Height != "" {
+			height, err := strconv.ParseInt(asked.Height, 10, 64)
+			if err != nil {
+				return nil, err
+			}
+			if height > chain.Header.Height {
+				return nil, fmt.Errorf("height %d must be less than or equal to the current blockchain height %d",
+					height, chain.Header.Height)
+			}
+		}
 		return &coretypes.ResultCommit{
 			SignedHeader:    commettypes.SignedHeader{Header: chain.Header, Commit: chain.Commit},
 			CanonicalCommit: true,
