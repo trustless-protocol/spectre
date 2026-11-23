@@ -234,7 +234,8 @@ command, even for a height given with `--trusted-block`: that height may have
 been read off the RPC in `config.json`. Without `--trusted-block`, a witness more
 than 100 blocks behind that RPC also stops the command. When neither
 `--trusted-hash` nor a witness confirms the block, as on a devnet without these
-flags, the command logs that the trust root was not cross-checked.
+flags, the command logs that the trust root was not cross-checked; when only
+`--trusted-hash` does, that the unbonding period was not.
 
 For a production client:
 

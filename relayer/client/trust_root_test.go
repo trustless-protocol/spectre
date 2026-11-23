@@ -112,8 +112,33 @@ func TestGetGenesis_ChecksTheTrustRoot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetGenesis: %v", err)
 		}
-		if !genesis.TrustRoot.Pinned || genesis.TrustRoot.Witnesses != 2 {
-			t.Fatalf("trust root = %+v; want it pinned with two witnesses", genesis.TrustRoot)
+		if root := genesis.TrustRoot; !root.Pinned || !root.UnbondingPinned || root.Witnesses != 2 {
+			t.Fatalf("trust root = %+v; want it and its unbonding period pinned, with two witnesses", root)
+		}
+	})
+
+	// The hash covers the header, not the staking unbonding period, from which the
+	// default trusting period is derived.
+	t.Run("pinned by a trusted hash alone, it warns that nothing confirmed the unbonding period", func(t *testing.T) {
+		node := primary(t, real, trustRootUnbonding)
+
+		genesis, err := GetGenesis(node.Client(t), TrustRootCheck{Height: trustRootHeight, Hash: realHash}, 0, "2/3", "", 0)
+		if err != nil {
+			t.Fatalf("GetGenesis: %v", err)
+		}
+		warnings := genesis.TrustRoot.Warnings()
+		if len(warnings) != 1 ||
+			!strings.Contains(warnings[0], fmt.Sprintf("unbonding period (%ds) was not cross-checked", unbondingSeconds)) {
+			t.Fatalf("warnings = %q; want one saying nothing confirmed the unbonding period", warnings)
+		}
+
+		check := TrustRootCheck{Height: trustRootHeight, Hash: realHash, UnbondingPeriod: unbondingSeconds}
+		genesis, err = GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
+		if err != nil {
+			t.Fatalf("GetGenesis: %v", err)
+		}
+		if warnings := genesis.TrustRoot.Warnings(); len(warnings) != 0 {
+			t.Fatalf("warnings = %q; want none once --unbonding-period confirmed it", warnings)
 		}
 	})
 
@@ -453,7 +478,10 @@ func TestTrustRoot_Warnings(t *testing.T) {
 		root TrustRoot
 		want []string
 	}{
-		{"pinned by a trusted hash, no witness", TrustRoot{Pinned: true}, nil},
+		{"pinned by a trusted hash and an expected unbonding period, no witness",
+			TrustRoot{Pinned: true, UnbondingPinned: true}, nil},
+		{"pinned by a trusted hash alone, which does not cover the unbonding period",
+			TrustRoot{Pinned: true, UnbondingPeriod: 1814400}, []string{"unbonding period (1814400s) was not cross-checked"}},
 		{"confirmed by a witness, no hash", TrustRoot{Witnesses: 1}, nil},
 		{"neither", TrustRoot{Height: 7, BlockHash: "0xab"}, []string{"not cross-checked", "block 7 (0xab)"}},
 		{"a skipped witness beside a confirming one", TrustRoot{Witnesses: 1, UnansweredWitnesses: []string{"witness w: did not answer: x"}},

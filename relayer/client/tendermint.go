@@ -203,7 +203,7 @@ func GetGenesis(client *rpchttp.HTTP, check TrustRootCheck, trustingPeriod uint3
 	if err != nil {
 		return nil, err
 	}
-	genesis.TrustRoot, err = trustRootOf(genesis, primary.blockHash, len(check.Hash) != 0, agreement)
+	genesis.TrustRoot, err = trustRootOf(genesis, primary.blockHash, check, agreement)
 	if err != nil {
 		return nil, err
 	}

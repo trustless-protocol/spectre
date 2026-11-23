@@ -88,6 +88,9 @@ type TrustRoot struct {
 	UnbondingPeriod    uint32
 	// Pinned reports whether BlockHash was checked against a hash given out of band.
 	Pinned bool
+	// UnbondingPinned reports whether UnbondingPeriod was checked against a value
+	// given out of band (--unbonding-period). BlockHash does not cover it.
+	UnbondingPinned bool
 	// Witnesses is how many other RPCs reported the same block.
 	Witnesses int
 	// UnansweredWitnesses names each witness that could not answer, with the
@@ -312,25 +315,34 @@ func checkTrustRootAgreement(height int64, check TrustRootCheck, primary trustRo
 }
 
 // Warnings says what the trust root was not checked against: each witness that
-// could not answer, and, when neither a trusted hash nor a witness confirmed the
-// block, that it rests on the RPC in the config alone. A run with that one RPC
-// still builds; these say so.
+// could not answer; when neither a trusted hash nor a witness confirmed the block,
+// that it rests on the RPC in the config alone; and when a trusted hash confirmed
+// the block but nothing confirmed the unbonding period, which the hash does not
+// cover, that the period rests on that RPC alone. A run with that one RPC still
+// builds; these say so.
 func (r TrustRoot) Warnings() []string {
 	warnings := make([]string, 0, len(r.UnansweredWitnesses)+1)
 	for _, unanswered := range r.UnansweredWitnesses {
 		warnings = append(warnings, "skipped "+unanswered)
 	}
-	if !r.Pinned && r.Witnesses == 0 {
+	switch {
+	case !r.Pinned && r.Witnesses == 0:
 		warnings = append(warnings, fmt.Sprintf(
 			"the trust root was not cross-checked: no --trusted-hash, and no witness RPC confirmed block %d (%s), "+
 				"so the client trusts it on the word of the RPC in the config alone. Cross-check it on a production "+
 				"deployment (docs/runbooks/PRODUCTION_DEPLOYMENT.md, \"Pinning the trust root\")", r.Height, r.BlockHash))
+	case !r.UnbondingPinned && r.Witnesses == 0:
+		warnings = append(warnings, fmt.Sprintf(
+			"the unbonding period (%ds) was not cross-checked: --trusted-hash does not cover it, and neither "+
+				"--unbonding-period nor a witness RPC confirmed it, so the client takes it, and a trusting period "+
+				"derived from it, on the word of the RPC in the config alone. Pass --unbonding-period on a production "+
+				"deployment (docs/runbooks/PRODUCTION_DEPLOYMENT.md, \"Pinning the trust root\")", r.UnbondingPeriod))
 	}
 	return warnings
 }
 
-// trustRootOf summarises what genesis was built from.
-func trustRootOf(genesis *SpectreClientGenesis, blockHash []byte, pinned bool, agreement trustRootAgreement) (TrustRoot, error) {
+// trustRootOf summarises what genesis was built from and how check confirmed it.
+func trustRootOf(genesis *SpectreClientGenesis, blockHash []byte, check TrustRootCheck, agreement trustRootAgreement) (TrustRoot, error) {
 	encoded, err := EncodeConsensusState(genesis.TrustedConsensusState)
 	if err != nil {
 		return TrustRoot{}, fmt.Errorf("encode consensus state: %w", err)
@@ -343,7 +355,8 @@ func trustRootOf(genesis *SpectreClientGenesis, blockHash []byte, pinned bool, a
 		ConsensusStateHash:  crypto.Keccak256Hash(encoded).Hex(),
 		TrustingPeriod:      clientState.TrustingPeriod,
 		UnbondingPeriod:     clientState.UnbondingPeriod,
-		Pinned:              pinned,
+		Pinned:              len(check.Hash) != 0,
+		UnbondingPinned:     check.UnbondingPeriod != 0,
 		Witnesses:           agreement.agreed,
 		UnansweredWitnesses: agreement.unanswered,
 	}, nil
