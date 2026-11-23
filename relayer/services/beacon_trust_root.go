@@ -36,7 +36,8 @@ const ethTrustRootWitnessTimeout = 90 * time.Second
 // warning: it did not serve its genesis or spec, which do not depend on anything
 // the primary chose. A witness that answers with other values, or does not serve
 // the block root, bootstrap or light client update of the primary's checkpoint,
-// is not unavailable; it stops the run.
+// is not unavailable; it stops the run. So does one whose spec request fails
+// after it served another genesis: that failure does not hide the dissent.
 var errBeaconWitnessUnavailable = errors.New("did not answer")
 
 // BeaconWitness is a beacon API consulted only to cross-check the trust root of a
@@ -66,8 +67,31 @@ type ethTrustRoot struct {
 
 type ethTrustRootField struct{ name, value string }
 
-// fields lists the compared values. Hex is lower-cased: beacon clients do not agree
-// on its case, and nothing else about these values may differ.
+// lowerCased lower-cases each value: beacon clients do not agree on the case of
+// hex, and nothing else about these values may differ.
+func lowerCased(fields []ethTrustRootField) []ethTrustRootField {
+	for i := range fields {
+		fields[i].value = strings.ToLower(fields[i].value)
+	}
+	return fields
+}
+
+// reportedGenesis reports whether the node served its genesis, the first thing
+// it is asked for.
+func (r ethTrustRoot) reportedGenesis() bool {
+	return r.genesisTime != "" || r.genesisValidatorsRoot != ""
+}
+
+// genesisFields lists the compared values of the node's genesis. They are
+// compared even when a later request to the node failed.
+func (r ethTrustRoot) genesisFields() []ethTrustRootField {
+	return lowerCased([]ethTrustRootField{
+		{"genesis time", r.genesisTime},
+		{"genesis validators root", r.genesisValidatorsRoot},
+	})
+}
+
+// fields lists every compared value, starting with genesisFields.
 func (r ethTrustRoot) fields() []ethTrustRootField {
 	forks, err := json.Marshal(r.forkParameters)
 	if err != nil {
@@ -89,9 +113,7 @@ func (r ethTrustRoot) fields() []ethTrustRootField {
 	committee := func(c relayerclient.SummarizedSyncCommittee) string {
 		return c.PubkeysHash + "/" + c.AggregatePubkey
 	}
-	fields := []ethTrustRootField{
-		{"genesis time", r.genesisTime},
-		{"genesis validators root", r.genesisValidatorsRoot},
+	return append(r.genesisFields(), lowerCased([]ethTrustRootField{
 		{"fork schedule", string(forks)},
 		{"seconds per slot", r.secondsPerSlot},
 		{"slots per epoch", r.slotsPerEpoch},
@@ -105,21 +127,31 @@ func (r ethTrustRoot) fields() []ethTrustRootField {
 		{"checkpoint execution block number", execution.BlockNumber},
 		{"current sync committee", committee(r.currentSyncCommittee)},
 		{"next sync committee", committee(r.nextSyncCommittee)},
+	})...)
+}
+
+// disagreements names each value in which got differs from want, the primary's.
+func disagreements(source string, want, got []ethTrustRootField) []string {
+	var problems []string
+	for i := range got {
+		if got[i].value != want[i].value {
+			problems = append(problems, fmt.Sprintf("%s: %s is %s, the primary's %s",
+				source, want[i].name, shortValue(got[i].value), shortValue(want[i].value)))
+		}
 	}
-	for i := range fields {
-		fields[i].value = strings.ToLower(fields[i].value)
-	}
-	return fields
+	return problems
 }
 
 // observeEthTrustRoot asks one beacon node for everything a client created from
 // the given checkpoint would trust: the checkpoint itself is the primary's, so a
 // node on another chain disagrees. Only a failed genesis or spec request wraps
-// errBeaconWitnessUnavailable. The checkpoint, and the sync committee period that
-// follows from it, are the primary's choice, so a node that does not serve them
-// has not confirmed them: otherwise a primary could choose a checkpoint off the
-// witnesses' chain, which none of them holds a bootstrap for, and be trusted
-// alone. The block root is compared first, so such a checkpoint is named as one.
+// errBeaconWitnessUnavailable; a genesis served before a failed spec request is
+// returned with the error, to be compared. The checkpoint, and the sync committee
+// period that follows from it, are the primary's choice, so a node that does not
+// serve them has not confirmed them: otherwise a primary could choose a
+// checkpoint off the witnesses' chain, which none of them holds a bootstrap for,
+// and be trusted alone. The block root is compared first, so such a checkpoint is
+// named as one.
 func observeEthTrustRoot(stdCtx context.Context, beaconURL, checkpointSlot, checkpointRoot string, period uint64) (ethTrustRoot, error) {
 	ctx, cancel := context.WithTimeout(stdCtx, ethTrustRootWitnessTimeout)
 	defer cancel()
@@ -132,6 +164,8 @@ func observeEthTrustRoot(stdCtx context.Context, beaconURL, checkpointSlot, chec
 	if err != nil {
 		return root, unavailable("genesis", err)
 	}
+	root.genesisTime = genesis.GenesisTime
+	root.genesisValidatorsRoot = genesis.GenesisValidatorsRoot
 	spec, err := relayerclient.GetBeaconSpec(ctx, beaconURL)
 	if err != nil {
 		return root, unavailable("spec", err)
@@ -167,8 +201,6 @@ func observeEthTrustRoot(stdCtx context.Context, beaconURL, checkpointSlot, chec
 		return root, fmt.Errorf("next sync committee: %w", err)
 	}
 
-	root.genesisTime = genesis.GenesisTime
-	root.genesisValidatorsRoot = genesis.GenesisValidatorsRoot
 	root.forkParameters = forkParameters
 	root.secondsPerSlot = spec.SecondsPerSlot
 	root.slotsPerEpoch = spec.SlotsPerEpoch
@@ -199,13 +231,22 @@ type ethTrustRootAgreement struct {
 // exactly what the primary reports. As for the Cosmos client, there is no majority
 // vote: agreement means something only when the sources are independent, which
 // nothing here can check, so one dissenting witness is enough to stop. A witness
-// that cannot answer is skipped and listed, not counted as agreeing.
+// that cannot answer is skipped and listed, not counted as agreeing, unless the
+// genesis it served before a later request failed differs from the primary's.
 func checkEthTrustRootAgreement(primary ethTrustRoot, witnesses []ethTrustRootObservation) (ethTrustRootAgreement, error) {
 	want := primary.fields()
 	var agreement ethTrustRootAgreement
 	var problems []string
 	for _, witness := range witnesses {
 		if errors.Is(witness.err, errBeaconWitnessUnavailable) {
+			// A genesis the witness served counts even when its spec request then
+			// failed: one that differs is a dissent, which that failure does not hide.
+			if witness.root.reportedGenesis() {
+				if dissent := disagreements(witness.source, primary.genesisFields(), witness.root.genesisFields()); len(dissent) != 0 {
+					problems = append(problems, dissent...)
+					continue
+				}
+			}
 			agreement.unanswered = append(agreement.unanswered, fmt.Sprintf("%s: %v", witness.source, witness.err))
 			continue
 		}
@@ -213,17 +254,11 @@ func checkEthTrustRootAgreement(primary ethTrustRoot, witnesses []ethTrustRootOb
 			problems = append(problems, fmt.Sprintf("%s: %v", witness.source, witness.err))
 			continue
 		}
-		agreed := true
-		for i, got := range witness.root.fields() {
-			if got.value != want[i].value {
-				agreed = false
-				problems = append(problems, fmt.Sprintf("%s: %s is %s, the primary's %s",
-					witness.source, want[i].name, shortValue(got.value), shortValue(want[i].value)))
-			}
+		if dissent := disagreements(witness.source, want, witness.root.fields()); len(dissent) != 0 {
+			problems = append(problems, dissent...)
+			continue
 		}
-		if agreed {
-			agreement.agreed++
-		}
+		agreement.agreed++
 	}
 	if len(problems) == 0 {
 		return agreement, nil

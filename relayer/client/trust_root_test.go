@@ -195,7 +195,7 @@ func TestGetGenesis_ChecksTheTrustRoot(t *testing.T) {
 
 	t.Run("with every witness silent, the primary alone still builds the client, with warnings", func(t *testing.T) {
 		node := primary(t, real, trustRootUnbonding)
-		// An explicit height, so the witness is first asked for the header itself.
+		// With an explicit height too, a witness that is down is skipped.
 		check := TrustRootCheck{Height: trustRootHeight, Witnesses: []TrustRootWitness{silent(t)}}
 
 		genesis, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
@@ -235,21 +235,45 @@ func TestGetGenesis_ChecksTheTrustRoot(t *testing.T) {
 		refused(t, err, "witness w-pruned: did not serve the header at height 10", "its own latest block is 300")
 	})
 
-	t.Run("a witness that cannot serve the height the operator chose is skipped", func(t *testing.T) {
-		node := primary(t, real, trustRootUnbonding)
-		behind := clienttest.NewSignedChain(t, trustRootChainID, trustRootHeight-5, "real")
-		check := TrustRootCheck{Height: trustRootHeight, Witnesses: []TrustRootWitness{
-			witness(t, "w-behind", behind, trustRootUnbonding),
-		}}
+	// The operator's height may have been read off the primary, which can report
+	// the heights of a fake chain: above every witness's latest block, or below what
+	// they keep. A witness that answers but cannot serve it is refused, not skipped,
+	// or the primary would be trusted alone.
+	t.Run("a height read off a primary far ahead of every witness is refused, not trusted alone", func(t *testing.T) {
+		node := primary(t, clienttest.NewSignedChain(t, trustRootChainID, 500, "fake"), trustRootUnbonding)
+		check := TrustRootCheck{Height: 500, Witnesses: []TrustRootWitness{witness(t, "w1", real, trustRootUnbonding)}}
 
-		genesis, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
-		if err != nil {
-			t.Fatalf("GetGenesis: %v", err)
-		}
-		if root := genesis.TrustRoot; root.Witnesses != 0 || len(root.UnansweredWitnesses) != 1 ||
-			!strings.Contains(root.UnansweredWitnesses[0], "witness w-behind: did not answer: failed to fetch the header at height 10") {
-			t.Fatalf("trust root = %+v; want w-behind skipped as unanswered", root)
-		}
+		_, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
+
+		refused(t, err, "witness w1: latest block 10, below the trusted height 500", "--trusted-block")
+	})
+
+	t.Run("a height a witness no longer holds is refused, not trusted alone", func(t *testing.T) {
+		node := primary(t, fake, trustRootUnbonding)
+		pruned := rpcmock.NewCosmosNode(t)
+		clienttest.ServeSignedChain(pruned, clienttest.NewSignedChain(t, trustRootChainID, 300, "real"), trustRootUnbonding)
+		pruned.Handle("commit", func(json.RawMessage) (any, error) {
+			return nil, fmt.Errorf("height %d is not available, lowest height is 200", trustRootHeight)
+		})
+		check := TrustRootCheck{Height: trustRootHeight, Witnesses: []TrustRootWitness{{Name: "w-pruned", Client: pruned.Client(t)}}}
+
+		_, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
+
+		refused(t, err, "witness w-pruned: did not serve the header at height 10", "its own latest block is 300")
+	})
+
+	t.Run("a witness that reports another block stops it even when it then fails to answer", func(t *testing.T) {
+		node := primary(t, fake, trustRootUnbonding)
+		dissenting := rpcmock.NewCosmosNode(t)
+		clienttest.ServeSignedChain(dissenting, real, trustRootUnbonding)
+		dissenting.Handle("abci_query", func(json.RawMessage) (any, error) {
+			return nil, fmt.Errorf("query unavailable")
+		})
+		check := TrustRootCheck{Witnesses: []TrustRootWitness{{Name: "w-real", Client: dissenting.Client(t)}}}
+
+		_, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
+
+		refused(t, err, "witness w-real: header hashes to")
 	})
 
 	t.Run("a witness that answers with a header at another height stops it", func(t *testing.T) {
@@ -322,14 +346,15 @@ func TestSelectTrustedHeight(t *testing.T) {
 		return TrustRootWitness{Name: fmt.Sprintf("w%d", latest), Client: statusNode(t, latest).Client(t)}
 	}
 
-	t.Run("an explicit height is used without asking anyone", func(t *testing.T) {
+	t.Run("an explicit height is used as given, and each witness reports its latest block", func(t *testing.T) {
 		node := rpcmock.NewCosmosNode(t)
-		height, tips, err := selectTrustedHeight(t.Context(), node.Client(t), TrustRootCheck{Height: 42})
-		if err != nil || height != 42 || tips != nil {
-			t.Fatalf("height=%d tips=%v err=%v; want 42 and no tips", height, tips, err)
+		check := TrustRootCheck{Height: 42, Witnesses: []TrustRootWitness{witnessAt(t, 30)}}
+		height, tips, err := selectTrustedHeight(t.Context(), node.Client(t), check)
+		if err != nil || height != 42 || !reflect.DeepEqual(tips, []witnessTip{{latest: 30}}) {
+			t.Fatalf("height=%d tips=%v err=%v; want 42 and the witness's tip", height, tips, err)
 		}
 		if n := node.Calls("status"); n != 0 {
-			t.Fatalf("asked for status %d time(s)", n)
+			t.Fatalf("asked the primary for status %d time(s)", n)
 		}
 	})
 
@@ -370,6 +395,8 @@ func TestCheckTrustRootAgreement_NamesEveryProblem(t *testing.T) {
 		{source: "witness down", err: fmt.Errorf("%w: connection refused", errWitnessUnavailable)},
 		{source: "witness wrong answer", err: fmt.Errorf("did not return the header at height 7")},
 		{source: "witness other chain", blockHash: bytes.Repeat([]byte{0xcc}, 32), unbonding: 100},
+		{source: "witness other chain then down", blockHash: bytes.Repeat([]byte{0xdd}, 32),
+			err: fmt.Errorf("%w: failed to get the unbonding period", errWitnessUnavailable)},
 	}
 
 	agreement, err := checkTrustRootAgreement(7, check, primary, witnesses)
@@ -377,7 +404,10 @@ func TestCheckTrustRootAgreement_NamesEveryProblem(t *testing.T) {
 	if err == nil {
 		t.Fatal("accepted; want refused")
 	}
-	for _, want := range []string{"height 7", "not the trusted hash", "witness wrong answer: did not return", "witness other chain: header hashes to"} {
+	for _, want := range []string{
+		"height 7", "not the trusted hash", "witness wrong answer: did not return", "witness other chain: header hashes to",
+		"witness other chain then down: header hashes to",
+	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error = %v; want it to mention %q", err, want)
 		}

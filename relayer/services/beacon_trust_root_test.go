@@ -245,6 +245,29 @@ func TestCheckEthTrustRootWitnesses(t *testing.T) {
 		}
 	})
 
+	// specDown is a witness whose spec request fails after it has served its genesis.
+	specDown := func(t *testing.T, n ethTrustRootNode) BeaconWitness {
+		t.Helper()
+		node := serveEthTrustRoot(t, n)
+		node.Fail("/eth/v1/config/spec", http.StatusInternalServerError, `{"code":500,"message":"internal error"}`)
+		return BeaconWitness{Name: "w-spec-down", URL: node.URL()}
+	}
+
+	t.Run("a witness whose spec request fails after an agreeing genesis is skipped", func(t *testing.T) {
+		agreement, err := agree(t, specDown(t, honestEthTrustRootNode()))
+		if err != nil || agreement.agreed != 0 || len(agreement.unanswered) != 1 ||
+			!strings.Contains(agreement.unanswered[0], "witness w-spec-down: did not answer: spec") {
+			t.Fatalf("agreement = %+v, err = %v; want w-spec-down skipped", agreement, err)
+		}
+	})
+
+	t.Run("a witness on another chain stops it even when its spec request then fails", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.genesisValidatorsRoot = "0x" + strings.Repeat("99", 32)
+		_, err := agree(t, specDown(t, other))
+		refused(t, err, "witness w-spec-down: genesis validators root is")
+	})
+
 	t.Run("a witness that disagrees stops it even when another is down", func(t *testing.T) {
 		other := honestEthTrustRootNode()
 		other.genesisValidatorsRoot = "0x" + strings.Repeat("99", 32)

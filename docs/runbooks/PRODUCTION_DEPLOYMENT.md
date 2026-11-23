@@ -216,26 +216,28 @@ never be frozen by the real one. Check that block before the client exists.
 
 | Flag | Effect |
 |---|---|
-| `--trusted-block H` | Trust the block at height `H`. Default: the latest height that the RPC and every answering witness can serve. |
+| `--trusted-block H` | Trust the block at height `H`, which every witness that answers must hold. Default: the latest height that the RPC and every answering witness can serve. |
 | `--trusted-hash 0x…` | Optional. Refuse unless the header at `H` has this hash. Needs `--trusted-block`. |
 | `--unbonding-period S` | Refuse unless the chain's staking unbonding period is `S` seconds. The hash does not cover it. |
-| `--witness-rpc URL` | Repeatable. Refuse if this RPC reports another header hash or unbonding period. An RPC that does not answer is skipped with a warning. |
+| `--witness-rpc URL` | Repeatable. Refuse if this RPC reports another header hash or unbonding period. An RPC that is down is skipped with a warning. |
 
 The relayer also checks that the header is the one it asked for and that more
 than 2/3 of its own validator set signed it. A check that fails stops the command
 before any transaction is sent. A witness that disagrees stops it as well: there
 is no majority vote, because agreement means something only when the sources are
-independent, which the relayer cannot check. A witness that is down, or no
-longer holds the block given with `--trusted-block`, is skipped with a warning,
-so the command still runs when only the RPC in `config.json` answers. Without
-`--trusted-block` that RPC chooses the height, so a witness that answers but
-cannot serve it, or is more than 100 blocks behind, stops the command. When neither
+independent, which the relayer cannot check. A witness that is down is skipped
+with a warning, so the command still runs when only the RPC in `config.json`
+answers. A witness that answers but cannot serve the trusted block stops the
+command, even for a height given with `--trusted-block`: that height may have
+been read off the RPC in `config.json`. Without `--trusted-block`, a witness more
+than 100 blocks behind that RPC also stops the command. When neither
 `--trusted-hash` nor a witness confirms the block, as on a devnet without these
 flags, the command logs that the trust root was not cross-checked.
 
 For a production client:
 
-1. Choose a recent height `H`. Optionally, get its block hash and the staking
+1. Choose a recent height `H` that every witness holds, a few blocks below
+   their latest block. Optionally, get its block hash and the staking
    unbonding period from a source that does not depend on the RPC in
    `config.json`, such as a validator operator.
 2. Run `./relayer create-clients-eth` with `--trusted-block` and one

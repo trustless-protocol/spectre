@@ -192,11 +192,7 @@ func GetGenesis(client *rpchttp.HTTP, check TrustRootCheck, trustingPeriod uint3
 	}
 	witnesses := make([]trustRootObservation, 0, len(check.Witnesses))
 	for i, witness := range check.Witnesses {
-		var tip *witnessTip
-		if tips != nil {
-			tip = &tips[i]
-		}
-		witnesses = append(witnesses, observeWitness(ctx, witness, trustedBlock, tip))
+		witnesses = append(witnesses, observeWitness(ctx, witness, trustedBlock, tips[i]))
 	}
 	agreement, err := checkTrustRootAgreement(trustedBlock, check, primary, witnesses)
 	if err != nil {
