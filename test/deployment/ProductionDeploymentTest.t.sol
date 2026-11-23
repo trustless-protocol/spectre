@@ -235,8 +235,15 @@ contract ProductionDeploymentTest is Test {
         vm.expectRevert("role separation failure");
         deployer.run();
 
+        // The guardian may be a pauser (_checkPauserAsUpgradeGuardian), but no other principal: as the unpauser, one
+        // key could reopen a bridge paused for an exploit and cancel the fix; as the upgrader, it would guard itself.
         _setValidEnv();
-        _setAddressEnv("UPGRADE_GUARDIAN_ACCOUNT", vm.envAddress("PAUSER_1"));
+        _setAddressEnv("UPGRADE_GUARDIAN_ACCOUNT", vm.envAddress("UNPAUSER_ACCOUNT"));
+        vm.expectRevert("role separation failure");
+        deployer.run();
+
+        _setValidEnv();
+        _setAddressEnv("UPGRADE_GUARDIAN_ACCOUNT", vm.envAddress("UPGRADER_ACCOUNT"));
         vm.expectRevert("role separation failure");
         deployer.run();
 
@@ -246,8 +253,41 @@ contract ProductionDeploymentTest is Test {
         vm.expectRevert();
         deployer.run();
 
-        // Last, because it replaces the deployment the environment points at.
+        // Last, because each replaces the deployment the environment points at.
+        _checkPauserAsUpgradeGuardian();
         _checkOptionalUpgradeGuardian();
+    }
+
+    /// @dev #599 GOV-01: the upgrade guardian may be one of the pausers. The deployment and its verification accept
+    ///      it, the account keeps its zero-delay PAUSER_ROLE, and it cancels a scheduled upgrade like any guardian.
+    function _checkPauserAsUpgradeGuardian() internal {
+        _setValidEnv();
+        address pauser = vm.envAddress("PAUSER_2");
+        _setAddressEnv("UPGRADE_GUARDIAN_ACCOUNT", pauser);
+        string memory deployment = _deployWithoutGasMetering();
+        AccessManager manager = AccessManager(deployment.readAddress(".accessManager"));
+
+        assertTrue(new ProductionVerify().run());
+        assertEq(manager.getRoleGuardian(IBCRolesLib.UPGRADER_ROLE), IBCRolesLib.UPGRADE_GUARDIAN_ROLE);
+        (bool guardian,) = manager.hasRole(IBCRolesLib.UPGRADE_GUARDIAN_ROLE, pauser);
+        (bool isPauser, uint32 pauserDelay) = manager.hasRole(IBCRolesLib.PAUSER_ROLE, pauser);
+        assertTrue(guardian);
+        assertTrue(isPauser);
+        assertEq(pauserDelay, 0);
+        _checkUpgradeGuardianCancels(deployment);
+    }
+
+    /// @dev Deploys from the current environment and points the verification variables at the result. Each extra
+    ///      full deployment would take this test past forge's gas limit (gas_limit = 2^30); its gas is not what is
+    ///      under test.
+    function _deployWithoutGasMetering() internal returns (string memory deployment) {
+        vm.pauseGasMetering();
+        deployment = new ProductionDeploy().run();
+        vm.resumeGasMetering();
+        _setAddressEnv("ACCESS_MANAGER", deployment.readAddress(".accessManager"));
+        _setAddressEnv("SIGNATURE_VERIFIER", deployment.readAddress(".signatureVerifier"));
+        _setAddressEnv("ICS26_ROUTER", deployment.readAddress(".ics26Router"));
+        _setAddressEnv("ICS20_TRANSFER", deployment.readAddress(".ics20Transfer"));
     }
 
     /// @dev #599 GOV-01: the upgrade guardian is optional. Deployed without one, governance stays the only account
@@ -257,15 +297,7 @@ contract ProductionDeploymentTest is Test {
         _setValidEnv();
         address guardian = vm.envAddress("UPGRADE_GUARDIAN_ACCOUNT");
         vm.setEnv("UPGRADE_GUARDIAN_ACCOUNT", "");
-        // A second full deployment would take this test past forge's gas limit (gas_limit = 2^30); its gas is
-        // not what is under test.
-        vm.pauseGasMetering();
-        string memory deployment = new ProductionDeploy().run();
-        vm.resumeGasMetering();
-        _setAddressEnv("ACCESS_MANAGER", deployment.readAddress(".accessManager"));
-        _setAddressEnv("SIGNATURE_VERIFIER", deployment.readAddress(".signatureVerifier"));
-        _setAddressEnv("ICS26_ROUTER", deployment.readAddress(".ics26Router"));
-        _setAddressEnv("ICS20_TRANSFER", deployment.readAddress(".ics20Transfer"));
+        string memory deployment = _deployWithoutGasMetering();
         AccessManager manager = AccessManager(deployment.readAddress(".accessManager"));
         ProductionVerify verifier = new ProductionVerify();
 

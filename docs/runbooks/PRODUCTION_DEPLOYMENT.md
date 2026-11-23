@@ -64,9 +64,11 @@ executable only after the upgrade does.
 it to that account with no delay. The guardian can cancel a scheduled
 `UPGRADER_ROLE` call at once, but it cannot schedule or execute one, so a
 compromised guardian can hold an upgrade back but never push one through.
-Governance stays the admin of both roles and can replace the guardian. When it
-is empty, there is no guardian: only governance can cancel, through its
-timelock. `ProductionVerify` checks the deployment against the variable: set,
+The guardian may be one of the two pausers, and must differ from every other
+account: as the unpauser, one key could reopen a bridge paused for an exploit
+and cancel the upgrade that fixes it. Governance stays the admin of both roles
+and can replace the guardian. When it is empty, there is no guardian: only
+governance can cancel, through its timelock. `ProductionVerify` checks the deployment against the variable: set,
 the guardian assignment and the grant; empty, that `ADMIN_ROLE` is still the
 guardian.
 

@@ -60,7 +60,11 @@ library ProductionConfigLib {
 
     /// @notice Collects every privileged production principal in one canonical order.
     /// @dev The upgrade guardian is optional (#599 GOV-01): unset (zero), it is left out, and governance is the only
-    ///      account that can cancel a scheduled upgrade.
+    ///      account that can cancel a scheduled upgrade. It may also be one of the two pausers, and is then left out
+    ///      too: a pauser can stop the bridge but never reopen it, so one key that both pauses and cancels upgrades
+    ///      can delay a fix but opens no window to drain funds. Every other principal must stay distinct from it.
+    ///      The unpauser most of all: holding both roles, one key could reopen a bridge paused for an exploit and
+    ///      cancel the upgrade that fixes it.
     function principalList(
         address bootstrap,
         address governance,
@@ -77,7 +81,9 @@ library ProductionConfigLib {
         pure
         returns (address[] memory principals)
     {
-        principals = new address[](upgradeGuardian == address(0) ? 9 : 10);
+        bool separateGuardian =
+            upgradeGuardian != address(0) && upgradeGuardian != pauser1 && upgradeGuardian != pauser2;
+        principals = new address[](separateGuardian ? 10 : 9);
         principals[0] = bootstrap;
         principals[1] = governance;
         principals[2] = upgrader;
@@ -87,7 +93,7 @@ library ProductionConfigLib {
         principals[6] = unpauser;
         principals[7] = watcher;
         principals[8] = rateLimiter;
-        if (upgradeGuardian != address(0)) {
+        if (separateGuardian) {
             principals[9] = upgradeGuardian;
         }
     }
