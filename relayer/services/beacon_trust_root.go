@@ -6,10 +6,11 @@
 // committee, and the next sync committee from a light client update. The 08-wasm
 // client stores both committees as given and from then on accepts what they sign,
 // so a wrong or compromised beacon node could install committees of its own.
-// Witness beacon nodes must report exactly the same values. One that reports other
-// values, or cannot confirm the checkpoint the primary chose, stops the run; one
-// that is down is skipped with a warning, so the run still works when the beacon
-// node in the config is the only one answering.
+// Witness beacon nodes must report the same values (a fork that is not scheduled is
+// compared by its epoch alone, see forkFields). One that reports other values, or
+// cannot confirm the checkpoint the primary chose, stops the run; one that is down
+// is skipped with a warning, so the run still works when the beacon node in the
+// config is the only one answering.
 //
 // There is no out-of-band anchor here. Pinning the checkpoint root alone would not
 // bind the next sync committee, which comes from a light client update: binding it
@@ -19,10 +20,10 @@ package services
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,12 +92,56 @@ func (r ethTrustRoot) genesisFields() []ethTrustRootField {
 	})
 }
 
-// fields lists every compared value, starting with genesisFields.
-func (r ethTrustRoot) fields() []ethTrustRootField {
-	forks, err := json.Marshal(r.forkParameters)
-	if err != nil {
-		forks = []byte("unencodable: " + err.Error())
+// farFutureEpoch is the epoch of a fork that is not scheduled: beacon nodes report
+// FAR_FUTURE_EPOCH for a fork they know of, and ToForkParameters maps one they do
+// not list to the same value.
+const farFutureEpoch = ^uint64(0)
+
+// forkNotScheduled stands in for the version of a fork that is not scheduled.
+const forkNotScheduled = "not scheduled"
+
+// forkFields lists the fork schedule one value per field, so a disagreement names
+// the fork. A fork that is not scheduled is compared by its epoch alone: the
+// client never selects it, and two honest nodes of one chain can differ on its
+// version, since a release that knows the fork lists it while an older one omits
+// it, which ToForkParameters reads as the zero version. A fork scheduled on one
+// node only still differs on its epoch. A missing schedule compares as all zero.
+func forkFields(schedule *relayerclient.ForkParameters) []ethTrustRootField {
+	var p relayerclient.ForkParameters
+	if schedule != nil {
+		p = *schedule
 	}
+	fields := []ethTrustRootField{
+		{"genesis fork version", p.GenesisForkVersion},
+		{"genesis slot", strconv.FormatUint(p.GenesisSlot, 10)},
+	}
+	for _, fork := range []struct {
+		name string
+		fork relayerclient.Fork
+	}{
+		{"altair", p.Altair},
+		{"bellatrix", p.Bellatrix},
+		{"capella", p.Capella},
+		{"deneb", p.Deneb},
+		{"electra", p.Electra},
+		{"fulu", p.Fulu},
+		{"gloas", p.Gloas},
+	} {
+		version := fork.fork.Version
+		if fork.fork.Epoch == farFutureEpoch {
+			version = forkNotScheduled
+		}
+		fields = append(fields,
+			ethTrustRootField{fork.name + " fork epoch", strconv.FormatUint(fork.fork.Epoch, 10)},
+			ethTrustRootField{fork.name + " fork version", version},
+		)
+	}
+	return fields
+}
+
+// fields lists every compared value, starting with genesisFields. Each is short
+// enough to be printed in full, so a disagreement shows what differs.
+func (r ethTrustRoot) fields() []ethTrustRootField {
 	// The client takes its first consensus state's state root and timestamp, and its
 	// latest execution block number, from the checkpoint's execution header. Before
 	// Gloas the bootstrap carries that header as given: nothing the relayer checks
@@ -113,14 +158,19 @@ func (r ethTrustRoot) fields() []ethTrustRootField {
 	committee := func(c relayerclient.SummarizedSyncCommittee) string {
 		return c.PubkeysHash + "/" + c.AggregatePubkey
 	}
-	return append(r.genesisFields(), lowerCased([]ethTrustRootField{
-		{"fork schedule", string(forks)},
+	beacon := r.checkpointHeader.Beacon
+	fields := append(r.genesisFields(), lowerCased(forkFields(r.forkParameters))...)
+	return append(fields, lowerCased([]ethTrustRootField{
 		{"seconds per slot", r.secondsPerSlot},
 		{"slots per epoch", r.slotsPerEpoch},
 		{"epochs per sync committee period", r.epochsPerSyncCommitteePeriod},
 		{"sync committee size", r.syncCommitteeSize},
 		{"block root at slot " + r.checkpointSlot, r.checkpointRoot},
-		{"checkpoint header", fmt.Sprintf("%+v", r.checkpointHeader.Beacon)},
+		{"checkpoint header slot", beacon.Slot},
+		{"checkpoint header proposer index", beacon.ProposerIndex},
+		{"checkpoint header parent root", beacon.ParentRoot},
+		{"checkpoint header state root", beacon.StateRoot},
+		{"checkpoint header body root", beacon.BodyRoot},
 		{"checkpoint execution block hash", executionBlockHash},
 		{"checkpoint execution state root", execution.StateRoot},
 		{"checkpoint execution timestamp", execution.Timestamp},
@@ -267,9 +317,12 @@ func checkEthTrustRootAgreement(primary ethTrustRoot, witnesses []ethTrustRootOb
 		primary.checkpointSlot, strings.Join(problems, "; "))
 }
 
-// shortValue keeps a long value, such as the fork schedule, from swamping the error.
+// shortValue keeps an overlong value, which only a broken or hostile node sends,
+// from swamping the error. The limit is above every well-formed value, the longest
+// being a sync committee (a 66-character pubkeys hash, "/" and a 98-character
+// aggregate key), so a disagreement between well-formed answers is shown in full.
 func shortValue(value string) string {
-	const limit = 80
+	const limit = 200
 	if len(value) <= limit {
 		return value
 	}
