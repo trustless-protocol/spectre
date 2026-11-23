@@ -276,6 +276,28 @@ func TestGetGenesis_ChecksTheTrustRoot(t *testing.T) {
 		refused(t, err, "witness w-real: header hashes to")
 	})
 
+	t.Run("a witness that reports the same block, then fails to report the unbonding period, is skipped", func(t *testing.T) {
+		node := primary(t, real, trustRootUnbonding)
+		noUnbonding := rpcmock.NewCosmosNode(t)
+		clienttest.ServeSignedChain(noUnbonding, real, trustRootUnbonding)
+		noUnbonding.Handle("abci_query", func(json.RawMessage) (any, error) {
+			return nil, fmt.Errorf("query unavailable")
+		})
+		check := TrustRootCheck{Witnesses: []TrustRootWitness{
+			witness(t, "w1", real, trustRootUnbonding),
+			{Name: "w-no-unbonding", Client: noUnbonding.Client(t)},
+		}}
+
+		genesis, err := GetGenesis(node.Client(t), check, 0, "2/3", "", 0)
+		if err != nil {
+			t.Fatalf("GetGenesis: %v", err)
+		}
+		if root := genesis.TrustRoot; root.Witnesses != 1 || len(root.UnansweredWitnesses) != 1 ||
+			!strings.Contains(root.UnansweredWitnesses[0], "witness w-no-unbonding: did not answer: failed to get the unbonding period") {
+			t.Fatalf("trust root = %+v; want one agreeing witness and w-no-unbonding skipped", root)
+		}
+	})
+
 	t.Run("a witness that answers with a header at another height stops it", func(t *testing.T) {
 		node := primary(t, real, trustRootUnbonding)
 		later := clienttest.NewSignedChain(t, trustRootChainID, trustRootHeight+1, "real")
