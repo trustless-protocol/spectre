@@ -23,6 +23,7 @@ import (
 // external Nitro RPC endpoints.
 type DaemonConfig struct {
 	GRPCListenAddress          string       `json:"grpc_listen_address"`
+	GRPCAllowNonLoopback       bool         `json:"grpc_allow_non_loopback"`
 	MetricsListenAddress       string       `json:"metrics_listen_address"`
 	RuntimePollInterval        string       `json:"runtime_poll_interval"`
 	RuntimeBackfillMaxBlocks   uint64       `json:"runtime_backfill_max_blocks"`

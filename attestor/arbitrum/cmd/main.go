@@ -231,8 +231,9 @@ func runAttestor(ctx context.Context, configPath string) error {
 				}),
 			},
 		},
-		Listener: listener,
-		ErrorLog: log.Printf,
+		Listener:                 listener,
+		AllowNonLoopbackListener: config.GRPCAllowNonLoopback,
+		ErrorLog:                 log.Printf,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize attestor host: %w", err)

@@ -119,7 +119,8 @@ See [docs/runbooks/L2_CLIENTS.md](../../docs/runbooks/L2_CLIENTS.md#signed-updat
 statement layout.
 
 `server` block: `port` serves Prometheus on `/metrics`; `grpc_port` serves the
-sidecar API (0/omitted disables either).
+sidecar API (0/omitted disables either). With `grpc_port` set, an `address`
+that is not loopback is refused unless `grpc_allow_non_loopback` is `true`.
 
 ### Trust levels
 
@@ -214,9 +215,10 @@ relationship it has with the prover.
                        (same host / private net)          feed + metrics          (op-to-cosmos module)
 ```
 
-- `server.grpc_port` enables the API (plaintext gRPC: localhost or private
-  network only); HTTP metrics stays on `server.port`. Every production
-  request must name `src_chain`; the daemon never infers it from one feed.
+- `server.grpc_port` enables the API (plaintext gRPC: localhost, or a private
+  network with `server.grpc_allow_non_loopback`); HTTP metrics stays on
+  `server.port`. Every production request must name `src_chain`; the daemon
+  never infers it from one feed.
 - Service definition: `proto/attestor/attestor.proto` (regenerate via
   `buf.gen.attestor.yaml`; generated code is never hand-edited). Methods:
   `Info`, `AttestedUpTo`, `AttestedRootAtOrBelow`, `WatchAttested` and

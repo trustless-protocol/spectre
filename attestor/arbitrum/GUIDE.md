@@ -20,6 +20,9 @@ Copy `config.example.json` to `config.json` and set the keys below.
 - `grpc_listen_address`: attestor gRPC bind address. The example uses loopback
   because the server does not provide TLS or authentication. Direct plaintext
   gRPC is supported only as a same-host sidecar interface.
+- `grpc_allow_non_loopback`: lets `grpc_listen_address` be other than
+  loopback; without it the daemon refuses to start. Set it only when an
+  authenticated proxy or a private network restricts who reaches the port.
 - `metrics_listen_address`: Prometheus `/metrics` bind address. Use loopback
   and publish the container port only to a loopback host address.
 
@@ -279,8 +282,10 @@ The image contains only the attestor. `attested-roots.json` is persisted in the
 `spectre-attestor-data` Docker volume. The devnet script
 `scripts/local/run_arbitrum_attestor.sh` uses its own volume,
 `spectre-arbitrum-attestor-data`, so the two do not share state. The attestor gRPC service is published
-at `127.0.0.1:50051` by default. The configured L1 and Nitro endpoints must be
-reachable from inside the container.
+at `127.0.0.1:50051` by default. Inside the container it binds `0.0.0.0`, and
+the image sets `ATTESTOR_GRPC_ALLOW_NON_LOOPBACK=true` so the daemon accepts
+that; the publish address decides who reaches it. The configured L1 and Nitro
+endpoints must be reachable from inside the container.
 
 The launcher can be customized with:
 

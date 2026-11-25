@@ -41,12 +41,17 @@ type RunnerSpec struct {
 // deployment that intentionally disables gRPC while retaining lifecycle
 // supervision of its plugins.
 type Config struct {
-	Routes              map[string]core.Ports
-	Runners             []RunnerSpec
-	Listener            net.Listener
-	EnableReflection    bool
-	HealthPoll          time.Duration
-	GracefulStopTimeout time.Duration
+	Routes   map[string]core.Ports
+	Runners  []RunnerSpec
+	Listener net.Listener
+	// AllowNonLoopbackListener lets a TCP Listener bound to an address other
+	// than loopback serve. The API is plaintext and unauthenticated, and
+	// VerifyStateRoot signs for any caller that reaches it, so New refuses
+	// such a listener unless this is set.
+	AllowNonLoopbackListener bool
+	EnableReflection         bool
+	HealthPoll               time.Duration
+	GracefulStopTimeout      time.Duration
 	// ErrorLog receives the cause of every error the gRPC server answers with
 	// only a classified message, URLs redacted. Nil discards them.
 	ErrorLog func(format string, args ...any)
@@ -70,6 +75,9 @@ type Host struct {
 func New(config Config) (*Host, error) {
 	if len(config.Routes) == 0 {
 		return nil, fmt.Errorf("attestor host requires at least one route")
+	}
+	if err := checkListenerScope(config.Listener, config.AllowNonLoopbackListener); err != nil {
+		return nil, err
 	}
 	service, err := attestorgrpc.New(config.Routes, attestorgrpc.WithErrorLog(config.ErrorLog))
 	if err != nil {
@@ -122,6 +130,26 @@ func New(config Config) (*Host, error) {
 		healthPoll:  healthPoll,
 		stopTimeout: stopTimeout,
 	}, nil
+}
+
+// checkListenerScope refuses a TCP listener bound to an address other than
+// loopback unless allowNonLoopback is set. It reads the bound address, so a
+// host name or an empty host (all interfaces) is judged by what it bound. Only
+// a TCP listener is reachable from another host; a Unix socket or an
+// in-memory listener is local.
+func checkListenerScope(listener net.Listener, allowNonLoopback bool) error {
+	if listener == nil || allowNonLoopback {
+		return nil
+	}
+	address, ok := listener.Addr().(*net.TCPAddr)
+	if !ok || address.IP.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf(
+		"attestor gRPC listener %s is not loopback, and the API is plaintext, unauthenticated and signs for any caller: "+
+			"bind it to loopback, or set grpc_allow_non_loopback once an authenticated proxy or a private network restricts who can reach it",
+		address,
+	)
 }
 
 // Service exposes the shared adapter for in-memory contract tests. Commands

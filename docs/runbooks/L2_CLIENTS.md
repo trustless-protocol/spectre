@@ -231,13 +231,12 @@ anyone who holds both can submit them as misbehaviour. The client freezes at tha
 roots that can still be lost accepts this.
 
 Whether a third party can obtain both certificates
-depends on who can reach the attestors' gRPC API, which these artifacts do not decide. A
-certificate is `threshold` signatures and each daemon supplies one, so the question is who can
-reach at least `threshold` of the client's attestors. That API is plaintext and unauthenticated,
-`VerifyStateRoot` signs for any caller that names a height at or below the configured head
-together with that block's state root, and the listen address is operator configuration
-(`server.address` for OP, `grpc_listen_address` for Arbitrum) with no loopback restriction in the
-code.
+depends on who can reach the attestors' gRPC API. A certificate is `threshold` signatures and each
+daemon supplies one, so the question is who can reach at least `threshold` of the client's
+attestors. That API is plaintext and unauthenticated, `VerifyStateRoot` signs for any caller that
+names a height at or below the configured head together with that block's state root, and a listen
+address that is not loopback (`server.address` for OP, `grpc_listen_address` for Arbitrum) is
+refused unless the operator sets `grpc_allow_non_loopback`.
 
 At `unsafe` and `safe`, a caller that reaches `threshold` of the client's attestors on both
 sides of a reorg can assemble both certificates, so bind each daemon to loopback or a private

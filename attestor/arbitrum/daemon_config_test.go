@@ -41,6 +41,7 @@ func TestLoadDaemonConfigResolvesStatePathAndLoadsNitroEndpoints(t *testing.T) {
 	path := filepath.Join(dir, "attestor.json")
 	data := `{
 		"grpc_listen_address":"127.0.0.1:50051",
+		"grpc_allow_non_loopback":true,
 		"metrics_listen_address":"127.0.0.1:9090",
 		"runtime_poll_interval":"2s",
 		"attestation_head":"unsafe",
@@ -74,6 +75,9 @@ func TestLoadDaemonConfigResolvesStatePathAndLoadsNitroEndpoints(t *testing.T) {
 	}
 	if config.L1IngestHead != L1IngestSafe {
 		t.Fatalf("L1 ingest head: %s", config.L1IngestHead)
+	}
+	if !config.GRPCAllowNonLoopback {
+		t.Fatal("grpc_allow_non_loopback not parsed")
 	}
 	if config.AttestorStatePath != filepath.Join(dir, "data", "attested-roots.json") {
 		t.Fatalf("attestor state path: got %q", config.AttestorStatePath)
