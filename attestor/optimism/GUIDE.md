@@ -329,7 +329,10 @@ Run these before trusting a deployment. Each must leave the feed
   it, set `"disable_derived_roots": true` so the junk can't enter the feed as
   derived roots. Every pending game must log `OUTPUT ROOT MISMATCH`,
   increment `roots_mismatched_total`, and land in the state file's
-  `mismatches`, with the attested feed staying empty.
+  `mismatches`, with the attested feed staying empty. The empty feed does not
+  stop signing: `VerifyStateRoot` trusts the replica and still signs the
+  mock's blocks, so use a signing key no client trusts and point no relayer at
+  this daemon.
 - **Unsafe/safe mode**: against a real replica, attestations appear
   `provisional=true` (+`roots_provisional_total`), then
   `finalized head confirmed …` clears the flag. `head_divergence_total` must
