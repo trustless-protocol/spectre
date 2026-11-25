@@ -64,7 +64,7 @@ contract E2ETestDeployL2 is Script, DeployAccessManagerWithRoles {
         // 128-bit field elements, so every bucket uses the same uint256[2]
         // verifier ABI.
 
-        signatureVerifier.setBucket(4, verifierN4, Groth16Verifier_N4.verifyProof.selector);
+        signatureVerifier.setBucket(4, verifierN4);
 
         address membership = address(new Membership());
         address updateClient = address(new UpdateClient(address(signatureVerifier)));
