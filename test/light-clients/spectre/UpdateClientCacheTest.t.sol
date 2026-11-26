@@ -15,7 +15,9 @@ import { ILightClientMsgs } from "contracts/light-clients/messages/ILightClientM
 import { ISpectreClientErrors } from "contracts/light-clients/spectre/errors/ISpectreClientErrors.sol";
 
 contract CacheAlwaysTrueVerifier {
-    function verifyProof(bytes calldata, uint256[2] calldata) external pure returns (bool) {
+    function verifyProof(bytes calldata, uint256[2] calldata input) external pure returns (bool) {
+        // Fail only SignatureVerifier.setBucket's junk-proof probe (inputs [0, 0]); a real digest is never zero.
+        require(input[0] | input[1] != 0, "junk proof");
         return true;
     }
 }
@@ -53,7 +55,7 @@ contract UpdateClientCacheTest is Test {
         stubBucket = new CacheAlwaysTrueVerifier();
         failingStub = new CacheAlwaysFailingVerifier();
         updateClientImpl = new UpdateClient(address(wrapper));
-        wrapper.setBucket(BUCKET, address(stubBucket), CacheAlwaysTrueVerifier.verifyProof.selector);
+        wrapper.setBucket(BUCKET, address(stubBucket));
 
         // SpectreClient refuses a module without code. These two are never reached by these tests.
         vm.etch(STUB_MEMBERSHIP, hex"00");
@@ -468,7 +470,7 @@ contract UpdateClientCacheTest is Test {
         ISpectreTendermintMsgs.ConsensusState memory trustedCS = _trustedConsensus(pinned);
         SpectreClient ics07 = _deployLightClient(trustedCS, pinned);
 
-        wrapper.setBucket(BUCKET, address(failingStub), CacheAlwaysFailingVerifier.verifyProof.selector);
+        wrapper.setBucket(BUCKET, address(failingStub));
 
         ISpectreClientMsgs.MsgUpdateApplicationState memory msg_ = _buildMsg(trustedCS, pinned, 3);
         vm.expectRevert(ISpectreClientErrors.ProofVerificationFailed.selector);
@@ -481,7 +483,7 @@ contract UpdateClientCacheTest is Test {
         ISpectreTendermintMsgs.ConsensusState memory trustedCS = _trustedConsensus(pinnedA);
         SpectreClient ics07 = _deployLightClient(trustedCS, pinnedA);
 
-        wrapper.setBucket(BUCKET, address(failingStub), CacheAlwaysFailingVerifier.verifyProof.selector);
+        wrapper.setBucket(BUCKET, address(failingStub));
 
         ISpectreClientMsgs.MsgUpdateApplicationState memory msg_ =
             _buildMsgWithNextHash(trustedCS, pinnedA, Header.hashValSet(pinnedB), 3);

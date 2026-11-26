@@ -25,7 +25,6 @@ import { DeployAccessManagerWithRoles } from "scripts/deployments/DeployAccessMa
 import { ProductionConfigLib } from "scripts/deployments/ProductionConfigLib.sol";
 import { IBCRolesLib } from "contracts/shared/access/IBCRolesLib.sol";
 import { IBCIdentifiers } from "contracts/shared/access/IBCIdentifiers.sol";
-import { IGroth16Verifier } from "contracts/light-clients/spectre/interfaces/IGroth16Verifier.sol";
 import { IRateLimit } from "contracts/apps/ics20/interfaces/IRateLimit.sol";
 
 /// @dev GOVERNANCE_ADMIN must be an OpenZeppelin TimelockController (or a
@@ -53,6 +52,7 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         address unpauser = vm.envAddress("UNPAUSER_ACCOUNT");
         address watcher = vm.envAddress("MISBEHAVIOUR_WATCHER");
         address rateLimiter = vm.envAddress("RATE_LIMITER_ACCOUNT");
+        address upgradeGuardian = ProductionConfigLib.optionalAddressEnv("UPGRADE_GUARDIAN_ACCOUNT");
         address verifierN4 = vm.envAddress("VERIFIER_N4");
         address verifierN8 = vm.envAddress("VERIFIER_N8");
         address verifierN16 = vm.envAddress("VERIFIER_N16");
@@ -90,9 +90,10 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         // equal to a pauser would let one key both pause and unpause, defeating the delay
         // deliberately placed on unpausing — stopping the system is meant to be fast, and
         // restarting it slow and visible. The same reasoning applies to every other pair, so
-        // none is left to be rediscovered at deploy time.
+        // none is left to be rediscovered at deploy time. One exception: the upgrade guardian
+        // may be a pauser, as both only stop things (ProductionConfigLib.principalList).
         address[] memory principals = ProductionConfigLib.principalList(
-            bootstrap, governance, upgrader, relayer, pauser1, pauser2, unpauser, watcher, rateLimiter
+            bootstrap, governance, upgrader, relayer, pauser1, pauser2, unpauser, watcher, rateLimiter, upgradeGuardian
         );
         ProductionConfigLib.requireDistinct(principals, "role separation failure");
         _validateLaunchConfig(launch);
@@ -111,13 +112,12 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         // AccessManager is the immutable verifier owner. Initial bucket setup is
         // executed through the manager while bootstrap is still its admin.
         SignatureVerifier signatureVerifier = new SignatureVerifier(address(accessManager));
-        bytes4 verifierSelector = IGroth16Verifier.verifyProof.selector;
-        _registerBucket(accessManager, signatureVerifier, 4, verifierN4, verifierSelector);
-        _registerBucket(accessManager, signatureVerifier, 8, verifierN8, verifierSelector);
-        _registerBucket(accessManager, signatureVerifier, 16, verifierN16, verifierSelector);
-        _registerBucket(accessManager, signatureVerifier, 32, verifierN32, verifierSelector);
-        _registerBucket(accessManager, signatureVerifier, 64, verifierN64, verifierSelector);
-        _registerBucket(accessManager, signatureVerifier, 128, verifierN128, verifierSelector);
+        _registerBucket(accessManager, signatureVerifier, 4, verifierN4);
+        _registerBucket(accessManager, signatureVerifier, 8, verifierN8);
+        _registerBucket(accessManager, signatureVerifier, 16, verifierN16);
+        _registerBucket(accessManager, signatureVerifier, 32, verifierN32);
+        _registerBucket(accessManager, signatureVerifier, 64, verifierN64);
+        _registerBucket(accessManager, signatureVerifier, 128, verifierN128);
 
         address membership = address(new Membership());
         address updateClient = address(new UpdateClient(address(signatureVerifier)));
@@ -171,6 +171,14 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         accessManager.grantRole(IBCRolesLib.PAUSER_ROLE, pauser2, 0);
         accessManager.grantRole(IBCRolesLib.UNPAUSER_ROLE, unpauser, delay);
         accessManager.grantRole(IBCRolesLib.UPGRADER_ROLE, upgrader, delay);
+        // #599 GOV-01, optional. Unset, the guardian of UPGRADER_ROLE stays ADMIN_ROLE: governance, whose own
+        // timelock is at least as long as the upgrade delay, so a cancel it schedules executes only after the
+        // upgrade. Set, this account can cancel a scheduled upgrade at once; the role grants nothing else. It may be
+        // a pauser. Governance can add one later with the same two calls.
+        if (upgradeGuardian != address(0)) {
+            accessManager.setRoleGuardian(IBCRolesLib.UPGRADER_ROLE, IBCRolesLib.UPGRADE_GUARDIAN_ROLE);
+            accessManager.grantRole(IBCRolesLib.UPGRADE_GUARDIAN_ROLE, upgradeGuardian, 0);
+        }
         accessManager.grantRole(IBCRolesLib.MISBEHAVIOUR_SUBMITTER_ROLE, watcher, 0);
         accessManager.grantRole(IBCRolesLib.RATE_LIMITER_ROLE, rateLimiter, 0);
         accessManager.grantRole(IBCRolesLib.ID_CUSTOMIZER_ROLE, governance, delay);
@@ -234,13 +242,12 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         AccessManager accessManager,
         SignatureVerifier signatureVerifier,
         uint16 bucket,
-        address verifier,
-        bytes4 selector
+        address verifier
     )
         internal
     {
         accessManager.execute(
-            address(signatureVerifier), abi.encodeCall(SignatureVerifier.setBucket, (bucket, verifier, selector))
+            address(signatureVerifier), abi.encodeCall(SignatureVerifier.setBucket, (bucket, verifier))
         );
     }
 }

@@ -47,7 +47,7 @@ contract SignatureVerifierBypassTest is Test {
         assertEq(codeless.code.length, 0, "precondition: target must be code-less");
 
         vm.expectRevert(abi.encodeWithSelector(SignatureVerifier.NoVerifierCode.selector, codeless));
-        wrapper.setBucket(bucket, codeless, bytes4(0xDEADBEEF));
+        wrapper.setBucket(bucket, codeless);
     }
 
     /// @notice Same as above for a self-destructed contract: the
@@ -60,7 +60,36 @@ contract SignatureVerifierBypassTest is Test {
         assertEq(codeless.code.length, 0, "precondition: SELFDESTRUCT must leave address code-less");
 
         vm.expectRevert(abi.encodeWithSelector(SignatureVerifier.NoVerifierCode.selector, codeless));
-        wrapper.setBucket(bucket, codeless, bytes4(0xDEADBEEF));
+        wrapper.setBucket(bucket, codeless);
+    }
+
+    // ------------------------------------------------------------------
+    // `setBucket` rejects verifiers that accept a junk proof (#604).
+    // ------------------------------------------------------------------
+
+    /// @notice A verifier that never reverts (here: always returns true) accepts every
+    ///         proof, so `setBucket` must refuse it.
+    function test_setBucket_revertsWhenVerifierAcceptsJunkProof() public {
+        address accepting = address(new AcceptAllVerifier());
+        vm.expectRevert(abi.encodeWithSelector(SignatureVerifier.VerifierAcceptsJunkProof.selector, accepting));
+        wrapper.setBucket(4, accepting);
+    }
+
+    /// @notice A contract whose fallback succeeds on any call has the same effect as
+    ///         registering a non-verifying function such as `compressProof`.
+    function test_setBucket_revertsWhenVerifierFallbackAcceptsAnything() public {
+        address fallbackOnly = address(new FallbackOnly());
+        vm.expectRevert(abi.encodeWithSelector(SignatureVerifier.VerifierAcceptsJunkProof.selector, fallbackOnly));
+        wrapper.setBucket(4, fallbackOnly);
+    }
+
+    /// @notice Control: a verifier that rejects the junk proof is registered and emits `BucketSet`.
+    function test_setBucket_acceptsVerifierRejectingJunkProof() public {
+        address rejecting = address(new RejectAllVerifier());
+        vm.expectEmit(address(wrapper));
+        emit SignatureVerifier.BucketSet(4, rejecting);
+        wrapper.setBucket(4, rejecting);
+        assertEq(wrapper.buckets(4), rejecting);
     }
 
     // ------------------------------------------------------------------
@@ -72,18 +101,17 @@ contract SignatureVerifierBypassTest is Test {
     ///         upgrade that bypasses `setBucket`, a future privileged
     ///         path), `verifyBatchProof` must still refuse to forward
     ///         the call. We simulate storage manipulation by writing the
-    ///         struct directly via `vm.store`.
+    ///         address directly via `vm.store`.
     function test_verifyBatchProof_revertsWhenBucketStorageIsCodeless() public {
         uint16 bucket = 4;
 
         Destructor d = new Destructor();
         address codeless = address(d);
-        bytes4 selector = bytes4(0xDEADBEEF);
         assertEq(codeless.code.length, 0, "precondition: SELFDESTRUCT must leave address code-less");
 
         // Plant the code-less verifier directly into the mapping's storage
         // slot, bypassing `setBucket`.
-        vm.store(address(wrapper), _bucketSlot(bucket), bytes32(_packBucketVerifier(codeless, selector)));
+        vm.store(address(wrapper), _bucketSlot(bucket), bytes32(uint256(uint160(codeless))));
 
         ISignatureVerifier.SharedBlock memory shared =
             ISignatureVerifier.SharedBlock({ height: 1, round: 0, blockIDHash: bytes32(uint256(0x3333)) });
@@ -135,12 +163,6 @@ contract SignatureVerifierBypassTest is Test {
         return keccak256(abi.encode(uint16(bucket), uint256(0)));
     }
 
-    /// @dev Packed storage layout of `BucketVerifier { address verifier; bytes4 selector; }`
-    ///      — verifier occupies the lowest 20 bytes, selector the next 4.
-    function _packBucketVerifier(address verifier, bytes4 selector) private pure returns (uint256) {
-        return uint256(uint160(verifier)) | (uint256(uint32(selector)) << 160);
-    }
-
     function _zeroProof() private pure returns (uint256[8] memory p) {
         for (uint256 i = 0; i < 8; i++) {
             p[i] = 0;
@@ -169,6 +191,22 @@ contract SignatureVerifierBypassTest is Test {
 
 contract SignatureVerifierHarness is SignatureVerifier {
     constructor(address owner) SignatureVerifier(owner) { }
+}
+
+contract AcceptAllVerifier {
+    function verifyProof(bytes calldata, uint256[2] calldata) external pure returns (bool) {
+        return true;
+    }
+}
+
+contract RejectAllVerifier {
+    function verifyProof(bytes calldata, uint256[2] calldata) external pure {
+        revert("invalid proof");
+    }
+}
+
+contract FallbackOnly {
+    fallback() external { }
 }
 
 contract Destructor {

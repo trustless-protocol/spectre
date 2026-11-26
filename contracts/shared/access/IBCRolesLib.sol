@@ -37,6 +37,13 @@ library IBCRolesLib {
     /// @notice Can execute delayed implementation and verifier configuration changes.
     uint64 internal constant UPGRADER_ROLE = 9;
 
+    /// @notice Can cancel a scheduled UPGRADER_ROLE operation at once, and can do nothing else.
+    /// @dev Optional. A production deployment makes it the guardian of UPGRADER_ROLE when UPGRADE_GUARDIAN_ACCOUNT
+    ///      is set, and governance can do so later. Otherwise the guardian stays ADMIN_ROLE, held by governance,
+    ///      which acts through a timelock at least as long as the upgrade delay, so its cancel could only execute
+    ///      after the upgrade it is meant to stop.
+    uint64 internal constant UPGRADE_GUARDIAN_ROLE = 10;
+
     /// @notice Returns the AccessManager role id for the per-clientId light client migrator.
     /// @dev The id is derived from the clientId so that a single role grant only authorizes
     /// @dev migration of that specific client. The admin (ADMIN_ROLE) of every per-clientId

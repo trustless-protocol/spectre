@@ -143,6 +143,8 @@ type SpectreClientGenesis struct {
 	TrustedClientState        ClientState
 	TrustedConsensusState     updateClientContract.ISpectreTendermintMsgsConsensusState
 	InitialPinnedValidatorSet spectreContract.ISpectreTendermintMsgsValidatorSet
+	// TrustRoot is what the genesis was built from and how it was checked.
+	TrustRoot TrustRoot
 }
 
 // DefaultClockDrift is the allowed gap (in seconds) between the proven
@@ -154,23 +156,28 @@ type SpectreClientGenesis struct {
 // (ProofIsInTheFuture / ProofIsTooOld).
 const DefaultClockDrift uint32 = 30
 
-func GetGenesis(client *rpchttp.HTTP, trustedBlock int64, trustingPeriod uint32, trustLevel string, _ string, clockDrift uint32) (*SpectreClientGenesis, error) {
-	status, err := client.Status(context.Background())
+// GetGenesis builds a SpectreClient genesis from the block check selects, once that
+// block has passed the checks check asks for (see TrustRootCheck). Nothing is
+// built from a block that fails one.
+func GetGenesis(client *rpchttp.HTTP, check TrustRootCheck, trustingPeriod uint32, trustLevel string, _ string, clockDrift uint32) (*SpectreClientGenesis, error) {
+	if err := check.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid trust root check: %w", err)
+	}
+
+	// GetGenesis is a one-shot CLI path with no context of its own; the ctx-less
+	// RPC is explicit here rather than hidden behind a wrapper.
+	ctx := context.Background()
+	trustedBlock, tips, err := selectTrustedHeight(ctx, client, check)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get status: %w", err)
+		return nil, err
 	}
 
-	if trustedBlock == 0 {
-		// get latest block
-		trustedBlock = status.SyncInfo.LatestBlockHeight
-	}
-
-	// GetGenesis is a one-shot CLI path with no context of its own (see the
-	// client.Status call above); the ctx-less RPC is explicit at the call site
-	// rather than hidden behind a wrapper.
-	trustedLightBlock, err := GetLightBlock(context.Background(), client, trustedBlock)
+	trustedLightBlock, err := GetLightBlock(ctx, client, trustedBlock)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get light block: %w", err)
+	}
+	if err := verifyTrustedHeader(trustedLightBlock); err != nil {
+		return nil, err
 	}
 
 	unbondingPeriod, err := GetUnbondingTime(client)
@@ -178,7 +185,29 @@ func GetGenesis(client *rpchttp.HTTP, trustedBlock int64, trustingPeriod uint32,
 		return nil, fmt.Errorf("failed to get unbonding time: %w", err)
 	}
 
-	return spectreClientGenesisFromLightBlock(trustedLightBlock, unbondingPeriod, trustingPeriod, trustLevel, clockDrift)
+	primary := trustRootObservation{
+		source:    "primary",
+		blockHash: trustedLightBlock.SignedHeader.Header.Hash(),
+		unbonding: uint32(unbondingPeriod),
+	}
+	witnesses := make([]trustRootObservation, 0, len(check.Witnesses))
+	for i, witness := range check.Witnesses {
+		witnesses = append(witnesses, observeWitness(ctx, witness, trustedBlock, tips[i]))
+	}
+	agreement, err := checkTrustRootAgreement(trustedBlock, check, primary, witnesses)
+	if err != nil {
+		return nil, err
+	}
+
+	genesis, err := spectreClientGenesisFromLightBlock(trustedLightBlock, unbondingPeriod, trustingPeriod, trustLevel, clockDrift)
+	if err != nil {
+		return nil, err
+	}
+	genesis.TrustRoot, err = trustRootOf(genesis, primary.blockHash, check, agreement)
+	if err != nil {
+		return nil, err
+	}
+	return genesis, nil
 }
 
 func spectreClientGenesisFromLightBlock(trustedLightBlock *LightBlock, unbondingPeriod float64, trustingPeriod uint32, trustLevel string, clockDrift uint32) (*SpectreClientGenesis, error) {

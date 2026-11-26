@@ -29,7 +29,9 @@ contract DummyMembership {
 }
 
 contract AlwaysTrueVerifier {
-    function verifyProof(bytes calldata, uint256[2] calldata) external pure returns (bool) {
+    function verifyProof(bytes calldata, uint256[2] calldata input) external pure returns (bool) {
+        // Fail only SignatureVerifier.setBucket's junk-proof probe (inputs [0, 0]); a real digest is never zero.
+        require(input[0] | input[1] != 0, "junk proof");
         return true;
     }
 }
@@ -169,7 +171,7 @@ contract RecvPacketGasTest is IntegrationTest {
         stubBucket = new AlwaysTrueVerifier();
         updateClientImpl = new UpdateClient(address(wrapper));
 
-        wrapper.setBucket(bucket, address(stubBucket), AlwaysTrueVerifier.verifyProof.selector);
+        wrapper.setBucket(bucket, address(stubBucket));
 
         BucketConfig memory cfg = _cfg(bucket);
         (

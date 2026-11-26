@@ -3,11 +3,12 @@ pragma solidity ^0.8.28;
 
 import { ISignatureVerifier } from "contracts/light-clients/spectre/interfaces/ISignatureVerifier.sol";
 import { Encode } from "contracts/light-clients/spectre/libraries/Encode.sol";
+import { IGroth16Verifier } from "contracts/light-clients/spectre/interfaces/IGroth16Verifier.sol";
 
 /// @title SignatureVerifier
 /// @notice Hashes the batch witness with SHA-256 and forwards the 32-byte digest
 ///         packed into two 128-bit public field elements to the per-bucket gnark
-///         Groth16 verifier. One `BucketVerifier` must be registered per
+///         Groth16 verifier. One verifier must be registered per
 ///         supported bucket via `setBucket` before `verifyBatchProof` can succeed
 ///         for that size.
 ///
@@ -36,32 +37,26 @@ contract SignatureVerifier is ISignatureVerifier {
     uint256 constant WITNESS_HEAD_LEN = PREFIX_HEAD_LEN + ROUND_LEN + 32; // + round + blockHash = 51
     uint256 constant WITNESS_SLOT_LEN = 1 + 32; // active + pubkey
 
-    /// @param verifier Address of the per-bucket gnark-generated Groth16 verifier.
-    /// @param selector 4-byte function selector of that verifier's `verifyProof`.
-    ///                 Upstream gnark PR #1554 (merged Feb 2026) switched the
-    ///                 BN254 Solidity verifier signature from
-    ///                 `verifyProof(uint256[8],uint256[2],uint256[2],uint256[N])`
-    ///                 to `verifyProof(bytes,uint256[N])` where the bytes blob
-    ///                 packs (proof || commitments || commitmentPok) = 256 + 2 * 64 + 64 = 448 bytes:
-    ///                 the circuit has two BSB22 commitments, one for the ECIP challenge and one for
-    ///                 gnark's emulated arithmetic, and a single folded proof of knowledge.
-    ///                 `N` now equals 2 because the SHA-256 digest is exposed
-    ///                 as two 128-bit public field elements.
-    struct BucketVerifier {
-        address verifier;
-        bytes4 selector;
-    }
+    /// Length of the proof blob `IGroth16Verifier.verifyProof` takes:
+    /// proof(256) || commitments(2 * 64) || commitmentPok(64). The circuit has two BSB22
+    /// commitments, one for the ECIP challenge and one for gnark's emulated arithmetic,
+    /// and a single folded proof of knowledge.
+    uint256 constant PROOF_BYTES_LEN = 448;
 
     address public immutable OWNER;
-    mapping(uint16 => BucketVerifier) public buckets;
+    /// @notice Per-bucket gnark-generated Groth16 verifier, always called through
+    ///         `IGroth16Verifier.verifyProof`. A caller-chosen selector is not stored: one
+    ///         naming a non-verifying function (e.g. `compressProof`) accepted any proof (#604).
+    mapping(uint16 => address) public buckets;
 
     /// @notice Emitted when a per-bucket verifier is registered or replaced.
-    event BucketSet(uint16 indexed bucket, address verifier, bytes4 selector);
+    event BucketSet(uint16 indexed bucket, address verifier);
 
     error UnknownBucket(uint16 bucket);
     error LengthMismatch();
     error NotOwner();
     error NoVerifierCode(address verifier);
+    error VerifierAcceptsJunkProof(address verifier);
     error ZeroOwner();
 
     constructor(address owner) {
@@ -72,12 +67,15 @@ contract SignatureVerifier is ISignatureVerifier {
     /// @notice Registers the verifier contract for a bucket size.
     /// @dev Registered verifiers MUST revert on invalid proofs. `verifyBatchProof`
     ///      treats a non-reverting staticcall as success, matching gnark-generated
-    ///      Solidity verifiers.
-    function setBucket(uint16 bucket, address verifier, bytes4 selector) external {
+    ///      Solidity verifiers. A verifier that accepts an all-zero proof for inputs
+    ///      `[0, 0]` is refused: it does not check proofs.
+    function setBucket(uint16 bucket, address verifier) external {
         if (msg.sender != OWNER) revert NotOwner();
         if (verifier.code.length == 0) revert NoVerifierCode(verifier);
-        buckets[bucket] = BucketVerifier({ verifier: verifier, selector: selector });
-        emit BucketSet(bucket, verifier, selector);
+        uint256[2] memory zeroInputs = [uint256(0), 0];
+        if (_callVerifier(verifier, new bytes(PROOF_BYTES_LEN), zeroInputs)) revert VerifierAcceptsJunkProof(verifier);
+        buckets[bucket] = verifier;
+        emit BucketSet(bucket, verifier);
     }
 
     /// @inheritdoc ISignatureVerifier
@@ -97,18 +95,28 @@ contract SignatureVerifier is ISignatureVerifier {
     {
         if (pubkeys.length != bucket || active.length != bucket) revert LengthMismatch();
 
-        BucketVerifier memory bv = buckets[bucket];
-        if (bv.verifier == address(0)) revert UnknownBucket(bucket);
-        if (bv.verifier.code.length == 0) revert NoVerifierCode(bv.verifier);
+        address verifier = buckets[bucket];
+        if (verifier == address(0)) revert UnknownBucket(bucket);
+        if (verifier.code.length == 0) revert NoVerifierCode(verifier);
 
         bytes32 h = _hashWitness(pubkeys, active, shared);
 
         uint256[2] memory publicInputs = _digestPublicInputs(h);
 
-        bytes memory proofBytes = abi.encodePacked(proof, commitments, commitmentPok);
-        bytes memory cd = abi.encodeWithSelector(bv.selector, proofBytes, publicInputs);
-        (bool ok,) = bv.verifier.staticcall(cd);
-        return ok;
+        return _callVerifier(verifier, abi.encodePacked(proof, commitments, commitmentPok), publicInputs);
+    }
+
+    /// @dev True iff `verifier.verifyProof(proofBytes, inputs)` does not revert.
+    function _callVerifier(
+        address verifier,
+        bytes memory proofBytes,
+        uint256[2] memory inputs
+    )
+        private
+        view
+        returns (bool ok)
+    {
+        (ok,) = verifier.staticcall(abi.encodeCall(IGroth16Verifier.verifyProof, (proofBytes, inputs)));
     }
 
     /// @dev Canonical witness byte layout — must match Go's

@@ -17,7 +17,9 @@ import { ILightClientMsgs } from "contracts/light-clients/messages/ILightClientM
 ///      `SpectreClient.updateApplicationState`, `SpectreClient._verifyPinnedQuorum`,
 ///      `UpdateClient.verifyHeader` and `SignatureVerifier._hashWitness`) runs unmodified.
 contract AlwaysTrueVerifier {
-    function verifyProof(bytes calldata, uint256[2] calldata) external pure returns (bool) {
+    function verifyProof(bytes calldata, uint256[2] calldata input) external pure returns (bool) {
+        // Fail only SignatureVerifier.setBucket's junk-proof probe (inputs [0, 0]); a real digest is never zero.
+        require(input[0] | input[1] != 0, "junk proof");
         return true;
     }
 }
@@ -120,7 +122,7 @@ contract UpdateClientGasTest is Test {
 
         uint16[6] memory bs = [uint16(4), 8, 16, 32, 64, 128];
         for (uint256 i = 0; i < bs.length; i++) {
-            wrapper.setBucket(bs[i], address(stubBucket), AlwaysTrueVerifier.verifyProof.selector);
+            wrapper.setBucket(bs[i], address(stubBucket));
         }
 
         // SpectreClient refuses a module without code. These two are never reached by this test.

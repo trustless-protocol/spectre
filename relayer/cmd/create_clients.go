@@ -95,7 +95,7 @@ func buildCreateClientsDeps(logger *zap.Logger, cfg *appConfig, wasmClientID str
 // registers the counterparty, and persists the resulting cosmos_wasm_client_id
 // back into config. Returns the created id. Run this BEFORE the ETH step so the
 // real id (not a guessed one) can be wired into the ETH router counterparty.
-func runCreateClientsCosmos(logger *zap.Logger, cfg *appConfig, configPath, wasmChecksum string) (string, error) {
+func runCreateClientsCosmos(logger *zap.Logger, cfg *appConfig, configPath, wasmChecksum string, witnesses []services.BeaconWitness) (string, error) {
 	if wasmChecksum == "" {
 		wasmChecksum = os.Getenv("WASM_CHECKSUM")
 	}
@@ -144,7 +144,7 @@ func runCreateClientsCosmos(logger *zap.Logger, cfg *appConfig, configPath, wasm
 
 	worker := services.NewWorker(&transaction.Handler{}, nil)
 	logger.Sugar().Infof("Creating Ethereum light client on Cosmos (checksum=%s)...", wasmChecksum)
-	wasmClientID, err := worker.CreateEthClient(context.Background(), deps.Cosmos, deps.EVM, deps.IDs.CosmosOnEVM, wasmChecksum)
+	wasmClientID, err := worker.CreateEthClient(context.Background(), deps.Cosmos, deps.EVM, deps.IDs.CosmosOnEVM, wasmChecksum, witnesses)
 	if err != nil {
 		return "", fmt.Errorf("failed to create Ethereum client on Cosmos: %w", err)
 	}
@@ -162,7 +162,7 @@ func runCreateClientsCosmos(logger *zap.Logger, cfg *appConfig, configPath, wasm
 // spectre_client address back into config. wasmClientID must already be known
 // (created by the Cosmos step) so the on-chain counterparty is wired to the
 // real id. Idempotent: if spectre_client already has deployed code, it is reused.
-func runCreateClientsEth(logger *zap.Logger, cfg *appConfig, configPath, wasmClientID, trustLevel string, trustingPeriod uint32, txHandler *transaction.Handler) (common.Address, error) {
+func runCreateClientsEth(logger *zap.Logger, cfg *appConfig, configPath, wasmClientID, trustLevel string, trustingPeriod uint32, trustRoot tendermintClient.TrustRootCheck, txHandler *transaction.Handler) (common.Address, error) {
 	if wasmClientID == "" {
 		return common.Address{}, fmt.Errorf("cosmos_wasm_client_id is empty; run create-clients-cosmos first")
 	}
@@ -173,7 +173,7 @@ func runCreateClientsEth(logger *zap.Logger, cfg *appConfig, configPath, wasmCli
 	}
 	defer cosmosClient.Stop()
 
-	return deployCosmosClientOnEth(logger, cfg, configPath, wasmClientID, trustLevel, trustingPeriod, deps, cosmosClient, txHandler)
+	return deployCosmosClientOnEth(logger, cfg, configPath, wasmClientID, trustLevel, trustingPeriod, trustRoot, deps, cosmosClient, txHandler)
 }
 
 // deployCosmosClientOnEth is runCreateClientsEth once both chains are dialed. It is
@@ -184,6 +184,7 @@ func deployCosmosClientOnEth(
 	cfg *appConfig,
 	configPath, wasmClientID, trustLevel string,
 	trustingPeriod uint32,
+	trustRoot tendermintClient.TrustRootCheck,
 	deps services.RelayDeps,
 	cosmosClient *rpchttp.HTTP,
 	txHandler *transaction.Handler,
@@ -198,6 +199,11 @@ func deployCosmosClientOnEth(
 		if ok {
 			logger.Sugar().Infof(
 				"create-clients-eth: reusing the SpectreClient already deployed at %s; skipping deploy", addr.Hex())
+			if !trustRoot.IsZero() {
+				logger.Sugar().Warnf(
+					"create-clients-eth: the trust-root flags check a new client only, not the reused one at %s; "+
+						"ProductionVerify checks its trust root (PRODUCTION_LIGHT_CLIENTS)", addr.Hex())
+			}
 			return addr, nil
 		}
 		logger.Sugar().Warnf(
@@ -236,7 +242,7 @@ func deployCosmosClientOnEth(
 		"Creating Cosmos light client on Ethereum (trustingPeriod=%d, trustLevel=%s, proofType=%s, clockDrift=%d, counterparty=%s)...",
 		trustingPeriod, trustLevel, proofType, clockDrift, wasmClientID,
 	)
-	spectreAddr, err := worker.CreateCosmosClient(context.Background(), deps.Cosmos, deps.EVM, deps.IDs, proofType, trustingPeriod, 0, trustLevel, clockDrift)
+	spectreAddr, err := worker.CreateCosmosClient(context.Background(), deps.Cosmos, deps.EVM, deps.IDs, proofType, trustingPeriod, trustRoot, trustLevel, clockDrift)
 	if err != nil {
 		return common.Address{}, fmt.Errorf("failed to create Cosmos client on Ethereum: %w", err)
 	}
@@ -286,6 +292,14 @@ func CreateClientsCosmos(logger *zap.Logger) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			witnesses, err := beaconWitnessesFromFlags(cmd)
+			if err != nil {
+				return err
+			}
+			if len(witnesses) != 0 && len(l2Configs) != 0 {
+				return fmt.Errorf("--%s checks the Ethereum client, which a run with --%s does not create",
+					flagWitnessBeacon, flagL2Config)
+			}
 			// start's Cosmos signer lock (#575), held across every client this run
 			// creates.
 			releaseSignerLock, err := acquireCosmosSignerLock()
@@ -317,7 +331,7 @@ func CreateClientsCosmos(logger *zap.Logger) *cobra.Command {
 			// Splitting the invocations removes the ambiguity instead of trying to detect
 			// it, and matches the one-command-per-chain direction of #255.
 			if len(l2Configs) == 0 {
-				if _, err := runCreateClientsCosmos(logger, cfg, configPath, wasmChecksum); err != nil {
+				if _, err := runCreateClientsCosmos(logger, cfg, configPath, wasmChecksum, witnesses); err != nil {
 					return err
 				}
 				return nil
@@ -372,6 +386,10 @@ func CreateClientsCosmos(logger *zap.Logger) *cobra.Command {
 	cmd.Flags().String(flagConfigPath, "config.json", "path to JSON config file")
 	cmd.Flags().String(flagWasmChecksum, "", "wasm checksum for Ethereum light client (hex)")
 	cmd.Flags().StringArray(flagL2Config, nil, "path to an L2 client config JSON; repeatable, one per L2 rollup source — creates its L2 wasm client on Cosmos")
+	cmd.Flags().StringArray(flagWitnessBeacon, nil,
+		"another beacon API that must report the same checkpoint, sync committees, genesis and fork schedule for the Ethereum client; "+
+			"repeatable. One that reports another, or cannot serve the checkpoint, stops the run; one that is down is "+
+			"skipped with a warning")
 	return cmd
 }
 
@@ -405,6 +423,10 @@ func CreateClientsEth(logger *zap.Logger) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to get trusting period: %w", err)
 			}
+			trustRoot, err := cosmosTrustRootCheckFromFlags(cmd)
+			if err != nil {
+				return fmt.Errorf("create-clients-eth: %w", err)
+			}
 			wasmClientID := cosmosWasmClientIDOrDefault(cfg)
 			if wasmClientID == "" {
 				return fmt.Errorf("cosmos_wasm_client_id is empty in config; run create-clients-cosmos first")
@@ -421,12 +443,13 @@ func CreateClientsEth(logger *zap.Logger) *cobra.Command {
 				return err
 			}
 			defer releaseSignerLock()
-			_, err = runCreateClientsEth(logger, cfg, configPath, wasmClientID, trustLevel, trustingPeriod, txHandler)
+			_, err = runCreateClientsEth(logger, cfg, configPath, wasmClientID, trustLevel, trustingPeriod, trustRoot, txHandler)
 			return err
 		},
 	}
 	cmd.Flags().String(flagConfigPath, "config.json", "path to JSON config file")
 	cmd.Flags().String(flagTrustLevel, "2/3", "trust level for Cosmos light client (e.g., 1/3, 2/3)")
 	cmd.Flags().Uint32(flagTrustingPeriod, 0, "trusting period in seconds for Cosmos light client (default: 2/3 of chain unbonding period)")
+	addCosmosTrustRootFlags(cmd)
 	return cmd
 }

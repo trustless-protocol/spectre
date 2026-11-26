@@ -1,0 +1,426 @@
+package services
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	ibcexported "github.com/cosmos/ibc-go/v10/modules/core/exported"
+
+	relayerclient "relayer/client"
+	"relayer/rpcmock"
+)
+
+const (
+	ethTrustRootSlot          = "64"
+	ethTrustRootPeriod uint64 = 0
+	ethTrustRootSpec          = `{"data":{"GENESIS_FORK_VERSION":"0x00000000",` +
+		`"ALTAIR_FORK_VERSION":"0x01000000","ALTAIR_FORK_EPOCH":"0",` +
+		`"BELLATRIX_FORK_VERSION":"0x02000000","BELLATRIX_FORK_EPOCH":"0",` +
+		`"CAPELLA_FORK_VERSION":"0x03000000","CAPELLA_FORK_EPOCH":"0",` +
+		`"DENEB_FORK_VERSION":"0x04000000","DENEB_FORK_EPOCH":"0",` +
+		`"ELECTRA_FORK_VERSION":"0x05000000","ELECTRA_FORK_EPOCH":"0",` +
+		`"SECONDS_PER_SLOT":"12","SLOTS_PER_EPOCH":"32",` +
+		`"EPOCHS_PER_SYNC_COMMITTEE_PERIOD":"256","SYNC_COMMITTEE_SIZE":"4"}}`
+)
+
+var (
+	ethTrustRootGenesis    = "0x" + strings.Repeat("4b", 32)
+	ethTrustRootCheckpoint = "0x" + strings.Repeat("ab", 32)
+)
+
+// ethTrustRootNode is what a stand-in beacon node says about the trust root. A test
+// changes one field to make it disagree with the primary. Like a real node, it
+// serves a bootstrap only for its own block at the checkpoint slot.
+type ethTrustRootNode struct {
+	// spec replaces ethTrustRootSpec when set.
+	spec                  string
+	genesisValidatorsRoot string
+	// blockRoot is the node's block at the checkpoint slot; empty, it has none.
+	blockRoot string
+	// bodyRoot is the body root in the checkpoint's beacon header.
+	bodyRoot          string
+	execution         ethTrustRootExecution
+	nextCommitteeSeed byte
+	servesCheckpoint  bool
+	servesUpdates     bool
+}
+
+// ethTrustRootExecution is the part of the checkpoint's execution header that the
+// client stores: its first consensus state's state root and timestamp, and its
+// latest execution block number.
+type ethTrustRootExecution struct {
+	stateRoot, timestamp, blockNumber string
+}
+
+func honestEthTrustRootNode() ethTrustRootNode {
+	return ethTrustRootNode{
+		genesisValidatorsRoot: ethTrustRootGenesis,
+		blockRoot:             ethTrustRootCheckpoint,
+		bodyRoot:              "0x03",
+		execution: ethTrustRootExecution{
+			stateRoot:   "0x" + strings.Repeat("5e", 32),
+			timestamp:   "1606824791",
+			blockNumber: "100",
+		},
+		nextCommitteeSeed: 9,
+		servesCheckpoint:  true,
+		servesUpdates:     true,
+	}
+}
+
+// syncCommitteeJSON is a four-member committee of 48-byte keys derived from seed.
+func syncCommitteeJSON(seed byte) string {
+	keys := make([]string, 4)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("%q", "0x"+strings.Repeat(fmt.Sprintf("%02x", int(seed)+i), 48))
+	}
+	return fmt.Sprintf(`{"pubkeys":[%s],"aggregate_pubkey":"0x%s"}`,
+		strings.Join(keys, ","), strings.Repeat(fmt.Sprintf("%02x", seed), 48))
+}
+
+// serveEthTrustRoot serves everything CreateEthClient asks a beacon node for, with
+// the checkpoint at ethTrustRootSlot finalized.
+func serveEthTrustRoot(t *testing.T, n ethTrustRootNode) *rpcmock.BeaconNode {
+	t.Helper()
+	node := rpcmock.NewBeaconNode(t)
+	node.Respond("/eth/v1/beacon/genesis", fmt.Sprintf(
+		`{"data":{"genesis_time":"1606824023","genesis_validators_root":%q}}`, n.genesisValidatorsRoot))
+	spec := ethTrustRootSpec
+	if n.spec != "" {
+		spec = n.spec
+	}
+	node.Respond("/eth/v1/config/spec", spec)
+	node.Respond("/eth/v1/beacon/light_client/finality_update", fmt.Sprintf(
+		`{"version":"electra","data":{"attested_header":{"beacon":{"slot":"96"}},`+
+			`"finalized_header":{"beacon":{"slot":%q}},"signature_slot":"97"}}`, ethTrustRootSlot))
+	if n.blockRoot != "" {
+		node.Respond("/eth/v1/beacon/blocks/"+ethTrustRootSlot+"/root", fmt.Sprintf(`{"data":{"root":%q}}`, n.blockRoot))
+	}
+	node.Respond("/eth/v2/beacon/blocks/"+ethTrustRootSlot, fmt.Sprintf(
+		`{"version":"electra","data":{"message":{"slot":%q,"body":{"execution_payload":{"block_number":%q}}}}}`,
+		ethTrustRootSlot, n.execution.blockNumber))
+	if n.servesCheckpoint && n.blockRoot != "" {
+		node.Respond("/eth/v1/beacon/light_client/bootstrap/"+n.blockRoot, fmt.Sprintf(
+			`{"data":{"header":{"beacon":{"slot":%q,"proposer_index":"7","parent_root":"0x01","state_root":"0x02",`+
+				`"body_root":%q},"execution":{"block_hash":"0x04","state_root":%q,"timestamp":%q,"block_number":%q}},`+
+				`"current_sync_committee":%s,"current_sync_committee_branch":[]}}`,
+			ethTrustRootSlot, n.bodyRoot, n.execution.stateRoot, n.execution.timestamp, n.execution.blockNumber,
+			syncCommitteeJSON(1)))
+	}
+	if n.servesUpdates {
+		node.Respond("/eth/v1/beacon/light_client/updates", fmt.Sprintf(
+			`[{"version":"electra","data":{"next_sync_committee":%s}}]`, syncCommitteeJSON(n.nextCommitteeSeed)))
+	}
+	return node
+}
+
+// downBeaconWitness is a witness whose server is gone: every request to it fails.
+func downBeaconWitness(t *testing.T) BeaconWitness {
+	t.Helper()
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	return BeaconWitness{Name: "down", URL: server.URL}
+}
+
+func TestCheckEthTrustRootWitnesses(t *testing.T) {
+	primary, err := observeEthTrustRoot(t.Context(), serveEthTrustRoot(t, honestEthTrustRootNode()).URL(),
+		ethTrustRootSlot, ethTrustRootCheckpoint, ethTrustRootPeriod)
+	if err != nil {
+		t.Fatalf("observe the primary: %v", err)
+	}
+	agree := func(t *testing.T, witnesses ...BeaconWitness) (ethTrustRootAgreement, error) {
+		t.Helper()
+		return checkEthTrustRootWitnesses(t.Context(), witnesses, primary, ethTrustRootPeriod)
+	}
+	served := func(t *testing.T, nodes ...ethTrustRootNode) []BeaconWitness {
+		t.Helper()
+		witnesses := make([]BeaconWitness, len(nodes))
+		for i, n := range nodes {
+			witnesses[i] = BeaconWitness{Name: fmt.Sprintf("w%d", i), URL: serveEthTrustRoot(t, n).URL()}
+		}
+		return witnesses
+	}
+	check := func(t *testing.T, nodes ...ethTrustRootNode) error {
+		t.Helper()
+		_, err := agree(t, served(t, nodes...)...)
+		return err
+	}
+	refused := func(t *testing.T, err error, want string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v; want a refusal mentioning %q", err, want)
+		}
+	}
+
+	t.Run("witnesses that report the same, whatever the case of their hex", func(t *testing.T) {
+		upper := honestEthTrustRootNode()
+		upper.genesisValidatorsRoot = "0x" + strings.ToUpper(strings.TrimPrefix(ethTrustRootGenesis, "0x"))
+		agreement, err := agree(t, served(t, honestEthTrustRootNode(), upper)...)
+		if err != nil || agreement.agreed != 2 || len(agreement.unanswered) != 0 {
+			t.Fatalf("agreement = %+v, err = %v; want both witnesses agreeing", agreement, err)
+		}
+	})
+
+	t.Run("no witness checks nothing", func(t *testing.T) {
+		if err := check(t); err != nil {
+			t.Fatalf("refused without a witness: %v", err)
+		}
+	})
+
+	t.Run("a witness on another chain", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.genesisValidatorsRoot = "0x" + strings.Repeat("99", 32)
+		refused(t, check(t, honestEthTrustRootNode(), other), "witness w1: genesis validators root is")
+	})
+
+	// The checkpoint is the primary's choice. A node holds no bootstrap for a
+	// root off its chain, so a witness that cannot confirm the checkpoint is
+	// refused, not skipped: a primary could otherwise choose one no witness holds
+	// and be trusted alone. The block roots are compared first, so the refusal
+	// names the root.
+	t.Run("a witness with another block at the checkpoint slot", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.blockRoot = "0x" + strings.Repeat("cd", 32)
+		refused(t, check(t, other), "witness w0: block root at slot 64 is 0xcdcd")
+	})
+
+	t.Run("a witness with no block at the checkpoint slot", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.blockRoot = ""
+		refused(t, check(t, other), "witness w0: no block root at slot 64, the primary's checkpoint")
+	})
+
+	t.Run("a witness that does not serve the checkpoint's bootstrap", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.servesCheckpoint = false
+		refused(t, check(t, other), "witness w0: no light client bootstrap for the primary's checkpoint "+ethTrustRootCheckpoint)
+	})
+
+	t.Run("a witness that does not serve the checkpoint's light client update", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.servesUpdates = false
+		refused(t, check(t, other), "witness w0: no light client update for period 0")
+	})
+
+	t.Run("a witness that reports another next sync committee", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.nextCommitteeSeed = 20
+		err := check(t, other)
+		refused(t, err, "witness w0: next sync committee is")
+		if strings.Contains(err.Error(), "current sync committee") {
+			t.Fatalf("err = %v; the current committee agrees and is not a problem", err)
+		}
+	})
+
+	// Before Gloas the bootstrap carries these as given, bound to nothing the relayer
+	// checks: a primary that forged one, with the beacon header and block hash left
+	// alone, would otherwise pass every witness.
+	for _, tc := range []struct {
+		field  string
+		change func(*ethTrustRootExecution)
+	}{
+		{"state root", func(e *ethTrustRootExecution) { e.stateRoot = "0x" + strings.Repeat("66", 32) }},
+		{"timestamp", func(e *ethTrustRootExecution) { e.timestamp = "1606824803" }},
+		{"block number", func(e *ethTrustRootExecution) { e.blockNumber = "101" }},
+	} {
+		t.Run("a witness with another execution "+tc.field, func(t *testing.T) {
+			other := honestEthTrustRootNode()
+			tc.change(&other.execution)
+			refused(t, check(t, other), "witness w0: checkpoint execution "+tc.field+" is")
+		})
+	}
+
+	// specWith is ethTrustRootSpec with extra keys. The primary's spec lists no Fulu
+	// or Gloas fork, as a release that does not know them would.
+	specWith := func(extra string) string {
+		return strings.Replace(ethTrustRootSpec, `"SYNC_COMMITTEE_SIZE":"4"}}`, `"SYNC_COMMITTEE_SIZE":"4",`+extra+`}}`, 1)
+	}
+
+	// A release that knows a fork lists it with FAR_FUTURE_EPOCH until it is
+	// scheduled; an older one omits it. Both describe the same chain.
+	t.Run("a witness that lists, unscheduled, the forks the primary omits", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.spec = specWith(`"FULU_FORK_VERSION":"0x06000000","FULU_FORK_EPOCH":"18446744073709551615",` +
+			`"GLOAS_FORK_VERSION":"0x07000000","GLOAS_FORK_EPOCH":"18446744073709551615"`)
+		agreement, err := agree(t, served(t, other)...)
+		if err != nil || agreement.agreed != 1 {
+			t.Fatalf("agreement = %+v, err = %v; want the witness agreeing", agreement, err)
+		}
+	})
+
+	// Each fork is its own value, so the refusal names the one that differs.
+	t.Run("a witness that has scheduled a fork the primary has not", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.spec = specWith(`"FULU_FORK_VERSION":"0x06000000","FULU_FORK_EPOCH":"100"`)
+		refused(t, check(t, other), "witness w0: fulu fork epoch is 100, the primary's 18446744073709551615")
+	})
+
+	t.Run("a witness with another version of a scheduled fork", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.spec = strings.Replace(ethTrustRootSpec,
+			`"ELECTRA_FORK_VERSION":"0x05000000"`, `"ELECTRA_FORK_VERSION":"0x05000001"`, 1)
+		refused(t, check(t, other), "witness w0: electra fork version is 0x05000001, the primary's 0x05000000")
+	})
+
+	t.Run("a witness with another checkpoint header", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.bodyRoot = "0x33"
+		refused(t, check(t, other), "witness w0: checkpoint header body root is 0x33, the primary's 0x03")
+	})
+
+	t.Run("a witness whose answer cannot be read stops it", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.spec = strings.Replace(ethTrustRootSpec, `"ALTAIR_FORK_EPOCH":"0"`, `"ALTAIR_FORK_EPOCH":"soon"`, 1)
+		refused(t, check(t, other), "witness w0: fork schedule")
+	})
+
+	t.Run("a witness that is down is skipped, and the others still count", func(t *testing.T) {
+		witnesses := append(served(t, honestEthTrustRootNode()), downBeaconWitness(t))
+		agreement, err := agree(t, witnesses...)
+		if err != nil || agreement.agreed != 1 || len(agreement.unanswered) != 1 ||
+			!strings.Contains(agreement.unanswered[0], "witness down: did not answer: genesis") {
+			t.Fatalf("agreement = %+v, err = %v; want one agreeing witness and down skipped", agreement, err)
+		}
+	})
+
+	// specDown is a witness whose spec request fails after it has served its genesis.
+	specDown := func(t *testing.T, n ethTrustRootNode) BeaconWitness {
+		t.Helper()
+		node := serveEthTrustRoot(t, n)
+		node.Fail("/eth/v1/config/spec", http.StatusInternalServerError, `{"code":500,"message":"internal error"}`)
+		return BeaconWitness{Name: "w-spec-down", URL: node.URL()}
+	}
+
+	t.Run("a witness whose spec request fails after an agreeing genesis is skipped", func(t *testing.T) {
+		agreement, err := agree(t, specDown(t, honestEthTrustRootNode()))
+		if err != nil || agreement.agreed != 0 || len(agreement.unanswered) != 1 ||
+			!strings.Contains(agreement.unanswered[0], "witness w-spec-down: did not answer: spec") {
+			t.Fatalf("agreement = %+v, err = %v; want w-spec-down skipped", agreement, err)
+		}
+	})
+
+	t.Run("a witness on another chain stops it even when its spec request then fails", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.genesisValidatorsRoot = "0x" + strings.Repeat("99", 32)
+		_, err := agree(t, specDown(t, other))
+		refused(t, err, "witness w-spec-down: genesis validators root is")
+	})
+
+	t.Run("a witness that disagrees stops it even when another is down", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.genesisValidatorsRoot = "0x" + strings.Repeat("99", 32)
+		_, err := agree(t, append([]BeaconWitness{downBeaconWitness(t)}, served(t, other)...)...)
+		refused(t, err, "witness w0: genesis validators root is")
+	})
+}
+
+// TestEthTrustRootFields_CoverEveryForkAndHeaderField fails when a fork is added
+// to ForkParameters, or a field to the beacon header, without being compared.
+func TestEthTrustRootFields_CoverEveryForkAndHeaderField(t *testing.T) {
+	compared := map[string]bool{}
+	for _, field := range (ethTrustRoot{forkParameters: &relayerclient.ForkParameters{}}).fields() {
+		compared[field.name] = true
+	}
+	want := func(name string) {
+		t.Helper()
+		if !compared[name] {
+			t.Errorf("no compared value is named %q", name)
+		}
+	}
+	// spaced is a field's JSON name with spaces, as the compared values name it.
+	spaced := func(field reflect.StructField) string {
+		return strings.ReplaceAll(strings.Split(field.Tag.Get("json"), ",")[0], "_", " ")
+	}
+
+	schedule := reflect.TypeFor[relayerclient.ForkParameters]()
+	for i := range schedule.NumField() {
+		field := schedule.Field(i)
+		if field.Type == reflect.TypeFor[relayerclient.Fork]() {
+			want(spaced(field) + " fork epoch")
+			want(spaced(field) + " fork version")
+			continue
+		}
+		want(spaced(field))
+	}
+	header := reflect.TypeFor[relayerclient.BeaconBlockHeader]()
+	for i := range header.NumField() {
+		want("checkpoint header " + spaced(header.Field(i)))
+	}
+}
+
+// wasmClientRecorder stands in for the transaction handler: it counts the
+// MsgCreateClient broadcasts CreateEthClient asks for. Any other method panics on
+// the nil embedded handler, which fails the test.
+type wasmClientRecorder struct {
+	TransactionHandler
+	created int
+}
+
+func (r *wasmClientRecorder) CreateWasmClient(context.Context, CosmosEndpoint, ibcexported.ClientState, ibcexported.ConsensusState, string) (string, error) {
+	r.created++
+	return "08-wasm-0", nil
+}
+
+// TestCreateEthClient_SendsNothingWhenAWitnessDisagrees is #599 LC-12 at the
+// level of the command: a witness that disagrees, or cannot confirm the primary's
+// checkpoint, stops CreateEthClient before MsgCreateClient is broadcast, and one
+// that is down is skipped. The agreeing case shows the stand-in nodes are
+// complete enough for the refusal to come from the witness.
+func TestCreateEthClient_SendsNothingWhenAWitnessDisagrees(t *testing.T) {
+	create := func(t *testing.T, witness BeaconWitness) (int, error) {
+		t.Helper()
+		recorder := &wasmClientRecorder{}
+		evm := EVMEndpoint{
+			Client:       rpcmock.NewEVMNode(t).Client(t),
+			BeaconAPIURL: serveEthTrustRoot(t, honestEthTrustRootNode()).URL(),
+		}
+		_, err := NewWorker(recorder, nil).CreateEthClient(t.Context(), CosmosEndpoint{}, evm, "client-0", "deadbeef",
+			[]BeaconWitness{witness})
+		return recorder.created, err
+	}
+	serving := func(t *testing.T, n ethTrustRootNode) BeaconWitness {
+		t.Helper()
+		return BeaconWitness{Name: "w0", URL: serveEthTrustRoot(t, n).URL()}
+	}
+	refusedBeforeBroadcast := func(t *testing.T, witness BeaconWitness, want string) {
+		t.Helper()
+		created, err := create(t, witness)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v; want the witness to refuse the trust root (%q)", err, want)
+		}
+		if created != 0 {
+			t.Fatalf("%d MsgCreateClient broadcast(s) after the refusal; want none", created)
+		}
+	}
+
+	t.Run("an agreeing witness lets the client be created", func(t *testing.T) {
+		created, err := create(t, serving(t, honestEthTrustRootNode()))
+		if err != nil || created != 1 {
+			t.Fatalf("created %d client(s), err = %v; want one and no error", created, err)
+		}
+	})
+
+	t.Run("a witness that is down leaves the configured beacon to create the client", func(t *testing.T) {
+		created, err := create(t, downBeaconWitness(t))
+		if err != nil || created != 1 {
+			t.Fatalf("created %d client(s), err = %v; want one and no error", created, err)
+		}
+	})
+
+	t.Run("a witness with another execution state root stops it before the broadcast", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.execution.stateRoot = "0x" + strings.Repeat("66", 32)
+		refusedBeforeBroadcast(t, serving(t, other), "witness w0: checkpoint execution state root is")
+	})
+
+	t.Run("a checkpoint off the witness's chain stops it before the broadcast", func(t *testing.T) {
+		other := honestEthTrustRootNode()
+		other.blockRoot = "0x" + strings.Repeat("cd", 32)
+		refusedBeforeBroadcast(t, serving(t, other), "witness w0: block root at slot 64 is")
+	})
+}
