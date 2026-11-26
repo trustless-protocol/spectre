@@ -248,11 +248,16 @@ For a production client:
    `--witness-rpc` for each RPC in your list of trusted RPCs, plus
    `--trusted-hash` and `--unbonding-period` if step 1 gave them. It logs the
    trust root it used (`[CreateCosmosClient] trust root:` and the `clientState:`
-   line). A `skipped witness` warning means that RPC confirmed nothing.
+   line). A `skipped witness` warning means that RPC confirmed nothing. On a
+   production deployment it then stops at `addClient`, which only governance
+   may call: register the address from its `SpectreClient deployed at` line as
+   in [Light-client provisioning](#light-client-provisioning).
 3. Have someone else compute the same values on their own node:
    `TENDERMINT_RPC_URL=<their node> ./relayer genesis --trusted-block H`,
-   with the same `--trusting-period` if one was given. The `TrustRoot` it prints
-   must equal what step 2 logged.
+   with the same `--trusting-period` if one was given. The `ChainID`, `Height`,
+   `BlockHash`, `ConsensusStateHash` and both periods of the `TrustRoot` it
+   prints must equal what step 2 logged; its other fields say how each run was
+   checked.
 4. Record those values with the launch and pass them to `ProductionVerify` as
    `PRODUCTION_LIGHT_CLIENTS`: `chainId` is `ChainID`, `trustedHeight` is
    `Height`, `consensusStateHash` is `ConsensusStateHash`, and the two periods
