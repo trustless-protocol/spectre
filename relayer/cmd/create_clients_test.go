@@ -5,10 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
 
+	tendermintClient "relayer/client"
+	"relayer/client/clienttest"
 	"relayer/rpcmock"
 	"relayer/services"
 	"relayer/transaction"
@@ -61,7 +64,7 @@ func TestCreateClientsCosmos_RefusesAConfigItCannotRecordInto(t *testing.T) {
 		t.Fatal("beacon URL empty — the earlier guard would abort and this fixture proves nothing")
 	}
 
-	_, err = runCreateClientsCosmos(zap.NewNop(), sel, configPath, "deadbeef")
+	_, err = runCreateClientsCosmos(zap.NewNop(), sel, configPath, "deadbeef", nil)
 	if err == nil {
 		t.Fatal("runCreateClientsCosmos succeeded; want a refusal before any client is created")
 	}
@@ -99,15 +102,7 @@ func TestDeployCosmosClientOnEth_ChecksTheModulesBeforeSpendingAnything(t *testi
 	}
 	run := func(t *testing.T, evmNode *rpcmock.EVMNode, cosmosNode *rpcmock.CosmosNode, c services.EVMContracts) error {
 		t.Helper()
-		cfg := &appConfig{HasCosmosToEth: true, CosmosToEthConfig: cosmosToEthConfig{EthRpcUrl: evmNode.URL()}}
-		deps := services.RelayDeps{
-			Cosmos: services.CosmosEndpoint{Client: cosmosNode.Client(t)},
-			EVM:    services.EVMEndpoint{Client: evmNode.Client(t), Contracts: c},
-			IDs:    services.ClientIDs{CosmosOnEVM: "client-0", EVMOnCosmos: "08-wasm-0"},
-		}
-		// A trusting period is passed so the unbonding-time query is not what fails.
-		_, err := deployCosmosClientOnEth(zap.NewNop(), cfg, "", "08-wasm-0", "2/3", 100, deps, deps.Cosmos.Client, &transaction.Handler{})
-		return err
+		return deployWithTrustRoot(t, evmNode, cosmosNode, c, tendermintClient.TrustRootCheck{})
 	}
 
 	t.Run("an unset misbehaviour module", func(t *testing.T) {
@@ -153,6 +148,107 @@ func TestDeployCosmosClientOnEth_ChecksTheModulesBeforeSpendingAnything(t *testi
 		}
 		if strings.Contains(err.Error(), "refusing to deploy") {
 			t.Fatalf("refused to deploy modules that are all deployed: %v", err)
+		}
+	})
+}
+
+// deployWithTrustRoot runs deployCosmosClientOnEth against the stand-in nodes. A
+// trusting period is passed so the unbonding-time query is not what fails.
+func deployWithTrustRoot(
+	t *testing.T,
+	evmNode *rpcmock.EVMNode,
+	cosmosNode *rpcmock.CosmosNode,
+	contracts services.EVMContracts,
+	trustRoot tendermintClient.TrustRootCheck,
+) error {
+	t.Helper()
+	cfg := &appConfig{HasCosmosToEth: true, CosmosToEthConfig: cosmosToEthConfig{EthRpcUrl: evmNode.URL()}}
+	deps := services.RelayDeps{
+		Cosmos: services.CosmosEndpoint{Client: cosmosNode.Client(t)},
+		EVM:    services.EVMEndpoint{Client: evmNode.Client(t), Contracts: contracts},
+		IDs:    services.ClientIDs{CosmosOnEVM: "client-0", EVMOnCosmos: "08-wasm-0"},
+	}
+	_, err := deployCosmosClientOnEth(
+		zap.NewNop(), cfg, "", "08-wasm-0", "2/3", 100, trustRoot, deps, deps.Cosmos.Client, &transaction.Handler{})
+	return err
+}
+
+// TestDeployCosmosClientOnEth_ChecksTheTrustRootBeforeSpendingAnything is #599 LC-12
+// at the command level: the trust-root check reaches the genesis fetch and stops the
+// deploy before any transaction is sent. The checks themselves are tested in
+// relayer/client (trust_root_test.go).
+func TestDeployCosmosClientOnEth_ChecksTheTrustRootBeforeSpendingAnything(t *testing.T) {
+	evmNode, cosmosNode := rpcmock.NewEVMNode(t), rpcmock.NewCosmosNode(t)
+	for _, a := range []common.Address{updateClientAddr, membershipAddr, misbehaviourAddr} {
+		evmNode.SetCode(a, deployedCode)
+	}
+	// A hash without the height it belongs to cannot be checked.
+	unusable := tendermintClient.TrustRootCheck{Hash: make([]byte, 32)}
+
+	err := deployWithTrustRoot(t, evmNode, cosmosNode, services.EVMContracts{
+		UpdateClient: updateClientAddr, Membership: membershipAddr, Misbehaviour: misbehaviourAddr,
+	}, unusable)
+
+	if err == nil || !strings.Contains(err.Error(), "a trusted hash needs the height it belongs to") {
+		t.Fatalf("error = %v; want the trust root check refused", err)
+	}
+	assertNothingSpent(t, evmNode, cosmosNode)
+}
+
+// TestDeployCosmosClientOnEth_SendsNothingWhenAWitnessDisagrees is #599 LC-12 at
+// the command level with real answers: the RPC in the config serves a block
+// signed by its validators, a witness that reports another chain's block stops
+// the deploy before any transaction is sent, and one that does not answer is
+// skipped.
+func TestDeployCosmosClientOnEth_SendsNothingWhenAWitnessDisagrees(t *testing.T) {
+	const chainID, height, unbonding = "trust-root-1", int64(10), 21 * 24 * time.Hour
+	real := clienttest.NewSignedChain(t, chainID, height, "real")
+	fake := clienttest.NewSignedChain(t, chainID, height, "fake")
+	// The agreeing run gets as far as signing the deploy, which an empty key stops,
+	// whatever the environment running the test holds.
+	t.Setenv("ETH_PRIVATE_KEY", "")
+
+	// deploy runs the command with one witness serving witnessChain, or answering
+	// nothing at all when witnessChain is nil.
+	deploy := func(t *testing.T, witnessChain *clienttest.SignedChain) (*rpcmock.EVMNode, error) {
+		t.Helper()
+		evmNode, cosmosNode, witnessNode := rpcmock.NewEVMNode(t), rpcmock.NewCosmosNode(t), rpcmock.NewCosmosNode(t)
+		for _, a := range []common.Address{updateClientAddr, membershipAddr, misbehaviourAddr} {
+			evmNode.SetCode(a, deployedCode)
+		}
+		clienttest.ServeSignedChain(cosmosNode, real, unbonding)
+		if witnessChain != nil {
+			clienttest.ServeSignedChain(witnessNode, *witnessChain, unbonding)
+		}
+		check := tendermintClient.TrustRootCheck{Witnesses: []tendermintClient.TrustRootWitness{
+			{Name: "w0", Client: witnessNode.Client(t)},
+		}}
+		return evmNode, deployWithTrustRoot(t, evmNode, cosmosNode, services.EVMContracts{
+			UpdateClient: updateClientAddr, Membership: membershipAddr, Misbehaviour: misbehaviourAddr,
+		}, check)
+	}
+
+	t.Run("an agreeing witness lets the deploy reach signing", func(t *testing.T) {
+		_, err := deploy(t, &real)
+		if err == nil || !strings.Contains(err.Error(), "private key") {
+			t.Fatalf("error = %v; want the deploy past the trust root, stopped at its signing key", err)
+		}
+	})
+
+	t.Run("a witness that does not answer is skipped, and the deploy reaches signing", func(t *testing.T) {
+		_, err := deploy(t, nil)
+		if err == nil || !strings.Contains(err.Error(), "private key") {
+			t.Fatalf("error = %v; want the deploy past the trust root, stopped at its signing key", err)
+		}
+	})
+
+	t.Run("a witness on another chain stops it before any transaction", func(t *testing.T) {
+		evmNode, err := deploy(t, &fake)
+		if err == nil || !strings.Contains(err.Error(), "witness w0: header hashes to") {
+			t.Fatalf("error = %v; want the witness to refuse the trust root", err)
+		}
+		if sent := evmNode.SentRawTxs(); len(sent) != 0 {
+			t.Fatalf("%d transaction(s) were sent after the refusal; want none", len(sent))
 		}
 	})
 }

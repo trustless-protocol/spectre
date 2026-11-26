@@ -24,10 +24,11 @@ canonical-block view used to decide when that assertion can enter or advance in
 the feed. The attestor re-reads assertion status at finalized L1 once that
 snapshot reaches the assertion's creation block. Opt-in early ingestion also
 rebuilds the complete unfinalized L1 window and withdraws orphaned assertions.
-Consequently, an untrusted Nitro endpoint cannot fabricate an assertion-backed
-root; it can delay, suppress, or reject an otherwise valid assertion by
-misreporting its head or canonical view, which is a liveness failure rather
-than a new L1 commitment.
+Consequently, an untrusted Nitro endpoint cannot put a fabricated
+assertion-backed root in the feed; it can delay, suppress, or reject an
+otherwise valid assertion by misreporting its head or canonical view, which is
+a liveness failure rather than a new L1 commitment. Signing is different: see
+below.
 
 `source="derived"` is deliberately different and mirrors OP's configured-head
 feed: its root is read directly from Nitro. `attestation_head="unsafe"` trusts
@@ -37,10 +38,14 @@ must contain only RollupCore-backed assertions.
 
 The L2 client does not verify the chain-specific assertion itself. It accepts a
 canonical L2 execution header only with this daemon's Ed25519 signature and
-verifies the router account proof against the signed header state root. Thus
-`source` and `attestation_head` govern what this daemon will sign; the
-permissionless Cosmos transaction sender cannot fabricate the signed block
-identity. See `docs/runbooks/L2_CLIENTS.md` for the exact signature format.
+verifies the router account proof against the signed header state root.
+Signing does not read the feed: `VerifyStateRoot` signs any block at or below
+the configured `attestation_head` whose state root, and block hash when given,
+match what the configured Nitro endpoint returns. That endpoint is therefore
+fully trusted for what this daemon signs; `source` and `disable_derived_roots`
+shape only the feed. The permissionless Cosmos transaction sender cannot
+fabricate the signed block identity. See `docs/runbooks/L2_CLIENTS.md` for the
+exact signature format.
 
 ## gRPC API
 

@@ -62,8 +62,8 @@ type cosmosClientDeps struct {
 
 const cosmosCatchUpSafetySlots uint64 = 3
 
-func (w *Worker) CreateCosmosClient(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, ids ClientIDs, proofType string, trustingPeriod uint32, trustedBlock int64, trustLevel string, clockDrift uint32) (common.Address, error) {
-	genesis, err := relayerclient.GetGenesis(cosmos.CosmosClient(), trustedBlock, trustingPeriod, trustLevel, proofType, clockDrift)
+func (w *Worker) CreateCosmosClient(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, ids ClientIDs, proofType string, trustingPeriod uint32, trustRoot relayerclient.TrustRootCheck, trustLevel string, clockDrift uint32) (common.Address, error) {
+	genesis, err := relayerclient.GetGenesis(cosmos.CosmosClient(), trustRoot, trustingPeriod, trustLevel, proofType, clockDrift)
 	if err != nil {
 		return common.Address{}, fmt.Errorf("failed to get genesis: %w", err)
 	}
@@ -75,6 +75,13 @@ func (w *Worker) CreateCosmosClient(stdCtx context.Context, cosmos CosmosEndpoin
 		clientState.ChainId, clientState.TrustLevel.Numerator, clientState.TrustLevel.Denominator,
 		clientState.LatestHeight.RevisionNumber, clientState.LatestHeight.RevisionHeight,
 		clientState.TrustingPeriod, clientState.UnbondingPeriod, clientState.IsFrozen)
+	// The values ProductionVerify checks the deployed client against (#599 LC-12).
+	root := genesis.TrustRoot
+	log.Printf("[CreateCosmosClient] trust root: chainId=%s height=%d blockHash=%s consensusStateHash=%s pinned=%v witnesses=%d",
+		root.ChainID, root.Height, root.BlockHash, root.ConsensusStateHash, root.Pinned, root.Witnesses)
+	for _, warning := range root.Warnings() {
+		log.Printf("WARN [CreateCosmosClient] %s", warning)
+	}
 
 	clientStateEncoded, err := relayerclient.EncodeClientState(clientState)
 	if err != nil {
@@ -652,7 +659,7 @@ func (w *Worker) buildCosmosClientUpdateMsg(stdCtx context.Context, ctx cosmosCl
 	return result, nil
 }
 
-func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, counterpartyClientID string, checksum string) (string, error) {
+func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, counterpartyClientID string, checksum string, witnesses []BeaconWitness) (string, error) {
 	beaconAPIURL := evm.BeaconAPIURL
 	if beaconAPIURL == "" {
 		return "", fmt.Errorf("beacon API URL is not configured")
@@ -828,9 +835,32 @@ func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, 
 		return "", fmt.Errorf("no light client updates returned for period %d", latestPeriod)
 	}
 
+	if lightClientUpdates[0].NextSyncCommittee == nil {
+		return "", fmt.Errorf("the light client update for period %d carries no next sync committee", latestPeriod)
+	}
 	nextSyncCommittee, err := lightClientUpdates[0].NextSyncCommittee.ToSummarizedSyncCommittee()
 	if err != nil {
 		return "", fmt.Errorf("failed to hash pubkeys for NextSyncCommittee: %w", err)
+	}
+
+	// Everything above came from one beacon node; the client will trust all of it
+	// (#599 LC-12). Nothing is broadcast if a witness reports otherwise.
+	primary := ethTrustRoot{
+		genesisTime:                  genesis.GenesisTime,
+		genesisValidatorsRoot:        genesis.GenesisValidatorsRoot,
+		forkParameters:               forkParameters,
+		secondsPerSlot:               spec.SecondsPerSlot,
+		slotsPerEpoch:                spec.SlotsPerEpoch,
+		epochsPerSyncCommitteePeriod: spec.EpochsPerSyncCommitteePeriod,
+		syncCommitteeSize:            spec.SyncCommitteeSize,
+		checkpointSlot:               checkpointSlot,
+		checkpointRoot:               blockRoot,
+		checkpointHeader:             bootstrap.Data.Header,
+		currentSyncCommittee:         *currentSyncCommittee,
+		nextSyncCommittee:            *nextSyncCommittee,
+	}
+	if _, err := checkEthTrustRootWitnesses(stdCtx, witnesses, primary, latestPeriod); err != nil {
+		return "", err
 	}
 
 	consensusState := relayerclient.EthereumConsensusState{

@@ -43,6 +43,7 @@ WORKDIR /config
 
 ENV ATTESTOR_CONFIG=/config/config.json \
     ATTESTOR_GRPC_LISTEN_ADDRESS=0.0.0.0:50051 \
+    ATTESTOR_GRPC_ALLOW_NON_LOOPBACK=true \
     ATTESTOR_METRICS_LISTEN_ADDRESS=0.0.0.0:9090 \
     ATTESTOR_STATE_PATH=/var/lib/spectre/attestor/attested-roots.json
 

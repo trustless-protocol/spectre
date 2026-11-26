@@ -9,8 +9,10 @@ configuration after deployment.
 
 - [Running the scripts](#running-the-scripts)
 - [Governance requirements](#governance-requirements)
+  - [Cancelling a scheduled upgrade](#cancelling-a-scheduled-upgrade)
 - [Escrow launch gate](#escrow-launch-gate)
 - [Light-client provisioning](#light-client-provisioning)
+  - [Pinning the trust root](#pinning-the-trust-root)
   - [Governed client migration](#governed-client-migration)
   - [Migrating the Ethereum 08-wasm client on Cosmos](#migrating-the-ethereum-08-wasm-client-on-cosmos)
 - [Relayer port allowlist](#relayer-port-allowlist)
@@ -30,7 +32,7 @@ forge script scripts/ProductionVerify.s.sol:ProductionVerify --rpc-url <rpc>
 
 | Script | Variables it reads |
 |---|---|
-| Both | `GOVERNANCE_ADMIN`, `BOOTSTRAP_ACCOUNT`, `RELAYER_ACCOUNT`, `PAUSER_1`, `PAUSER_2`, `UNPAUSER_ACCOUNT`, `UPGRADER_ACCOUNT`, `RATE_LIMITER_ACCOUNT`, `MISBEHAVIOUR_WATCHER`, `SECURITY_DELAY`, `PRODUCTION_ESCROW_CONFIG`, `VERIFIER_N4` to `VERIFIER_N128` |
+| Both | `GOVERNANCE_ADMIN`, `BOOTSTRAP_ACCOUNT`, `RELAYER_ACCOUNT`, `PAUSER_1`, `PAUSER_2`, `UNPAUSER_ACCOUNT`, `UPGRADER_ACCOUNT`, `RATE_LIMITER_ACCOUNT`, `MISBEHAVIOUR_WATCHER`, `SECURITY_DELAY`, `PRODUCTION_ESCROW_CONFIG`, `VERIFIER_N4` to `VERIFIER_N128`, and the optional `UPGRADE_GUARDIAN_ACCOUNT` |
 | `ProductionVerify` only | `ACCESS_MANAGER`, `ICS26_ROUTER`, `ICS20_TRANSFER`, `SIGNATURE_VERIFIER` (the addresses the deployment returned), and the optional `PRODUCTION_LIGHT_CLIENTS` |
 
 The scripts are the reference for each variable's format and for which ones are optional; this
@@ -45,8 +47,55 @@ execution delay of zero by design, so the governance timelock is what protects
 role and selector changes made by the administrator.
 
 The `UPGRADER_ACCOUNT`, `UNPAUSER_ACCOUNT`, and `ID_CUSTOMIZER_ROLE` use the
-AccessManager delay. The relayer, pausers, and misbehaviour watcher are
-immediate operational roles.
+AccessManager delay. The relayer, pausers, misbehaviour watcher and upgrade
+guardian are immediate operational roles.
+
+### Cancelling a scheduled upgrade
+
+`UPGRADER_ROLE` covers `upgradeToAndCall` on the router and on ICS20Transfer,
+`upgradeEscrowTo`, `upgradeIBCERC20To` and `SignatureVerifier.setBucket`. The
+upgrader schedules each call in the AccessManager, and the call can execute only
+once `SECURITY_DELAY` has passed. The delay is useful only if someone can stop
+the call while it waits. Governance could, as `ADMIN_ROLE`, but it acts through
+its own timelock, which is at least as long: a cancel it schedules becomes
+executable only after the upgrade does.
+
+`UPGRADE_GUARDIAN_ACCOUNT` is optional. When it is set, `ProductionDeploy` makes
+`UPGRADE_GUARDIAN_ROLE` (role id 10) the guardian of `UPGRADER_ROLE` and grants
+it to that account with no delay. The guardian can cancel a scheduled
+`UPGRADER_ROLE` call at once, but it cannot schedule or execute one, so a
+compromised guardian can hold an upgrade back but never push one through.
+The guardian may be one of the two pausers, and must differ from every other
+account: as the unpauser, one key could reopen a bridge paused for an exploit
+and cancel the upgrade that fixes it. Governance stays the admin of both roles
+and can replace the guardian. When it is empty, there is no guardian: only
+governance can cancel, through its timelock. `ProductionVerify` checks the deployment against the variable: set,
+the guardian assignment and the grant; empty, that `ADMIN_ROLE` is still the
+guardian.
+
+The guardian helps only if someone watches what is scheduled. Every scheduled
+call emits `OperationScheduled` from the AccessManager:
+
+```bash
+cast logs --rpc-url <rpc> --address <access manager> --from-block <deployment block> \
+  'OperationScheduled(bytes32 indexed operationId, uint32 indexed nonce, uint48 schedule, address caller, address target, bytes data)'
+```
+
+Compare each one with the changes governance approved. To cancel one that is not
+on the list, send its `caller`, `target` and `data` from the guardian account
+(without a guardian, governance sends the same call through its timelock):
+
+```bash
+cast send --rpc-url <rpc> <access manager> 'cancel(address,address,bytes)' <caller> <target> <data>
+```
+
+The upgrader can schedule the same call again at once, so keep watching and
+cancelling until governance has revoked its `UPGRADER_ROLE`.
+
+To add a guardian to a running deployment, governance makes two AccessManager
+calls through its timelock: `setRoleGuardian(9, 10)` (`UPGRADER_ROLE`,
+`UPGRADE_GUARDIAN_ROLE`) and `grantRole(10, <guardian>, 0)`. From then on, set
+`UPGRADE_GUARDIAN_ACCOUNT` to that account when running `ProductionVerify`.
 
 ## Escrow launch gate
 
@@ -138,13 +187,104 @@ front ends and relayer configurations must use the launch ids listed in
 `getClient` and `getCounterparty`.
 
 Once the launch clients are registered, re-run `ProductionVerify.s.sol` with
-`PRODUCTION_LIGHT_CLIENTS='{"lightClients":["0x..", ..]}'`: one light-client
-address per id in `PRODUCTION_ESCROW_CONFIG` `.clients`, in the same order.
+`PRODUCTION_LIGHT_CLIENTS`: one entry per id in `PRODUCTION_ESCROW_CONFIG`
+`.clients`, in the same order, each holding the client's address and the trust
+root it was created from (see [Pinning the trust root](#pinning-the-trust-root)):
+
+```json
+{"lightClients":[{"address":"0x…","chainId":"cosmoshub-4","trustedHeight":1234,
+  "consensusStateHash":"0x…","trustingPeriod":1209600,"unbondingPeriod":1814400}]}
+```
+
 Verification then requires `getClient(<launch id>)` to return exactly that
-address, so a launch id registered to any other contract fails. The variable is
-optional because the clients do not exist when the bootstrap is first verified;
-when it is unset the script logs that registration was not verified and passes,
-so a pass without it says nothing about the launch clients.
+address, so a launch id registered to any other contract fails. It also reads
+the client: its chain id and both periods must match, it must not be frozen, and
+`getConsensusStateHash(trustedHeight)` must equal `consensusStateHash`. That hash
+covers the trusted header's app hash, time and next validators hash, which the
+client's first pinned validator set is bound to, so a client created from any
+other block fails. Consensus states are never deleted, so the check still holds
+after the relayer has updated the client. The variable is optional because the
+clients do not exist when the bootstrap is first verified; when it is unset the
+script logs that registration was not verified and passes, so a pass without it
+says nothing about the launch clients.
+
+### Pinning the trust root
+
+A `SpectreClient` trusts the validator set of the block it is created from for
+as long as it lives. Every later update is proven against that set, and
+misbehaviour is judged against it too, so a client created from a fake chain can
+never be frozen by the real one. Check that block before the client exists.
+
+`./relayer create-clients-eth` and `./relayer genesis` take the same flags:
+
+| Flag | Effect |
+|---|---|
+| `--trusted-block H` | Trust the block at height `H`, which every witness that answers must hold. Default: the latest height that the RPC and every answering witness can serve. |
+| `--trusted-hash 0x…` | Optional. Refuse unless the header at `H` has this hash. Needs `--trusted-block`. |
+| `--unbonding-period S` | Refuse unless the chain's staking unbonding period is `S` seconds. The hash does not cover it. |
+| `--witness-rpc URL` | Repeatable. Refuse if this RPC reports another header hash or unbonding period. An RPC that is down is skipped with a warning. |
+
+The relayer also checks that the header is the one it asked for and that more
+than 2/3 of its own validator set signed it. A check that fails stops the command
+before any transaction is sent. A witness that disagrees stops it as well: there
+is no majority vote, because agreement means something only when the sources are
+independent, which the relayer cannot check. A witness that is down is skipped
+with a warning, so the command still runs when only the RPC in `config.json`
+answers. A witness that answers but cannot serve the trusted block stops the
+command, even for a height given with `--trusted-block`: that height may have
+been read off the RPC in `config.json`. Without `--trusted-block`, a witness more
+than 100 blocks behind that RPC also stops the command. When neither
+`--trusted-hash` nor a witness confirms the block, as on a devnet without these
+flags, the command logs that the trust root was not cross-checked; when only
+`--trusted-hash` does and `--unbonding-period` is not given, that the unbonding
+period was not.
+
+For a production client:
+
+1. Choose a recent height `H` that every witness holds, a few blocks below
+   their latest block. Optionally, get its block hash and the staking
+   unbonding period from a source that does not depend on the RPC in
+   `config.json`, such as a validator operator.
+2. Run `./relayer create-clients-eth` with `--trusted-block` and one
+   `--witness-rpc` for each RPC in your list of trusted RPCs, plus
+   `--trusted-hash` and `--unbonding-period` if step 1 gave them. It logs the
+   trust root it used (`[CreateCosmosClient] trust root:` and the `clientState:`
+   line). A `skipped witness` warning means that RPC confirmed nothing. On a
+   production deployment it then stops at `addClient`, which only governance
+   may call: register the address from its `SpectreClient deployed at` line as
+   in [Light-client provisioning](#light-client-provisioning).
+3. Have someone else compute the same values on their own node:
+   `TENDERMINT_RPC_URL=<their node> ./relayer genesis --trusted-block H`,
+   with the same `--trusting-period` if one was given. The `ChainID`, `Height`,
+   `BlockHash`, `ConsensusStateHash` and both periods of the `TrustRoot` it
+   prints must equal what step 2 logged; its other fields say how each run was
+   checked.
+4. Record those values with the launch and pass them to `ProductionVerify` as
+   `PRODUCTION_LIGHT_CLIENTS`: `chainId` is `ChainID`, `trustedHeight` is
+   `Height`, `consensusStateHash` is `ConsensusStateHash`, and the two periods
+   are `TrustingPeriod` and `UnbondingPeriod`.
+
+#### The Ethereum client on Cosmos
+
+`./relayer create-clients-cosmos` builds the Ethereum client from one beacon
+API: the genesis, the fork schedule, a finalized checkpoint with its sync
+committee, and the next sync committee from a light client update. The client
+stores both committees as given and trusts what they sign. `--witness-beacon URL`
+(repeatable) refuses if a witness reports another genesis, fork
+schedule, block root at the checkpoint slot, checkpoint header (with the
+execution block's hash, state root, timestamp and number), or current or next
+sync committee. A witness that disagrees stops the command before
+`MsgCreateClient` is sent, and one that does not serve its genesis or spec is
+skipped with a warning. The beacon node in the config chooses the checkpoint, so
+a witness that cannot serve its block root, bootstrap or light client update
+stops the command too. When no witness confirms the trust root, the command
+logs that it was not cross-checked.
+
+This client has no out-of-band pin yet. Pinning the checkpoint root would bind
+the current committee but not the next one, which comes from a light client
+update: binding it needs that update's sync aggregate signature verified, and
+the relayer does not do that. Until it does, pass the beacon nodes of your list
+of trusted endpoints as `--witness-beacon`.
 
 ### Governed client migration
 
