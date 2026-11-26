@@ -25,7 +25,6 @@ import { DeployAccessManagerWithRoles } from "scripts/deployments/DeployAccessMa
 import { ProductionConfigLib } from "scripts/deployments/ProductionConfigLib.sol";
 import { IBCRolesLib } from "contracts/shared/access/IBCRolesLib.sol";
 import { IBCIdentifiers } from "contracts/shared/access/IBCIdentifiers.sol";
-import { IGroth16Verifier } from "contracts/light-clients/spectre/interfaces/IGroth16Verifier.sol";
 import { IRateLimit } from "contracts/apps/ics20/interfaces/IRateLimit.sol";
 
 /// @dev GOVERNANCE_ADMIN must be an OpenZeppelin TimelockController (or a
@@ -111,13 +110,12 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         // AccessManager is the immutable verifier owner. Initial bucket setup is
         // executed through the manager while bootstrap is still its admin.
         SignatureVerifier signatureVerifier = new SignatureVerifier(address(accessManager));
-        bytes4 verifierSelector = IGroth16Verifier.verifyProof.selector;
-        _registerBucket(accessManager, signatureVerifier, 4, verifierN4, verifierSelector);
-        _registerBucket(accessManager, signatureVerifier, 8, verifierN8, verifierSelector);
-        _registerBucket(accessManager, signatureVerifier, 16, verifierN16, verifierSelector);
-        _registerBucket(accessManager, signatureVerifier, 32, verifierN32, verifierSelector);
-        _registerBucket(accessManager, signatureVerifier, 64, verifierN64, verifierSelector);
-        _registerBucket(accessManager, signatureVerifier, 128, verifierN128, verifierSelector);
+        _registerBucket(accessManager, signatureVerifier, 4, verifierN4);
+        _registerBucket(accessManager, signatureVerifier, 8, verifierN8);
+        _registerBucket(accessManager, signatureVerifier, 16, verifierN16);
+        _registerBucket(accessManager, signatureVerifier, 32, verifierN32);
+        _registerBucket(accessManager, signatureVerifier, 64, verifierN64);
+        _registerBucket(accessManager, signatureVerifier, 128, verifierN128);
 
         address membership = address(new Membership());
         address updateClient = address(new UpdateClient(address(signatureVerifier)));
@@ -234,13 +232,12 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         AccessManager accessManager,
         SignatureVerifier signatureVerifier,
         uint16 bucket,
-        address verifier,
-        bytes4 selector
+        address verifier
     )
         internal
     {
         accessManager.execute(
-            address(signatureVerifier), abi.encodeCall(SignatureVerifier.setBucket, (bucket, verifier, selector))
+            address(signatureVerifier), abi.encodeCall(SignatureVerifier.setBucket, (bucket, verifier))
         );
     }
 }
