@@ -321,6 +321,9 @@ func buildL2ToCosmosModule(logger *zap.Logger, cfg l2ToCosmosConfig, txHandler s
 		// And it stops looking up the sends from apps outside allowed_ports,
 		// which stay outstanding for good once nothing relays or times them out.
 		WithPortCheck(sourcePortCheck(timeoutReturn.svc)).
+		// Shared with the cosmos->l2 Cosmos source, whose ack leg probes the same
+		// router commitments.
+		WithRefusedSends(timeoutReturn.svc.BatchBuilder.RefusedSends).
 		// Reconcile against what Cosmos already records, so a packet another
 		// relayer settled is not proven a second time.
 		WithCosmosPacketState(l2rollup.NewCosmosPacketState(svcCtx)).

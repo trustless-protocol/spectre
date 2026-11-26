@@ -23,9 +23,6 @@ type flushState struct {
 	// next pass continues after it. See services.CosmosCommitmentWindow.
 	ackCursor uint64
 	span      relayerclient.LogSpan
-	// refused holds the outstanding sends from apps outside allowed_ports, so
-	// a pass does not resolve their logs again (#611).
-	refused evmflush.RefusedSends
 }
 
 // flushQueryTimeout bounds one enumeration pass, for the same reason the Cosmos
@@ -108,7 +105,10 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 	if err != nil {
 		return nil, err
 	}
-	s.flush.refused.Prune(lo, hi, slots)
+	// The sends from apps outside allowed_ports are remembered in the
+	// BatchBuilder, shared with the Cosmos source's ack leg (#611).
+	refused := s.bb.RefusedSends
+	refused.Prune(clientID, lo, hi, evmflush.SequencesOf(slots))
 	// The cursor moves only once the probe has answered -- a failed probe leaves
 	// the window to the next pass -- and only as far as the lookups got: a pass
 	// that runs out of budget resumes at the first send it did not resolve.
@@ -116,7 +116,7 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 	hold := -1 // a send the pass refused to handle (it could not be tracked), or -1
 	var events []chain.Event
 	for i, slot := range slots {
-		if s.flush.refused.Known(slot) {
+		if refused.Known(clientID, slot.Sequence, slot.Value) {
 			continue // refused on an earlier pass, and still the same packet
 		}
 		// The slot's value says WHICH packet this sequence names; SendLog
@@ -143,7 +143,7 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 		// skip it before SendLog. It is not handed to the module either, which
 		// would only refuse it again and log it every pass.
 		if err := s.bb.CheckSourcePorts(pkt); err != nil {
-			s.flush.refused.Remember(slot)
+			refused.Remember(clientID, slot.Sequence, slot.Value)
 			s.logger.Printf("[eth->cosmos Flush] send seq=%d ignored: %v; not looked up again while it stays outstanding",
 				slot.Sequence, err)
 			continue

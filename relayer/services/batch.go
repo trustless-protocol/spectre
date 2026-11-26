@@ -130,6 +130,11 @@ type BatchBuilder struct {
 	// the constructors and by the Services constructors before any goroutine
 	// starts, and only read after that.
 	ports PortAllowlist
+	// RefusedSends is shared by every source of this BatchBuilder's Services:
+	// the send leg that learns a send is refused and the ack leg that probes the
+	// same commitments both read it. It locks itself.
+	RefusedSends *RefusedSends
+
 	// refusedNoted holds the timeout records allowedDue has already reported,
 	// so each is logged once rather than every scan. Guarded by refusedMtx.
 	refusedMtx   sync.Mutex
@@ -191,6 +196,7 @@ func NewBatchBuilder() *BatchBuilder {
 		cosmosInFlight: map[uint64]int{},
 		ethInFlight:    map[uint64]int{},
 		ports:          DefaultPortAllowlist(),
+		RefusedSends:   &RefusedSends{},
 	}
 }
 
@@ -233,6 +239,7 @@ func NewPersistentBatchBuilder(stateDir string) (*BatchBuilder, error) {
 		cosmosInFlight:    map[uint64]int{},
 		ethInFlight:       map[uint64]int{},
 		ports:             DefaultPortAllowlist(),
+		RefusedSends:      &RefusedSends{},
 	}, nil
 }
 

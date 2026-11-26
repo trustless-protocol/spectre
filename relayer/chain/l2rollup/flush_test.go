@@ -423,7 +423,7 @@ func TestUnrelayedPackets_RemembersSendsOutsideAllowedPorts(t *testing.T) {
 
 	node.SetStorage(l2FlushRouter, services.EthIBCStorageKey(services.EthPath(l2FlushClient, 2, services.EthPathCommitment)), ethcommon.Hash{})
 	pass()
-	if got := src.flush.refused.Len(); got != 0 {
+	if got := src.refusedSends().Len(); got != 0 {
 		t.Fatalf("remembered %d refused send(s) after its commitment was cleared, want 0", got)
 	}
 }

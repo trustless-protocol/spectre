@@ -569,7 +569,7 @@ func TestUnrelayedPackets_SendsOutsideAllowedPorts(t *testing.T) {
 	// does the entry.
 	node.SetStorage(flushRouter, services.EthIBCStorageKey(services.EthPath(flushCosmosOnEVM, 2, services.EthPathCommitment)), ethcommon.Hash{})
 	pass()
-	if got := s.flush.refused.Len(); got != 1 {
+	if got := s.bb.RefusedSends.Len(); got != 1 {
 		t.Fatalf("remembered %d refused send(s) after one was cleared, want 1", got)
 	}
 }

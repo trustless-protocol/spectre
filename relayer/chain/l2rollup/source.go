@@ -132,6 +132,10 @@ type Source struct {
 	// WithPortCheck. nil means every send is looked up on every pass.
 	portCheck func(packet []byte) error
 
+	// refused remembers the sends portCheck refused; see WithRefusedSends.
+	// Set at construction, or on the flush goroutine's first pass.
+	refused *services.RefusedSends
+
 	// logScanChunk caps the block span of a single eth_getLogs. 0 means "one call
 	// for the whole range", which is what every provider that does not cap the span
 	// wants. Providers that do cap it vary by three orders of magnitude (Alchemy's
@@ -257,6 +261,23 @@ func (s *Source) WithPendingTracker(track func(packet []byte, height uint64) boo
 func (s *Source) WithPortCheck(check func(packet []byte) error) *Source {
 	s.portCheck = check
 	return s
+}
+
+// WithRefusedSends shares the set of refused sends with the other sources of
+// the same Services, so the Cosmos source's ack leg, which probes this L2
+// router's commitments too, skips what this source found refused (#611).
+func (s *Source) WithRefusedSends(refused *services.RefusedSends) *Source {
+	s.refused = refused
+	return s
+}
+
+// refusedSends returns the shared set, or a private one when none was given.
+// Called only from the flush goroutine.
+func (s *Source) refusedSends() *services.RefusedSends {
+	if s.refused == nil {
+		s.refused = &services.RefusedSends{}
+	}
+	return s.refused
 }
 
 func (s *Source) WithLogScanChunk(n uint64) *Source {
