@@ -588,6 +588,18 @@ mod test {
         anchor
             .verify(&update_2, &update_1, TestBlsVerifier)
             .unwrap();
+
+        // The rule asks for the same supermajority on each update as every other.
+        let minority = with_committee(
+            &chain,
+            [finalized_slot, attested_slot + 1],
+            chain.committee(),
+            5,
+        );
+        assert_eq!(
+            anchor.verify(&update_1, &minority, TestBlsVerifier),
+            Err(EthereumIBCError::NotEnoughSignatures)
+        );
     }
 
     #[test]
@@ -619,6 +631,9 @@ mod test {
         anchor
             .verify(&update_1, &update_2, TestBlsVerifier)
             .unwrap();
+        anchor
+            .verify(&update_2, &update_1, TestBlsVerifier)
+            .unwrap();
     }
 
     #[test]
@@ -641,8 +656,17 @@ mod test {
             6,
         );
 
+        // Each one passes header verification and stores its own next committee for period 1.
+        assert_ne!(
+            anchor.stored(&update_1).1.next_sync_committee,
+            anchor.stored(&update_2).1.next_sync_committee
+        );
+
         anchor
             .verify(&update_1, &update_2, TestBlsVerifier)
+            .unwrap();
+        anchor
+            .verify(&update_2, &update_1, TestBlsVerifier)
             .unwrap();
     }
 
@@ -714,6 +738,65 @@ mod test {
                 update_1.finalized_header.beacon.tree_hash_root()
             ))
         );
+    }
+
+    #[test]
+    fn next_sync_committees_from_two_periods_are_not_misbehaviour() {
+        let chain = SyntheticChain::new();
+        let anchor = Anchor::for_period_1(&chain);
+        // Each pair is honest evidence with different committees: one update finalizes or is
+        // attested in a period the other three slots are not in. Both orders are checked, so each
+        // of the four slots is the odd one out once.
+        let pairs = [
+            // A fork that finalized past the period 1 start, and one that split before it and
+            // finalized in period 0, both attested in period 1.
+            (
+                with_committee(
+                    &chain,
+                    [PERIOD_END_SLOT + 100, PERIOD_END_SLOT + 164],
+                    chain.committee(),
+                    COMMITTEE_SIZE,
+                ),
+                with_committee(
+                    &chain,
+                    [PERIOD_END_SLOT - 50, PERIOD_END_SLOT + 10],
+                    chain.next_committee(),
+                    COMMITTEE_SIZE,
+                ),
+            ),
+            // Both finalized in period 0, one attested in period 1 and proving the committee of
+            // period 2, one attested at the last slot of period 0 and proving that of period 1.
+            (
+                with_committee(
+                    &chain,
+                    [PERIOD_END_SLOT - 50, PERIOD_END_SLOT + 10],
+                    chain.committee(),
+                    COMMITTEE_SIZE,
+                ),
+                with_committee(
+                    &chain,
+                    [PERIOD_END_SLOT - 92, PERIOD_END_SLOT - 1],
+                    chain.next_committee(),
+                    COMMITTEE_SIZE,
+                ),
+            ),
+        ];
+
+        for (update_1, update_2) in &pairs {
+            // Each one passes header verification on its own.
+            anchor.stored(update_1);
+            anchor.stored(update_2);
+
+            for (first, second) in [(update_1, update_2), (update_2, update_1)] {
+                assert_eq!(
+                    anchor.verify(first, second, TestBlsVerifier),
+                    Err(EthereumIBCError::MisbehaviourSlotMismatch(
+                        first.finalized_header.beacon.slot,
+                        second.finalized_header.beacon.slot,
+                    ))
+                );
+            }
+        }
     }
 
     #[test]
