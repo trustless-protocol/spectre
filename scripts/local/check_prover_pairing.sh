@@ -135,7 +135,7 @@ if [ -n "$RPC" ] && [ -n "$BUCKETS" ]; then
                 problem "n${N}: out/ was not compiled from the current $src_key (source keccak256 ${have:0:12}... vs recorded ${built:-none}), so the bytecode comparison would be against another build. Run: forge build"
                 continue
             fi
-            verifier=$(cast call "$SIG_VERIFIER" "buckets(uint16)(address,bytes4)" "$N" --rpc-url "$RPC" 2>/dev/null | head -1 || true)
+            verifier=$(cast call "$SIG_VERIFIER" "buckets(uint16)(address)" "$N" --rpc-url "$RPC" 2>/dev/null | head -1 || true)
             if [ -z "$verifier" ] || [ "$verifier" = 0x0000000000000000000000000000000000000000 ]; then
                 problem "n${N}: SignatureVerifier $SIG_VERIFIER has no bucket $N registered on $RPC"
                 continue

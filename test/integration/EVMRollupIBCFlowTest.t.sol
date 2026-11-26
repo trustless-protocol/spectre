@@ -200,7 +200,7 @@ contract EVMRollupIBCFlowTest is Test, DeployAccessManagerWithRoles {
 
         SignatureVerifier signatureVerifier = new SignatureVerifier(address(this));
         Groth16Verifier_N4 verifierN4 = new Groth16Verifier_N4();
-        signatureVerifier.setBucket(4, address(verifierN4), Groth16Verifier_N4.verifyProof.selector);
+        signatureVerifier.setBucket(4, address(verifierN4));
 
         Membership membership = new Membership();
         UpdateClient updateClient = new UpdateClient(address(signatureVerifier));
@@ -220,10 +220,9 @@ contract EVMRollupIBCFlowTest is Test, DeployAccessManagerWithRoles {
         );
         spectreClient.grantRole(PROOF_SUBMITTER_ROLE, address(core.router));
 
-        (address bucketVerifier, bytes4 bucketSelector) = signatureVerifier.buckets(4);
+        address bucketVerifier = signatureVerifier.buckets(4);
         bytes32 misbehaviourSubmitterRole = spectreClient.MISBEHAVIOUR_SUBMITTER_ROLE();
         assertEq(bucketVerifier, address(verifierN4));
-        assertEq(bucketSelector, Groth16Verifier_N4.verifyProof.selector);
         assertTrue(spectreClient.hasRole(PROOF_SUBMITTER_ROLE, address(core.router)));
         assertTrue(spectreClient.hasRole(DEFAULT_ADMIN_ROLE, address(this)));
         assertTrue(spectreClient.hasRole(misbehaviourSubmitterRole, address(this)));

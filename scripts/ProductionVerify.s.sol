@@ -82,7 +82,6 @@ contract ProductionVerify is Script {
         );
         ProductionConfigLib.requireDistinct(principals, "role separation failure");
 
-        bytes4 verifierSelector = IGroth16Verifier.verifyProof.selector;
         address[] memory verifiers = ProductionConfigLib.verifierList(
             vm.envAddress("VERIFIER_N4"),
             vm.envAddress("VERIFIER_N8"),
@@ -97,7 +96,7 @@ contract ProductionVerify is Script {
 
         uint16[6] memory buckets = [uint16(4), 8, 16, 32, 64, 128];
         for (uint256 i = 0; i < buckets.length; ++i) {
-            _checkBucket(verifier, buckets[i], verifiers[i], verifierSelector);
+            _checkBucket(verifier, buckets[i], verifiers[i]);
         }
 
         _checkRoleAbsent(manager, IBCRolesLib.ADMIN_ROLE, bootstrap, "bootstrap admin role still active");
@@ -277,11 +276,15 @@ contract ProductionVerify is Script {
         }
     }
 
-    function _checkBucket(SignatureVerifier verifier, uint16 bucket, address expected, bytes4 selector) private view {
-        (address implementation, bytes4 configuredSelector) = verifier.buckets(bucket);
+    function _checkBucket(SignatureVerifier verifier, uint16 bucket, address expected) private view {
+        address implementation = verifier.buckets(bucket);
         require(implementation == expected, "bucket verifier address mismatch");
         require(implementation.code.length != 0, "bucket verifier has no code");
-        require(configuredSelector == selector, "bucket selector mismatch");
+        // Same junk proof SignatureVerifier.setBucket refuses (#604): a verifier accepting it checks nothing.
+        uint256[2] memory zeroInputs;
+        (bool accepted,) =
+            implementation.staticcall(abi.encodeCall(IGroth16Verifier.verifyProof, (new bytes(448), zeroInputs)));
+        require(!accepted, "bucket verifier accepts a junk proof");
     }
 
     function _checkRole(AccessManager manager, uint64 role, address account, string memory message) private view {

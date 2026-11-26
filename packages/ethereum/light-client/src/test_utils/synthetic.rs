@@ -38,6 +38,8 @@ pub const FINALIZED_SLOT_STEP: u64 = 100;
 pub const PERIOD_END_SLOT: u64 = 8192;
 
 const SECONDS_PER_SLOT: u64 = 12;
+/// The execution state root the finalized header of an update commits to, unless a test picks one.
+const FINALIZED_EXECUTION_STATE_ROOT: B256 = B256::repeat_byte(0xaa);
 /// How far the attested header of an update is past its finalized header.
 const ATTESTED_SLOT_STEP: u64 = 64;
 
@@ -143,6 +145,25 @@ impl SyntheticChain {
         self.update_after(ANCHOR_SLOT, execution_state_root, signers)
     }
 
+    /// Like [`Self::update`], but the finalized header commits to `finalized_execution_state_root`.
+    ///
+    /// Two updates that differ only in `finalized_execution_state_root` attest the same execution
+    /// state at one slot, yet carry different attested beacon headers and would store different
+    /// consensus states.
+    #[must_use]
+    pub fn update_finalizing(
+        &self,
+        execution_state_root: B256,
+        finalized_execution_state_root: B256,
+        signers: usize,
+    ) -> LightClientUpdate {
+        self.period_0_update(
+            ANCHOR_SLOT,
+            [finalized_execution_state_root, execution_state_root],
+            signers,
+        )
+    }
+
     /// An update on top of the consensus state at `trusted_slot`, attesting an execution state
     /// root, signed by the first `signers` committee members.
     ///
@@ -159,6 +180,19 @@ impl SyntheticChain {
         execution_state_root: B256,
         signers: usize,
     ) -> LightClientUpdate {
+        self.period_0_update(
+            trusted_slot,
+            [FINALIZED_EXECUTION_STATE_ROOT, execution_state_root],
+            signers,
+        )
+    }
+
+    fn period_0_update(
+        &self,
+        trusted_slot: u64,
+        execution_state_roots: [B256; 2],
+        signers: usize,
+    ) -> LightClientUpdate {
         let finalized_slot = trusted_slot + FINALIZED_SLOT_STEP;
         let attested_slot = finalized_slot + ATTESTED_SLOT_STEP;
         let signature_slot = attested_slot + 1;
@@ -169,7 +203,7 @@ impl SyntheticChain {
         self.signed_update(
             &self.secret_keys,
             [finalized_slot, attested_slot, signature_slot],
-            execution_state_root,
+            execution_state_roots,
             signers,
         )
     }
@@ -194,16 +228,18 @@ impl SyntheticChain {
         self.signed_update(
             &self.next_secret_keys,
             [finalized_slot, attested_slot, attested_slot + 1],
-            execution_state_root,
+            [FINALIZED_EXECUTION_STATE_ROOT, execution_state_root],
             signers,
         )
     }
 
+    /// Signs an update with the first `signers` of `secret_keys`. The execution state roots are
+    /// those of the finalized and the attested header, in that order.
     fn signed_update(
         &self,
         secret_keys: &[milagro_bls::SecretKey],
         [finalized_slot, attested_slot, signature_slot]: [u64; 3],
-        execution_state_root: B256,
+        [finalized_execution_state_root, execution_state_root]: [B256; 2],
         signers: usize,
     ) -> LightClientUpdate {
         assert!(
@@ -211,7 +247,7 @@ impl SyntheticChain {
             "more signers than committee members"
         );
 
-        let finalized_header = header(finalized_slot, B256::ZERO, B256::repeat_byte(0xaa));
+        let finalized_header = header(finalized_slot, B256::ZERO, finalized_execution_state_root);
         let finality_branch = branch(floorlog2(FINALIZED_ROOT_GINDEX_ELECTRA));
         let attested_state_root = fold(
             finalized_header.beacon.tree_hash_root(),

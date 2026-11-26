@@ -12,6 +12,7 @@ import { ProductionVerify } from "scripts/ProductionVerify.s.sol";
 import { ICS20Transfer } from "contracts/apps/ics20/ICS20Transfer.sol";
 import { IICS02Client } from "contracts/core/interfaces/IICS02Client.sol";
 import { SignatureVerifier } from "contracts/light-clients/spectre/SignatureVerifier.sol";
+import { IGroth16Verifier } from "contracts/light-clients/spectre/interfaces/IGroth16Verifier.sol";
 import { IBCRolesLib } from "contracts/shared/access/IBCRolesLib.sol";
 import { ILightClient } from "contracts/light-clients/interfaces/ILightClient.sol";
 import { ISpectreClient } from "contracts/light-clients/spectre/interfaces/ISpectreClient.sol";
@@ -21,7 +22,10 @@ import { IICS02ClientMsgs } from "contracts/core/messages/IICS02ClientMsgs.sol";
 import { TestERC20 } from "test/mocks/TestERC20.sol";
 
 contract ProductionVerifierMock {
-    function verifyProof(bytes calldata, uint256[2] calldata) external pure { }
+    function verifyProof(bytes calldata, uint256[2] calldata input) external pure {
+        // Fail only the junk-proof probe (inputs [0, 0]) of setBucket and ProductionVerify.
+        require(input[0] | input[1] != 0, "junk proof");
+    }
 }
 
 contract ProductionUpgraderMock { }
@@ -139,6 +143,12 @@ contract ProductionDeploymentTest is Test {
         vm.expectRevert("role separation failure");
         verifier.run();
         _setAddressEnv("RATE_LIMITER_ACCOUNT", configuredRateLimiter);
+
+        // A registered bucket verifier that accepts a junk proof checks nothing (#604).
+        vm.mockCall(vm.envAddress("VERIFIER_N8"), abi.encodePacked(IGroth16Verifier.verifyProof.selector), "");
+        vm.expectRevert("bucket verifier accepts a junk proof");
+        verifier.run();
+        vm.clearMockedCalls();
 
         // Verification must reject a launch id in the permissionless `client-` namespace, including
         // deployments that predate the deploy-time check.
@@ -338,7 +348,7 @@ contract ProductionDeploymentTest is Test {
         bytes4[2] memory selectors = [UUPSUpgradeable.upgradeToAndCall.selector, SignatureVerifier.setBucket.selector];
         bytes[2] memory calls = [
             abi.encodeCall(UUPSUpgradeable.upgradeToAndCall, (address(0xDEAD), "")),
-            abi.encodeCall(SignatureVerifier.setBucket, (uint16(4), address(0xDEAD), bytes4(0)))
+            abi.encodeCall(SignatureVerifier.setBucket, (uint16(4), address(0xDEAD)))
         ];
 
         for (uint256 i = 0; i < targets.length; ++i) {

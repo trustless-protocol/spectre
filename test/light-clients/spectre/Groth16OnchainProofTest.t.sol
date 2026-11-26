@@ -91,7 +91,7 @@ contract Groth16OnchainProofTest is Test {
 
         signatureVerifier = new SignatureVerifier(address(this));
         Groth16Verifier_N4 verifier = new Groth16Verifier_N4();
-        signatureVerifier.setBucket(BUCKET, address(verifier), verifier.verifyProof.selector);
+        signatureVerifier.setBucket(BUCKET, address(verifier));
     }
 
     function _verify() internal view returns (bool) {

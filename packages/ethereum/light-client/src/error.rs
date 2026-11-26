@@ -226,8 +226,8 @@ pub enum EthereumIBCError {
     #[error("conflicting updates are for different slots: {0} != {1}")]
     MisbehaviourSlotMismatch(u64, u64),
 
-    #[error("storage roots are not conflicting: {0} == {0}")]
-    MisbehaviourStorageRootsMatch(B256),
+    #[error("attested beacon headers are not conflicting: {0} == {0}")]
+    MisbehaviourAttestedHeadersMatch(B256),
 
     #[error(
         "misbehaviour is signed in sync committee period {signature_period}, before the client's latest period {latest_period}"
