@@ -406,7 +406,7 @@ func TestScanForCosmosL2Timeouts(t *testing.T) {
 		svc := New(handler, nil, DefaultConfig())
 		packet := channeltypesv2.Packet{
 			SourceClient: "08-wasm-0", DestinationClient: "op-client-0",
-			Sequence: 7, TimeoutTimestamp: 150,
+			Sequence: 7, TimeoutTimestamp: 150, Payloads: transferPayloads(),
 		}
 		svc.TrackCosmosPending(packet, 100)
 
@@ -457,7 +457,7 @@ func TestScanForCosmosL2Timeouts(t *testing.T) {
 		for _, seq := range []uint64{21, 22, 23} {
 			svc.TrackCosmosPending(channeltypesv2.Packet{
 				SourceClient: "08-wasm-0", DestinationClient: "op-client-0",
-				Sequence: seq, TimeoutTimestamp: 150,
+				Sequence: seq, TimeoutTimestamp: 150, Payloads: transferPayloads(),
 			}, 100)
 		}
 
@@ -500,7 +500,7 @@ func TestScanForCosmosL2Timeouts(t *testing.T) {
 	t.Run("attestor outage defers without charging packets", func(t *testing.T) {
 		handler := &l2TimeoutBatchHandler{}
 		svc := New(handler, nil, DefaultConfig())
-		packet := channeltypesv2.Packet{SourceClient: "08-wasm-0", DestinationClient: "op-client-0", Sequence: 8, TimeoutTimestamp: 150}
+		packet := channeltypesv2.Packet{SourceClient: "08-wasm-0", DestinationClient: "op-client-0", Sequence: 8, TimeoutTimestamp: 150, Payloads: transferPayloads()}
 		svc.TrackCosmosPending(packet, 100)
 
 		svc.scanForCosmosL2Timeouts(context.Background(), CosmosEndpoint{}, EVMEndpoint{
@@ -533,6 +533,7 @@ func TestScanForEVMTimeouts(t *testing.T) {
 			DestinationClient: "08-wasm-1",
 			Sequence:          7,
 			TimeoutTimestamp:  uint64(time.Now().Add(-time.Minute).Unix()),
+			Payloads:          transferPayloads(),
 		}
 
 		tests := []struct {
@@ -612,6 +613,7 @@ func TestScanForEVMTimeouts(t *testing.T) {
 			tracker.Add(channeltypesv2.Packet{
 				SourceClient: "l2-client-0", Sequence: sequence,
 				TimeoutTimestamp: uint64(time.Now().Add(-time.Minute).Unix()),
+				Payloads:         transferPayloads(),
 			}, sequence)
 		}
 
@@ -653,6 +655,7 @@ func TestScanForEVMTimeouts(t *testing.T) {
 		packet := channeltypesv2.Packet{
 			SourceClient: "l2-client-0", Sequence: 1,
 			TimeoutTimestamp: uint64(time.Now().Add(-time.Minute).Unix()),
+			Payloads:         transferPayloads(),
 		}
 		tracker.Add(packet, 123)
 		// Make the packet due again with a saturated shared-outage history.
@@ -691,6 +694,7 @@ func TestScanForEVMTimeouts(t *testing.T) {
 		packet := channeltypesv2.Packet{
 			SourceClient: "eth-client-0", Sequence: 1,
 			TimeoutTimestamp: uint64(time.Now().Add(-time.Minute).Unix()),
+			Payloads:         transferPayloads(),
 		}
 		tracker.Add(packet, 123)
 

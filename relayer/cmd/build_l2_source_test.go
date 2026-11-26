@@ -428,10 +428,29 @@ func TestL2PendingTrackerHooks(t *testing.T) {
 	svc := services.New(nil, nil, services.DefaultConfig())
 	track, untrack, delivered := l2PendingTrackerHooks(svc)
 
-	packet := channeltypesv2.Packet{SourceClient: "client-0", Sequence: 11}
+	packet := channeltypesv2.Packet{SourceClient: "client-0", Sequence: 11,
+		Payloads: []channeltypesv2.Payload{{SourcePort: "transfer", DestinationPort: "transfer"}}}
 	raw, err := packet.Marshal()
 	if err != nil {
 		t.Fatalf("marshal packet: %v", err)
+	}
+
+	// The L2 flush backstop tracks the expired sends it skips through this same
+	// hook, outside the relay module's filter, so the hook itself must refuse a
+	// send outside allowed_ports: tracked, it would be timed out at the
+	// relayer's expense into the sender's callback (#611).
+	junk := packet
+	junk.Sequence = 12
+	junk.Payloads = []channeltypesv2.Payload{{SourcePort: "0x5fbdb2315678afecb367f032d93f642f64180aa3", DestinationPort: "transfer"}}
+	junkRaw, err := junk.Marshal()
+	if err != nil {
+		t.Fatalf("marshal packet: %v", err)
+	}
+	if !track(junkRaw, 789) {
+		t.Fatal("track(junk) = false, want true: nothing to record is not a failed write")
+	}
+	if got := svc.BatchBuilder.L2PendingTracker.Len(); got != 0 {
+		t.Fatalf("pending len after a junk send = %d, want 0", got)
 	}
 
 	track(raw, 789)

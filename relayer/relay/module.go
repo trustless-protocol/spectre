@@ -103,6 +103,9 @@ type Module struct {
 	untrack             UntrackFunc
 	pendingSettled      PendingSettledFunc
 	observeClientUpdate ClientUpdateObserver
+	// filter refuses packets this relayer does not serve (nil: none refused).
+	// See refused.go.
+	filter PacketFilterFunc
 	// dropped holds packets out of the relay path after a permanent failure
 	// (nil: a drop lasts only until the next flush pass). See dropped.go.
 	dropped *services.DropLedger
@@ -384,6 +387,15 @@ func (m *Module) flushOnce(ctx context.Context, lister chain.PacketLister) {
 		m.beats.record(workerPacketFlush, "nothing outstanding")
 		return
 	}
+	// Before the receipt queries below, which cost one RPC per packet: a junk
+	// send is never relayed, so its commitment stays outstanding and every pass
+	// lists it again.
+	allowed := m.keepAllowed(candidates, "packet flush")
+	if len(allowed) == 0 {
+		m.beats.record(workerPacketFlush, strconv.Itoa(len(candidates))+" outstanding, all outside allowed_ports")
+		return
+	}
+	candidates = allowed
 	// Filter once outside the lock. This is the bulk of the work after downtime
 	// -- one receipt query per outstanding commitment -- and holding batchMu
 	// across all of it would stall the live relay path for the whole pass.
@@ -425,7 +437,7 @@ func (m *Module) flushOnce(ctx context.Context, lister chain.PacketLister) {
 	log.Printf("[%s Relay] packet flush found %d packet(s) the scan did not: %s",
 		m.name, len(unsettled), describeEvents(unsettled))
 	m.beats.record(workerPacketFlush, "relaying "+strconv.Itoa(len(unsettled))+" the scan did not find")
-	m.handleBatchLocked(ctx, unsettled)
+	m.relayLocked(ctx, unsettled, false) // keepAllowed above already filtered them
 }
 
 // dropSettled removes candidates the destination has already delivered. An
@@ -480,19 +492,10 @@ func (m *Module) packetSettled(ctx context.Context, e chain.Event) (bool, error)
 // describeEvents names the packets in a flush line, capped like the waiting log
 // so a large backlog does not produce a log line of hundreds of entries.
 func describeEvents(events []chain.Event) string {
-	shown := events
-	if len(shown) > waitListLimit {
-		shown = shown[:waitListLimit]
-	}
-	parts := make([]string, 0, len(shown))
-	for _, e := range shown {
-		parts = append(parts, fmt.Sprintf("%s seq=%d h=%d", e.Type, e.Sequence, e.Height))
-	}
-	out := strings.Join(parts, ", ")
-	if len(events) > len(shown) {
-		out += fmt.Sprintf(", +%d more", len(events)-len(shown))
-	}
-	return out
+	return joinCapped(len(events), func(i int) string {
+		e := events[i]
+		return fmt.Sprintf("%s seq=%d h=%d", e.Type, e.Sequence, e.Height)
+	})
 }
 
 // nextPeriodicUpdateBackoff advances the exponential failure backoff: the first

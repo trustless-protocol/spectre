@@ -817,3 +817,50 @@ func txWithSend(height int64, packet channeltypesv2.Packet) *coretypes.ResultTx 
 		},
 	}
 }
+
+// #611: a junk ETH send keeps its router commitment for good, so this leg's
+// probe finds it on every rotation. Once the EVM source's send leg has found it
+// refused -- it is the leg that reads the packet -- the shared BatchBuilder set
+// lets this leg skip its acknowledgement query.
+func TestUnrelayedPackets_AckLegSkipsSendsTheEVMSourceRefused(t *testing.T) {
+	junk := channeltypesv2.Packet{Sequence: 1, SourceClient: "eth-side-id", DestinationClient: "08-wasm-7", TimeoutTimestamp: 4_000_000_000}
+	open := channeltypesv2.Packet{Sequence: 2, SourceClient: "eth-side-id", DestinationClient: "08-wasm-7", TimeoutTimestamp: 4_000_000_000}
+	evmNode := rpcmock.NewEVMNode(t)
+	evmNode.SetStorage(ackTestRouter, services.EthPrevSequenceSendKey("eth-side-id"), ethcommon.BigToHash(big.NewInt(2)))
+	for _, pkt := range []channeltypesv2.Packet{junk, open} {
+		evmNode.SetStorage(ackTestRouter,
+			services.EthIBCStorageKey(services.EthPath("eth-side-id", pkt.Sequence, services.EthPathCommitment)),
+			ethcommon.BytesToHash(channeltypesv2.CommitPacket(pkt)))
+	}
+
+	abciCalls := func(remembered bool) int {
+		t.Helper()
+		rpc := &flushRPC{t: t, store: map[string]bool{}}
+		server := httptest.NewServer(rpc)
+		t.Cleanup(server.Close)
+		client, err := rpchttp.New(server.URL, "/websocket")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bb := services.NewBatchBuilder()
+		if remembered {
+			bb.RefusedSends.Remember("eth-side-id", 1, ethcommon.BytesToHash(channeltypesv2.CommitPacket(junk)))
+		}
+		source := &Source{
+			cosmos: services.CosmosEndpoint{Client: client},
+			evm:    services.EVMEndpoint{Client: evmNode.Client(t), Contracts: services.EVMContracts{Router: ackTestRouter}},
+			ids:    services.ClientIDs{CosmosOnEVM: "eth-side-id", EVMOnCosmos: "08-wasm-7"},
+			logger: log.New(io.Discard, "", 0),
+			bb:     bb,
+		}
+		if _, err := source.UnrelayedPackets(context.Background()); err != nil {
+			t.Fatalf("UnrelayedPackets: %v", err)
+		}
+		return rpc.abciCalls
+	}
+
+	without, with := abciCalls(false), abciCalls(true)
+	if with != without-1 {
+		t.Fatalf("ABCI queries: %d without the shared set, %d with it; want one fewer (the junk send's ack query)", without, with)
+	}
+}

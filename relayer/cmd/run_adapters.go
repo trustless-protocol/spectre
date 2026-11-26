@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 
+	"relayer/chain"
 	"relayer/chain/cosmos"
 	"relayer/chain/evm"
 	"relayer/relay"
@@ -15,6 +16,48 @@ import (
 
 	channeltypesv2 "github.com/cosmos/ibc-go/v10/modules/core/04-channel/v2/types"
 )
+
+// portFilter applies the Services' allowed_ports to a module's packets (#611).
+// Every module gets it: Cosmos->ETH and Cosmos->L2 refuse a send aimed at a
+// junk app and an acknowledgement owed to one; ETH->Cosmos and L2->Cosmos
+// refuse a junk app's sends and the acknowledgements Cosmos wrote for them.
+// A receive needs both ports allowed; an acknowledgement or timeout runs only
+// the source app, so it needs only the source port (services.PortAllowlist).
+// A packet that does not decode is refused too, as relay.ErrUndecodable so the
+// module does not offer it to a track hook that could not read it either.
+func portFilter(svc *services.Services) relay.PacketFilterFunc {
+	source, delivery := sourcePortCheck(svc), deliveryPortCheck(svc)
+	return func(t chain.EventType, raw []byte) error {
+		if t == chain.SendPacket {
+			return delivery(raw)
+		}
+		return source(raw)
+	}
+}
+
+// sourcePortCheck and deliveryPortCheck are the two allowed_ports questions
+// on a packet's proto-marshaled bytes: may its source app be served
+// (acknowledgement, timeout, tracking), and may it be delivered (both ports).
+// The l2rollup source asks them itself (Source.WithPortChecks).
+func sourcePortCheck(svc *services.Services) func(raw []byte) error {
+	return rawPortCheck(svc.BatchBuilder.CheckSourcePorts)
+}
+
+func deliveryPortCheck(svc *services.Services) func(raw []byte) error {
+	return rawPortCheck(svc.BatchBuilder.CheckPorts)
+}
+
+// rawPortCheck decodes the packet once for check. A packet that does not decode
+// is relay.ErrUndecodable.
+func rawPortCheck(check func(channeltypesv2.Packet) error) func(raw []byte) error {
+	return func(raw []byte) error {
+		var pkt channeltypesv2.Packet
+		if err := pkt.Unmarshal(raw); err != nil {
+			return fmt.Errorf("%w: %v", relay.ErrUndecodable, err)
+		}
+		return check(pkt)
+	}
+}
 
 // runAdapterEngine drives one source's bidirectional relay through the generic
 // relay.Module. Proof generation, gap recovery and timeout scanning stay in
@@ -134,6 +177,7 @@ func runAdapterEngine(ctx context.Context, svc *services.Services, deps services
 		cosmos.NewSource(deps.Cosmos, deps.EVM, deps.IDs, deps.Config.FetchTimeout, deps.Config.BatchConfig, deps.Logger, bb, svc.RecoveryState()),
 		evm.NewDestination(worker, deps.Cosmos, deps.EVM, deps.IDs.CosmosOnEVM),
 		cosmos.NewGroth16Builder(worker, deps.Cosmos, deps.EVM, deps.Config.FetchTimeout, deps.Config.RotationThreshold, cfg.ProofType, cfg.TrustLevel),
+		relay.WithPacketFilter(portFilter(svc)),
 		relay.WithClientUpdateObserver(svc.ObserveCosmosOnEVMUpdate),
 		relay.WithTimeoutScanner(0, func(c context.Context) {
 			svc.ScanCosmosTimeouts(c, deps.Cosmos, deps.EVM, deps.IDs.EVMOnCosmos)
@@ -166,6 +210,7 @@ func runAdapterEngine(ctx context.Context, svc *services.Services, deps services
 			WithRouterDeployBlock(deps.Config.RouterDeployBlock),
 		cosmos.NewDestination(worker, deps.Cosmos, deps.IDs.EVMOnCosmos),
 		evm.NewBeaconBuilder(worker, deps.Cosmos, deps.EVM, deps.IDs.EVMOnCosmos),
+		relay.WithPacketFilter(portFilter(svc)),
 		relay.WithClientUpdateObserver(svc.ObserveEVMOnCosmosUpdate),
 		relay.WithTimeoutScanner(0, func(c context.Context) { svc.ScanEthTimeouts(c, deps.Cosmos, deps.EVM, deps.IDs.CosmosOnEVM) }),
 		// The same pair of hooks, and deliberately NO overdue reporter: the

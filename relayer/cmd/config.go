@@ -176,6 +176,10 @@ type jsonConfig struct {
 	// separate from the address on purpose: turning on a way to READ what is stuck
 	// must not also turn on a way to change it.
 	StatusAllowControl bool `json:"status_allow_control"`
+	// AllowedPorts lists the IBC ports this relayer relays for (#611). Absent or
+	// null means services.DefaultPortAllowlist; an empty list is refused. See
+	// services.PortAllowlist.
+	AllowedPorts []string `json:"allowed_ports"`
 }
 
 // appConfig is one relay path: one process serves exactly one source →
@@ -275,6 +279,14 @@ func loadConfigWith(configPath string, requireL2WasmClientID bool) (*appConfig, 
 	}
 	if jc.Batch.BatchPeriodSeconds != 0 {
 		batch.BatchPeriods = time.Duration(jc.Batch.BatchPeriodSeconds) * time.Second
+	}
+	// nil is "not set" and keeps the default from DefaultConfig. A present but
+	// empty list is not nil, so it reaches NewPortAllowlist and is refused.
+	if jc.AllowedPorts != nil {
+		batch.AllowedPorts, err = services.NewPortAllowlist(jc.AllowedPorts)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, m := range jc.Modules {
 		dir, isLegacy, err := classifyModule(m)

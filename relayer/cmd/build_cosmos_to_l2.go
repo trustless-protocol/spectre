@@ -202,6 +202,7 @@ func runCosmosToL2Engine(ctx context.Context, svc *services.Services, deps servi
 
 	ackDue, ackSettled := ackWatchHooks(svc)
 	options := []relay.Option{
+		relay.WithPacketFilter(portFilter(svc)),
 		// The destination client here is the SpectreClient on the L2, so its
 		// age is the "cosmos-on-evm" figure -- same slot the ETH path fills.
 		relay.WithClientUpdateObserver(svc.ObserveCosmosOnEVMUpdate),
