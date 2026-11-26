@@ -235,9 +235,10 @@ func TestExtractValidatorSignatures_SortsSelectedSignersByIndex(t *testing.T) {
 }
 
 // A nil precommit is protocol-legal and its signature verifies, but it commits to
-// no block: the circuit and SpectreClient both reject it. The top-power validator
-// is always first in the greedy selection, so selecting its nil vote would fail
-// every proof for as long as it keeps voting nil (#575 M1).
+// no block, so no proof that counts it can carry the header hash SpectreClient
+// checks. The top-power validator is always first in the greedy selection, so
+// selecting its nil vote would fail every proof for as long as it keeps voting
+// nil (#575 M1).
 func TestExtractValidatorSignatures_SkipsNilPrecommit(t *testing.T) {
 	chainID := "test-chain"
 	commit, nilVote := types.BlockIDFlagCommit, types.BlockIDFlagNil

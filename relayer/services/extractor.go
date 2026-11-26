@@ -56,8 +56,8 @@ func ExtractValidatorSignatures(
 	candidates := make([]proverclient.ValidatorSignature, 0, len(commit.Signatures))
 	for i, sig := range commit.Signatures {
 		// Only a COMMIT precommit is a proof signer. A NIL precommit verifies over
-		// an empty BlockID, so it commits to no block: the witness hash, the
-		// circuit and SpectreClient all reject it, and a top-power validator
+		// an empty BlockID, so it commits to no block: no proof that counts it
+		// can carry the header hash SpectreClient checks. A top-power validator
 		// voting nil would be selected first and fail every proof. Any other flag
 		// makes VoteSignBytes panic, so this also runs before sign bytes are built.
 		if sig.BlockIDFlag != types.BlockIDFlagCommit {
