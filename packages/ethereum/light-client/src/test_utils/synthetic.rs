@@ -40,8 +40,8 @@ pub const PERIOD_END_SLOT: u64 = 8192;
 const SECONDS_PER_SLOT: u64 = 12;
 /// The execution state root the finalized header of an update commits to, unless a test picks one.
 const FINALIZED_EXECUTION_STATE_ROOT: B256 = B256::repeat_byte(0xaa);
-/// How far the attested header of an update is past its finalized header.
-const ATTESTED_SLOT_STEP: u64 = 64;
+/// How far the attested header of an update is past its finalized header, unless a test picks it.
+pub const ATTESTED_SLOT_STEP: u64 = 64;
 
 /// A synthetic chain with an 8-member sync committee, and a distinct 8-member next committee.
 pub struct SyntheticChain {
@@ -159,7 +159,31 @@ impl SyntheticChain {
     ) -> LightClientUpdate {
         self.period_0_update(
             ANCHOR_SLOT,
+            ATTESTED_SLOT_STEP,
             [finalized_execution_state_root, execution_state_root],
+            signers,
+        )
+    }
+
+    /// Like [`Self::update_finalizing`], but attested `attested_slot_step` slots past the
+    /// finalized header instead of [`ATTESTED_SLOT_STEP`].
+    ///
+    /// Two updates with different steps finalize at one slot but are attested at different slots.
+    /// They attest the same execution state root.
+    ///
+    /// # Panics
+    /// Panics if `signers` exceeds [`COMMITTEE_SIZE`], or if the update would leave period 0.
+    #[must_use]
+    pub fn update_finalizing_attested_after(
+        &self,
+        finalized_execution_state_root: B256,
+        attested_slot_step: u64,
+        signers: usize,
+    ) -> LightClientUpdate {
+        self.period_0_update(
+            ANCHOR_SLOT,
+            attested_slot_step,
+            [finalized_execution_state_root, B256::repeat_byte(0x11)],
             signers,
         )
     }
@@ -182,6 +206,7 @@ impl SyntheticChain {
     ) -> LightClientUpdate {
         self.period_0_update(
             trusted_slot,
+            ATTESTED_SLOT_STEP,
             [FINALIZED_EXECUTION_STATE_ROOT, execution_state_root],
             signers,
         )
@@ -190,11 +215,12 @@ impl SyntheticChain {
     fn period_0_update(
         &self,
         trusted_slot: u64,
+        attested_slot_step: u64,
         execution_state_roots: [B256; 2],
         signers: usize,
     ) -> LightClientUpdate {
         let finalized_slot = trusted_slot + FINALIZED_SLOT_STEP;
-        let attested_slot = finalized_slot + ATTESTED_SLOT_STEP;
+        let attested_slot = finalized_slot + attested_slot_step;
         let signature_slot = attested_slot + 1;
         assert!(
             signature_slot < PERIOD_END_SLOT,

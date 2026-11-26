@@ -19,6 +19,13 @@ use crate::{
 /// through its state root. Comparing only the execution payloads would miss two updates that
 /// attest one payload but finalize different headers.
 ///
+/// Two updates attested at different slots also conflict when they finalize different beacon
+/// headers at one slot, because the client stores a consensus state per finalized slot and each
+/// update would store its own there. Two finalized blocks at one slot are a finality violation,
+/// which costs at least a third of the stake in slashings, so no ordinary fork matches this rule.
+/// Updates attested at different slots that finalize one header, or headers at different slots,
+/// are not evidence.
+///
 /// Each update must carry the same evidence a header update needs to be accepted: it is bounded,
 /// it passes [`validate_light_client_update`], and at least 2/3 of the sync committee signed it.
 /// Sync committee signatures are not slashable, so evidence signed by fewer keys than that would
@@ -63,24 +70,7 @@ pub fn verify_misbehaviour<V: BlsVerify>(
         &bls_verifier,
     )?;
 
-    // There is no point to check for misbehaviour when the headers are not for the same height
-    let (slot_1, slot_2) = (
-        update_1.attested_header.beacon.slot,
-        update_2.attested_header.beacon.slot,
-    );
-    ensure!(
-        slot_1 == slot_2,
-        EthereumIBCError::MisbehaviourSlotMismatch(slot_1, slot_2)
-    );
-
-    let (attested_root_1, attested_root_2) = (
-        update_1.attested_header.beacon.tree_hash_root(),
-        update_2.attested_header.beacon.tree_hash_root(),
-    );
-    ensure!(
-        attested_root_1 != attested_root_2,
-        EthereumIBCError::MisbehaviourAttestedHeadersMatch(attested_root_1)
-    );
+    ensure_conflicting_headers(update_1, update_2)?;
 
     let latest_period =
         client_state.compute_sync_committee_period_at_slot(client_state.latest_slot);
@@ -133,6 +123,45 @@ pub fn verify_misbehaviour<V: BlsVerify>(
     Ok(())
 }
 
+/// Checks that two updates would store different consensus states, see [`verify_misbehaviour`].
+fn ensure_conflicting_headers(
+    update_1: &LightClientUpdate,
+    update_2: &LightClientUpdate,
+) -> Result<(), EthereumIBCError> {
+    let (attested_1, attested_2) = (
+        &update_1.attested_header.beacon,
+        &update_2.attested_header.beacon,
+    );
+    if attested_1.slot == attested_2.slot {
+        let attested_root = attested_1.tree_hash_root();
+        ensure!(
+            attested_root != attested_2.tree_hash_root(),
+            EthereumIBCError::MisbehaviourAttestedHeadersMatch(attested_root)
+        );
+        return Ok(());
+    }
+
+    let (finalized_1, finalized_2) = (
+        &update_1.finalized_header.beacon,
+        &update_2.finalized_header.beacon,
+    );
+    ensure!(
+        finalized_1.slot == finalized_2.slot,
+        EthereumIBCError::MisbehaviourSlotMismatch {
+            attested_slot_1: attested_1.slot,
+            attested_slot_2: attested_2.slot,
+            finalized_slot_1: finalized_1.slot,
+            finalized_slot_2: finalized_2.slot,
+        }
+    );
+    let finalized_root = finalized_1.tree_hash_root();
+    ensure!(
+        finalized_root != finalized_2.tree_hash_root(),
+        EthereumIBCError::MisbehaviourFinalizedHeadersMatch(finalized_root)
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::pedantic)]
 mod test {
@@ -147,10 +176,12 @@ mod test {
         header::{ActiveSyncCommittee, Header},
         test_utils::{
             bls_verifier::{BlsError, TestBlsVerifier},
-            synthetic::{SyntheticChain, ANCHOR_SLOT, COMMITTEE_SIZE, PERIOD_END_SLOT},
+            synthetic::{
+                SyntheticChain, ANCHOR_SLOT, ATTESTED_SLOT_STEP, COMMITTEE_SIZE, PERIOD_END_SLOT,
+            },
         },
         update::update_consensus_state,
-        verify::BlsVerify,
+        verify::{verify_header, BlsVerify},
     };
 
     struct UnreachableBlsVerifier;
@@ -199,6 +230,28 @@ mod test {
             chain.current_timestamp(),
             bls_verifier,
         )
+    }
+
+    /// Verifies `update` as a header on top of the chain's anchor, and returns the slot and the
+    /// consensus state it would store.
+    fn stored(chain: &SyntheticChain, update: &LightClientUpdate) -> (u64, ConsensusState) {
+        let header = Header {
+            active_sync_committee: ActiveSyncCommittee::Current(chain.committee().clone()),
+            consensus_update: update.clone(),
+            trusted_slot: ANCHOR_SLOT,
+            execution_header_rlp: None,
+        };
+        verify_header(
+            &chain.consensus_state(),
+            &chain.client_state(),
+            chain.current_timestamp(),
+            &header,
+            TestBlsVerifier,
+        )
+        .unwrap();
+        let (slot, consensus_state, _) =
+            update_consensus_state(chain.consensus_state(), chain.client_state(), header).unwrap();
+        (slot, consensus_state)
     }
 
     #[test]
@@ -283,20 +336,87 @@ mod test {
         );
 
         // Each one would store a different consensus state at the same slot.
-        let stored = |update: &LightClientUpdate| {
-            let header = Header {
-                active_sync_committee: ActiveSyncCommittee::Current(chain.committee().clone()),
-                consensus_update: update.clone(),
-                trusted_slot: ANCHOR_SLOT,
-                execution_header_rlp: None,
-            };
-            update_consensus_state(chain.consensus_state(), chain.client_state(), header)
-                .unwrap()
-                .1
-        };
-        assert_ne!(stored(&update_1), stored(&update_2));
+        assert_ne!(stored(&chain, &update_1), stored(&chain, &update_2));
 
         verify(&chain, &update_1, &update_2, TestBlsVerifier).unwrap();
+    }
+
+    #[test]
+    fn conflicting_finalized_headers_attested_at_different_slots_are_misbehaviour() {
+        let chain = SyntheticChain::new();
+        // Attested one slot apart, both finalizing a header at one slot, with different headers.
+        let update_1 =
+            chain.update_finalizing_attested_after(B256::repeat_byte(0xaa), ATTESTED_SLOT_STEP, 6);
+        let update_2 = chain.update_finalizing_attested_after(
+            B256::repeat_byte(0xbb),
+            ATTESTED_SLOT_STEP + 1,
+            6,
+        );
+        assert_ne!(
+            update_1.attested_header.beacon.slot,
+            update_2.attested_header.beacon.slot
+        );
+
+        // Each one passes header verification and would store its own consensus state at the
+        // same finalized slot.
+        let (stored_1, stored_2) = (stored(&chain, &update_1), stored(&chain, &update_2));
+        assert_eq!(stored_1.0, stored_2.0);
+        assert_ne!(stored_1.1, stored_2.1);
+
+        verify(&chain, &update_1, &update_2, TestBlsVerifier).unwrap();
+        verify(&chain, &update_2, &update_1, TestBlsVerifier).unwrap();
+
+        // The rule asks for the same supermajority on each update as the attested-slot rule does.
+        let minority = chain.update_finalizing_attested_after(
+            B256::repeat_byte(0xbb),
+            ATTESTED_SLOT_STEP + 1,
+            5,
+        );
+        assert_eq!(
+            verify(&chain, &update_1, &minority, TestBlsVerifier),
+            Err(EthereumIBCError::NotEnoughSignatures)
+        );
+    }
+
+    #[test]
+    fn one_finalized_header_attested_at_different_slots_is_not_misbehaviour() {
+        let chain = SyntheticChain::new();
+        // Two consecutive updates of an honest chain: attested one slot apart, same finality.
+        let update_1 = chain.update_finalizing_attested_after(
+            B256::repeat_byte(0xaa),
+            ATTESTED_SLOT_STEP,
+            COMMITTEE_SIZE,
+        );
+        let update_2 = chain.update_finalizing_attested_after(
+            B256::repeat_byte(0xaa),
+            ATTESTED_SLOT_STEP + 1,
+            COMMITTEE_SIZE,
+        );
+        let finalized_root = update_1.finalized_header.beacon.tree_hash_root();
+
+        assert_eq!(
+            verify(&chain, &update_1, &update_2, TestBlsVerifier),
+            Err(EthereumIBCError::MisbehaviourFinalizedHeadersMatch(
+                finalized_root
+            ))
+        );
+    }
+
+    #[test]
+    fn updates_sharing_neither_slot_are_not_misbehaviour() {
+        let chain = SyntheticChain::new();
+        let update_1 = chain.update(B256::repeat_byte(0x11), COMMITTEE_SIZE);
+        let update_2 = chain.update_after(ANCHOR_SLOT + 1, B256::repeat_byte(0x22), COMMITTEE_SIZE);
+
+        assert_eq!(
+            verify(&chain, &update_1, &update_2, TestBlsVerifier),
+            Err(EthereumIBCError::MisbehaviourSlotMismatch {
+                attested_slot_1: update_1.attested_header.beacon.slot,
+                attested_slot_2: update_2.attested_header.beacon.slot,
+                finalized_slot_1: update_1.finalized_header.beacon.slot,
+                finalized_slot_2: update_2.finalized_header.beacon.slot,
+            })
+        );
     }
 
     #[test]
