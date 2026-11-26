@@ -97,6 +97,26 @@ func TestLoadConfigExample(t *testing.T) {
 	if cfg.Server.GrpcPort == 0 {
 		t.Fatal("server.grpc_port not parsed")
 	}
+	if cfg.Server.GrpcAllowNonLoopback {
+		t.Fatal("the example config must keep the gRPC API on loopback")
+	}
+}
+
+func TestLoadConfigReadsGrpcAllowNonLoopback(t *testing.T) {
+	t.Parallel()
+
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	body := `{"server":{"address":"10.0.0.5","grpc_port":3001,"grpc_allow_non_loopback":true}}`
+	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(configPath)
+	if err != nil {
+		t.Fatalf("loadConfig error = %v", err)
+	}
+	if !cfg.Server.GrpcAllowNonLoopback {
+		t.Fatal("server.grpc_allow_non_loopback not parsed")
+	}
 }
 
 func TestLoadConfigRejectsDuplicateSources(t *testing.T) {

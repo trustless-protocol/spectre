@@ -23,7 +23,10 @@ height they have attested. Component details are in
 Direct `AttestorService` gRPC is a same-host sidecar interface. Native
 deployments bind it to `127.0.0.1`; Docker deployments publish both gRPC and
 `/metrics` to a loopback host address. The listener inside a container may use
-`0.0.0.0` only because the Docker publish rule is the enforcement point.
+`0.0.0.0` only because the Docker publish rule is the enforcement point. Both
+daemons refuse to start on a gRPC address that is not loopback unless
+`grpc_allow_non_loopback` is set (in the `server` block for OP); the Arbitrum
+image sets it with `ATTESTOR_GRPC_ALLOW_NON_LOOPBACK=true`.
 
 Direct plaintext gRPC across hosts is not a supported topology. A deployment
 that needs it must place the sidecar behind an operator-managed, authenticated
