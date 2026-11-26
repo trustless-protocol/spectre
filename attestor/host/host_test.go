@@ -168,6 +168,65 @@ func TestHostRunnerFailurePublishesNotServingOverGRPCBeforeDrain(t *testing.T) {
 	}
 }
 
+// addrListener is a listener whose address the test picks. New only reads the
+// address, so nothing is bound.
+type addrListener struct {
+	net.Listener
+	addr net.Addr
+}
+
+func (l addrListener) Addr() net.Addr { return l.addr }
+
+func TestHostRefusesNonLoopbackTCPListenerUnlessAllowed(t *testing.T) {
+	routes := map[string]core.Ports{"chain-a": {Status: &testStatusReader{}}}
+	tcp := func(ip string) net.Addr { return &net.TCPAddr{IP: net.ParseIP(ip), Port: 50051} }
+	for _, tc := range []struct {
+		name    string
+		addr    net.Addr
+		allow   bool
+		refused bool
+	}{
+		{name: "IPv4 loopback", addr: tcp("127.0.0.1")},
+		{name: "IPv4 loopback range", addr: tcp("127.0.0.2")},
+		{name: "IPv6 loopback", addr: tcp("::1")},
+		{name: "IPv4-mapped loopback", addr: tcp("::ffff:127.0.0.1")},
+		{name: "IPv4 unspecified", addr: tcp("0.0.0.0"), refused: true},
+		{name: "IPv6 unspecified", addr: tcp("::"), refused: true},
+		{name: "private address", addr: tcp("10.0.0.5"), refused: true},
+		{name: "IPv4 unspecified with opt-in", addr: tcp("0.0.0.0"), allow: true},
+		{name: "private address with opt-in", addr: tcp("10.0.0.5"), allow: true},
+		{name: "Unix socket", addr: &net.UnixAddr{Name: "/run/spectre/attestor.sock", Net: "unix"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := New(Config{
+				Routes:                   routes,
+				Listener:                 addrListener{addr: tc.addr},
+				AllowNonLoopbackListener: tc.allow,
+			})
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("New with listener %s: %v", tc.addr, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "is not loopback") ||
+				!strings.Contains(err.Error(), "set grpc_allow_non_loopback") ||
+				!strings.Contains(err.Error(), "server.grpc_allow_non_loopback for OP") {
+				t.Fatalf("New with listener %s = %v, want a refusal naming both opt-in keys", tc.addr, err)
+			}
+		})
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen on loopback: %v", err)
+	}
+	defer listener.Close()
+	if _, err := New(Config{Routes: routes, Listener: listener}); err != nil {
+		t.Fatalf("New with a real loopback listener %s: %v", listener.Addr(), err)
+	}
+}
+
 func TestHostRejectsInvalidComposition(t *testing.T) {
 	if _, err := New(Config{}); err == nil {
 		t.Fatal("New accepted empty routes")

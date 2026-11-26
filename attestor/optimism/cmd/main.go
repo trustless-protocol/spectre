@@ -67,6 +67,9 @@ type serverConfig struct {
 	Port     uint64 `json:"port"`
 	// GrpcPort serves the attestor sidecar gRPC API; 0 disables it.
 	GrpcPort uint64 `json:"grpc_port"`
+	// GrpcAllowNonLoopback lets the gRPC API listen on an Address other than
+	// loopback; without it the attestor refuses to start.
+	GrpcAllowNonLoopback bool `json:"grpc_allow_non_loopback"`
 }
 
 type attestorConfig struct {
@@ -337,11 +340,12 @@ func run(logger *zap.Logger, cmd *cobra.Command) error {
 	}
 
 	attestorHost, err := host.New(host.Config{
-		Routes:           routes,
-		Runners:          runners,
-		Listener:         grpcListener,
-		EnableReflection: true,
-		ErrorLog:         logger.Sugar().Warnf,
+		Routes:                   routes,
+		Runners:                  runners,
+		Listener:                 grpcListener,
+		AllowNonLoopbackListener: cfg.Server.GrpcAllowNonLoopback,
+		EnableReflection:         true,
+		ErrorLog:                 logger.Sugar().Warnf,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize attestor host: %w", err)
