@@ -13,6 +13,7 @@ configuration after deployment.
 - [Light-client provisioning](#light-client-provisioning)
   - [Governed client migration](#governed-client-migration)
   - [Migrating the Ethereum 08-wasm client on Cosmos](#migrating-the-ethereum-08-wasm-client-on-cosmos)
+- [Relayer port allowlist](#relayer-port-allowlist)
 - [Pausing](#pausing)
 - [Escrow upgrade compatibility](#escrow-upgrade-compatibility)
   - [Migrating existing `RefImplIBCERC20` proxies](#migrating-existing-refimplibcerc20-proxies)
@@ -234,6 +235,16 @@ not already run, because ibc-go refuses a migration to the current checksum
 consensus state without `next_sync_committee`, because a client that does not know
 its next committee cannot cross into the next sync-committee period.
 `create-clients-cosmos` always sets it; a hand-written bootstrap must too.
+
+## Relayer port allowlist
+
+The relayer handles only the packets of the IBC apps whose ports are listed in
+`allowed_ports` in its config (default `["transfer"]`); see
+[`allowed_ports`](E2E_LOCAL.md#allowed_ports-which-apps-the-relayer-pays-for) for the
+rules. A port name identifies an app only on its own chain, and the list applies to
+both: add a port only after the app you mean to pay for is registered under that name
+on each chain. On the router, only `ID_CUSTOMIZER_ROLE` can register a named port
+(`addIBCApp(string, address)`).
 
 ## Pausing
 
