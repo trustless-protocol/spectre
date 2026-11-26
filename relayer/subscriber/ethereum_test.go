@@ -278,6 +278,7 @@ func TestEnqueueEthSendPacket(t *testing.T) {
 			Packet: contractICS26Router.IICS26RouterMsgsPacket{
 				SourceClient: "eth-client-0",
 				DestClient:   "cosmos-client-0",
+				Payloads:     transferEthPayloads(),
 			},
 			Raw: gethtypes.Log{BlockNumber: 88, Index: 3},
 		}
@@ -318,6 +319,7 @@ func TestEnqueueEthSendPacket(t *testing.T) {
 			Packet: contractICS26Router.IICS26RouterMsgsPacket{
 				SourceClient: "eth-client-0",
 				DestClient:   "cosmos-client-0",
+				Payloads:     transferEthPayloads(),
 			},
 			Raw: gethtypes.Log{BlockNumber: 88, Index: 3},
 		}

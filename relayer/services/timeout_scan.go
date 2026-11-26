@@ -202,7 +202,7 @@ func (s *Services) scanForCosmosTimeouts(stdCtx context.Context, cosmos CosmosEn
 		return
 	}
 	now := time.Now()
-	pending := tracker.GetDue(now)
+	pending := s.BatchBuilder.allowedDue(tracker.GetDue(now), "Cosmos")
 	if len(pending) == 0 {
 		return
 	}
@@ -361,7 +361,7 @@ func (s *Services) scanForEVMTimeouts(stdCtx context.Context, deps evmTimeoutDep
 		return
 	}
 	now := time.Now()
-	pending := opts.tracker.GetDue(now)
+	pending := s.BatchBuilder.allowedDue(opts.tracker.GetDue(now), opts.tag)
 	if len(pending) == 0 {
 		return
 	}

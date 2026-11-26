@@ -130,6 +130,10 @@ type BatchBuilder struct {
 	// the constructors and by the Services constructors before any goroutine
 	// starts, and only read after that.
 	ports PortAllowlist
+	// refusedNoted holds the timeout records allowedDue has already reported,
+	// so each is logged once rather than every scan. Guarded by refusedMtx.
+	refusedMtx   sync.Mutex
+	refusedNoted map[string]struct{}
 
 	// A flushed chunk is absent from the queue while its handler is running.
 	// Keep a multiset of its lowest source heights so durable recovery cursors

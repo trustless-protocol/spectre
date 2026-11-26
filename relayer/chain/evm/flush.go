@@ -137,8 +137,10 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 		// exists -- is otherwise invisible to it, so an expired one below would
 		// never be refunded. Add is idempotent for a packet the subscriber already
 		// tracked. A failed durable write stops the pass at this send, so the
-		// cursor does not move past a packet nobody is watching.
-		if !s.bb.EthPendingTracker.Add(pkt, ev.Raw.BlockNumber) {
+		// cursor does not move past a packet nobody is watching. TrackEthSend,
+		// not the tracker itself: a send outside allowed_ports must not be
+		// tracked, or its timeout would be paid for (#611).
+		if !s.bb.TrackEthSend(pkt, ev.Raw.BlockNumber) {
 			hold = i
 			s.logger.Printf("WARN [eth->cosmos Flush] track send seq=%d from block %d: durable write failed; the next pass resumes there: %v",
 				slot.Sequence, ev.Raw.BlockNumber, s.bb.EthPendingTracker.PersistenceError())

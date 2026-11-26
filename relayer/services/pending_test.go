@@ -698,6 +698,7 @@ func TestNewPersistentPendingPacketTracker(t *testing.T) {
 		tracker.Add(channeltypesv2.Packet{
 			SourceClient: "src-0", DestinationClient: "dst-0", Sequence: 1,
 			TimeoutTimestamp: uint64(time.Now().Add(-time.Minute).Unix()),
+			Payloads:         transferPayloads(),
 		}, 10)
 		tracker.writeState = func(string, []byte) error { return errors.New("disk full") }
 

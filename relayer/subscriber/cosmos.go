@@ -1025,6 +1025,14 @@ func enqueueCosmosPackets(
 		}
 
 		if recovery {
+			// Before the ETH query below, the mirror of the ETH recovery: a
+			// packet outside allowed_ports is never relayed (#611). Live events
+			// go on to the relay module, which refuses and reports them.
+			if batchBuilder.CheckPorts(*packet.Packet) != nil {
+				seenEvents[key] = struct{}{}
+				stats.skipped++
+				continue
+			}
 			shouldEnqueue, err := shouldEnqueueRecoveredCosmosPacket(stdCtx, ctx, packet)
 			if err != nil {
 				return stats, err

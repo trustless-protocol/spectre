@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 
@@ -88,4 +89,68 @@ func (a PortAllowlist) Check(packet channeltypesv2.Packet) error {
 		}
 	}
 	return nil
+}
+
+// trackSend records an outgoing packet in tracker so its timeout scanner can
+// refund it -- unless allowed_ports refuses the packet. A refused send is never
+// relayed, so it would expire, and the scanner would then submit its timeout at
+// the relayer's expense into the sender's own onTimeoutPacket: the same drain
+// as relaying it, through a different door. Nothing to record is not a failure,
+// so a refused packet reports true; false still means the durable write failed.
+func (b *BatchBuilder) trackSend(tracker *PendingPacketTracker, packet channeltypesv2.Packet, blockNumber uint64) bool {
+	if b.CheckPorts(packet) != nil {
+		return true
+	}
+	return tracker.Add(packet, blockNumber)
+}
+
+// TrackEthSend records an ETH-origin send for ScanEthTimeouts, subject to
+// allowed_ports (see trackSend). The ETH subscriber and the EVM flush backstop
+// track these sends themselves, outside the relay module and its filter, so
+// they must come through here rather than call EthPendingTracker.Add.
+func (b *BatchBuilder) TrackEthSend(packet channeltypesv2.Packet, blockNumber uint64) bool {
+	return b.trackSend(b.EthPendingTracker, packet, blockNumber)
+}
+
+// allowedDue drops the due timeout records whose packet allowed_ports refuses.
+// A timeout is a submission like any other, and on an EVM source it runs the
+// junk app's onTimeoutPacket on the relayer's gas.
+//
+// New refused sends are never tracked (trackSend); this catches the records a
+// tracker already held when the relayer was upgraded or allowed_ports narrowed.
+// They are skipped, not removed: a list that left out a real port by mistake
+// must not cost a user their refund, and fixing the config brings the record
+// back. Each skipped record is logged once per process, since the scan runs
+// every 30 seconds.
+func (b *BatchBuilder) allowedDue(pending []pendingPacketInfo, tag string) []pendingPacketInfo {
+	kept := make([]pendingPacketInfo, 0, len(pending))
+	for _, info := range pending {
+		err := b.CheckPorts(info.Packet)
+		if err == nil {
+			kept = append(kept, info)
+			continue
+		}
+		if b.firstRefusal(tag, info.Packet) {
+			log.Printf("[%sTimeoutScan] src=%s seq=%d: not timing out, %v; the record is kept",
+				tag, info.Packet.SourceClient, info.Packet.Sequence, err)
+		}
+	}
+	return kept
+}
+
+// firstRefusal reports whether this is the first time allowedDue skipped this
+// packet in this process. The scanners of one Services run on separate
+// goroutines, hence the lock.
+func (b *BatchBuilder) firstRefusal(tag string, packet channeltypesv2.Packet) bool {
+	key := fmt.Sprintf("%s/%s/%d", tag, packet.SourceClient, packet.Sequence)
+	b.refusedMtx.Lock()
+	defer b.refusedMtx.Unlock()
+	if b.refusedNoted == nil {
+		b.refusedNoted = make(map[string]struct{})
+	}
+	if _, seen := b.refusedNoted[key]; seen {
+		return false
+	}
+	b.refusedNoted[key] = struct{}{}
+	return true
 }

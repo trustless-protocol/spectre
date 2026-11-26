@@ -505,3 +505,49 @@ func TestUnrelayedPackets(t *testing.T) {
 		}
 	})
 }
+
+// #611: the flush registers the sends it finds in the timeout tracker itself,
+// outside the relay module's filter. A send outside allowed_ports must stay
+// out of it, or its timeout is later paid for -- the expired one most of all,
+// since nothing else would ever hand it to the scanner. A live junk send is
+// still listed: the module refuses it and reports it.
+func TestUnrelayedPackets_DoesNotTrackSendsOutsideAllowedPorts(t *testing.T) {
+	node := rpcmock.NewEVMNode(t)
+	a := flushABI(t)
+	node.SetBlockNumber(500)
+	node.SetStorage(flushRouter, services.EthPrevSequenceSendKey(flushCosmosOnEVM), ethcommon.BigToHash(big.NewInt(3)))
+
+	junkPayloads := []contractICS26Router.IICS26RouterMsgsPayload{{
+		SourcePort: "0x5fbdb2315678afecb367f032d93f642f64180aa3", DestPort: "transfer",
+		Version: "ics20-1", Encoding: "application/json", Value: []byte("{}"),
+	}}
+	transfer := flushEthPacket(1, flushCosmosOnEVM, flushEVMOnCosmos, 4_000_000_000)
+	junkLive := flushEthPacket(2, flushCosmosOnEVM, flushEVMOnCosmos, 4_000_000_000)
+	junkLive.Payloads = junkPayloads
+	junkExpired := flushEthPacket(3, flushCosmosOnEVM, flushEVMOnCosmos, 1)
+	junkExpired.Payloads = junkPayloads
+	for _, pkt := range []contractICS26Router.IICS26RouterMsgsPacket{transfer, junkLive, junkExpired} {
+		node.SetStorage(flushRouter, services.EthIBCStorageKey(services.EthPath(flushCosmosOnEVM, pkt.Sequence, services.EthPathCommitment)), commitmentOf(pkt))
+		data, err := a.Events["SendPacket"].Inputs.NonIndexed().Pack(pkt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		node.AddLog(rpcmock.RawLog{Address: flushRouter, Topics: topics(a, "SendPacket", flushCosmosOnEVM, pkt.Sequence), Data: data, BlockNumber: 100 + pkt.Sequence})
+	}
+
+	s := newFlushSource(t, node, nil)
+	events, err := s.UnrelayedPackets(context.Background())
+	if err != nil {
+		t.Fatalf("UnrelayedPackets: %v", err)
+	}
+	if got := trackedSequences(s.bb.EthPendingTracker); len(got) != 1 || !got[1] {
+		t.Fatalf("tracked sequences = %v, want only the ICS20 send (1)", got)
+	}
+	listed := map[uint64]bool{}
+	for _, e := range events {
+		listed[e.Sequence] = true
+	}
+	if len(listed) != 2 || !listed[1] || !listed[2] {
+		t.Fatalf("listed sequences = %v, want the two live sends (1, 2)", listed)
+	}
+}

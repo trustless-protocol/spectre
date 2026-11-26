@@ -1,8 +1,14 @@
 package services
 
 import (
+	"bytes"
+	"context"
+	"log"
 	"strings"
 	"testing"
+	"time"
+
+	"relayer/client"
 
 	channeltypesv2 "github.com/cosmos/ibc-go/v10/modules/core/04-channel/v2/types"
 )
@@ -106,4 +112,95 @@ func TestServicesAllowedPorts(t *testing.T) {
 			t.Fatal("CheckPorts(transfer) = nil, want a refusal: the list replaces the default, it does not add to it")
 		}
 	})
+}
+
+// transferPayloads is the payload of a real ICS20 packet. A fixture that goes
+// through tracking or a timeout scan needs one: allowed_ports refuses a packet
+// without a payload, which no router lets anyone send anyway.
+func transferPayloads() []channeltypesv2.Payload {
+	return []channeltypesv2.Payload{{SourcePort: "transfer", DestinationPort: "transfer"}}
+}
+
+// #611: a send outside allowed_ports is never relayed, so a tracked one would
+// expire and be timed out at the relayer's expense into the sender's own
+// onTimeoutPacket. Every writer of a timeout tracker goes through trackSend.
+func TestTrackSendRespectsAllowedPorts(t *testing.T) {
+	svc := New(nil, nil, DefaultConfig())
+	for _, tc := range []struct {
+		name    string
+		track   func(channeltypesv2.Packet) bool
+		tracker *PendingPacketTracker
+	}{
+		{"cosmos", func(p channeltypesv2.Packet) bool { return svc.TrackCosmosPending(p, 1) }, svc.BatchBuilder.PendingTracker},
+		{"l2", func(p channeltypesv2.Packet) bool { return svc.TrackL2Pending(p, 1) }, svc.BatchBuilder.L2PendingTracker},
+		{"eth", func(p channeltypesv2.Packet) bool { return svc.BatchBuilder.TrackEthSend(p, 1) }, svc.BatchBuilder.EthPendingTracker},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			junk := portsPacket([2]string{junkPort, "transfer"})
+			junk.Sequence = 1
+			if !tc.track(junk) {
+				t.Fatal("track(junk) = false, want true: nothing to record is not a failed write")
+			}
+			if got := tc.tracker.Len(); got != 0 {
+				t.Fatalf("tracker holds %d record(s) after a junk send, want 0", got)
+			}
+			transfer := portsPacket([2]string{"transfer", "transfer"})
+			transfer.Sequence = 2
+			if !tc.track(transfer) || tc.tracker.Len() != 1 {
+				t.Fatalf("an ICS20 send was not tracked (len %d)", tc.tracker.Len())
+			}
+		})
+	}
+}
+
+// A record written before the upgrade, or before allowed_ports was narrowed,
+// must not be timed out either. It is skipped, not removed, and reported once.
+func TestTimeoutScanSkipsRefusedRecords(t *testing.T) {
+	expired := uint64(time.Now().Add(-time.Minute).Unix())
+	junk := portsPacket([2]string{junkPort, "transfer"})
+	junk.SourceClient, junk.Sequence, junk.TimeoutTimestamp = "eth-client-0", 1, expired
+	transfer := portsPacket([2]string{"transfer", "transfer"})
+	transfer.SourceClient, transfer.Sequence, transfer.TimeoutTimestamp = "eth-client-0", 2, expired
+
+	tracker := NewPendingPacketTracker()
+	// Straight into the tracker, as a pre-upgrade record would be: trackSend
+	// would refuse it.
+	tracker.Add(junk, 10)
+	tracker.Add(transfer, 10)
+
+	svc := New(nil, nil, DefaultConfig())
+	var timedOut []uint64
+	scan := func() {
+		svc.scanForEVMTimeouts(context.Background(), evmTimeoutDeps{}, evmTimeoutScanOptions{
+			tag:     "Eth",
+			tracker: tracker,
+			prepareTimeouts: func(context.Context, evmTimeoutDeps) (*client.LightBlock, bool) {
+				return &client.LightBlock{}, true
+			},
+			hasPendingCommitment: func(context.Context, evmTimeoutDeps, channeltypesv2.Packet) (bool, error) {
+				return true, nil
+			},
+			timeoutSend: func(_ context.Context, _ evmTimeoutDeps, p EthPacket, _ *client.LightBlock) timeoutSendOutcome {
+				timedOut = append(timedOut, p.Packet.Sequence)
+				return timeoutSent
+			},
+		})
+	}
+
+	var logs bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(original) })
+	scan()
+	scan()
+
+	if len(timedOut) != 1 || timedOut[0] != 2 {
+		t.Fatalf("timed out %v, want only the ICS20 packet (seq 2)", timedOut)
+	}
+	if got := tracker.GetAll(); len(got) != 1 || got[0].Packet.Sequence != 1 {
+		t.Fatalf("tracker = %v, want the junk record kept: a wrong list must not cost a refund", got)
+	}
+	if n := strings.Count(logs.String(), "not timing out"); n != 1 {
+		t.Fatalf("skip reported %d times over two scans, want once:\n%s", n, logs.String())
+	}
 }

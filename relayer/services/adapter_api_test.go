@@ -41,7 +41,7 @@ func TestUntrackCosmosPending_LogsPersistenceFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			packet := channeltypesv2.Packet{SourceClient: "source", DestinationClient: "destination", Sequence: 42}
+			packet := channeltypesv2.Packet{SourceClient: "source", DestinationClient: "destination", Sequence: 42, Payloads: transferPayloads()}
 			if !tc.track(svc, packet) {
 				t.Fatal("could not persist pending packet")
 			}
@@ -67,7 +67,7 @@ func TestUntrackCosmosPending_LogsPersistenceFailure(t *testing.T) {
 
 func TestTrackL2Pending(t *testing.T) {
 	svc := New(nil, nil, DefaultConfig())
-	pkt := channeltypesv2.Packet{SourceClient: "l2-client-0", Sequence: 9}
+	pkt := channeltypesv2.Packet{SourceClient: "l2-client-0", Sequence: 9, Payloads: transferPayloads()}
 
 	svc.TrackL2Pending(pkt, 456)
 	pending := svc.BatchBuilder.L2PendingTracker.GetAll()

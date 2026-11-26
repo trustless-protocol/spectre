@@ -187,7 +187,7 @@ func enqueueEthSendPacket(
 	seenEvents map[ethEventKey]struct{},
 ) (bool, error) {
 	cosmosPacket := EthPacketToCosmosPacket(ev.Packet, ev.Sequence)
-	if !batchBuilder.EthPendingTracker.Add(cosmosPacket, ev.Raw.BlockNumber) {
+	if !batchBuilder.TrackEthSend(cosmosPacket, ev.Raw.BlockNumber) {
 		if err := batchBuilder.EthPendingTracker.PersistenceError(); err != nil {
 			return false, fmt.Errorf("durably track ETH SendPacket seq=%d from block %d: %w", cosmosPacket.Sequence, ev.Raw.BlockNumber, err)
 		}
@@ -290,6 +290,13 @@ func recoverEthSendPackets(
 		}
 
 		cosmosPacket := EthPacketToCosmosPacket(ev.Packet, ev.Sequence)
+		// Before the two queries below: a send outside allowed_ports is never
+		// relayed or tracked, so asking about it is an RPC for nothing (#611).
+		if batchBuilder.CheckPorts(cosmosPacket) != nil {
+			markEthEventSeen(seenEvents, key)
+			stats.skipped++
+			continue
+		}
 
 		received, err := HasCosmosPacketReceipt(stdCtx, ctx.Cosmos, cosmosPacket)
 		if err != nil {
@@ -399,6 +406,13 @@ func recoverEthWriteAcknowledgements(
 		}
 
 		cosmosPacket := EthPacketToCosmosPacket(ev.Packet, ev.Sequence)
+		// The mirror of the SendPacket recovery: an acknowledgement for a packet
+		// outside allowed_ports is never relayed, so skip the query (#611).
+		if batchBuilder.CheckPorts(cosmosPacket) != nil {
+			markEthEventSeen(seenEvents, key)
+			stats.skipped++
+			continue
+		}
 
 		pending, err := hasPendingCosmosPacketCommitment(stdCtx, ctx, cosmosPacket)
 		if err != nil {
