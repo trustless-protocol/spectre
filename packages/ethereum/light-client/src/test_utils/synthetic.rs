@@ -5,8 +5,9 @@
 //! holds. The signatures are real BLS signatures (milagro) over the real signing root; only the
 //! beacon data around them is synthetic.
 //!
-//! The chain's own updates lie in sync committee period 0. [`SyntheticChain::next_period_update`]
-//! builds the one kind of update that crosses into period 1, signed by the next committee.
+//! The chain signs in sync committee periods 0 and 1: the chain's committee signs in period 0, the
+//! next committee in period 1. [`SyntheticChain::update_at`] builds any update in those periods;
+//! the other builders are shorthands for it.
 
 use alloy_primitives::{Bytes, FixedBytes, B256};
 use ethereum_types::consensus::{
@@ -16,7 +17,10 @@ use ethereum_types::consensus::{
     light_client_header::{
         BeaconBlockHeader, ExecutionPayloadHeader, LightClientHeader, LightClientUpdate,
     },
-    merkle::{floorlog2, EXECUTION_PAYLOAD_GINDEX, FINALIZED_ROOT_GINDEX_ELECTRA},
+    merkle::{
+        floorlog2, EXECUTION_PAYLOAD_GINDEX, FINALIZED_ROOT_GINDEX_ELECTRA,
+        NEXT_SYNC_COMMITTEE_GINDEX_ELECTRA,
+    },
     signing_data::compute_signing_root,
     sync_committee::{SyncAggregate, SyncCommittee},
 };
@@ -34,14 +38,15 @@ pub const COMMITTEE_SIZE: usize = 8;
 pub const ANCHOR_SLOT: u64 = 100;
 /// How far an update finalizes past the slot it is built on.
 pub const FINALIZED_SLOT_STEP: u64 = 100;
-/// The last slot of sync committee period 0 with the chain's parameters (32 * 256 slots).
+/// Where sync committee period 0 ends with the chain's parameters (32 * 256 slots): the first slot
+/// of period 1. The last slot of period 0 is one before it.
 pub const PERIOD_END_SLOT: u64 = 8192;
 
 const SECONDS_PER_SLOT: u64 = 12;
-/// The execution state root the finalized header of an update commits to, unless a test picks one.
-const FINALIZED_EXECUTION_STATE_ROOT: B256 = B256::repeat_byte(0xaa);
-/// How far the attested header of an update is past its finalized header.
-const ATTESTED_SLOT_STEP: u64 = 64;
+/// The execution state root the attested header of an update commits to, unless a test picks one.
+const ATTESTED_EXECUTION_STATE_ROOT: B256 = B256::repeat_byte(0x11);
+/// How far the attested header of an update is past its finalized header, unless a test picks it.
+pub const ATTESTED_SLOT_STEP: u64 = 64;
 
 /// A synthetic chain with an 8-member sync committee, and a distinct 8-member next committee.
 pub struct SyntheticChain {
@@ -141,35 +146,21 @@ impl SyntheticChain {
     /// An update on top of the [`ANCHOR_SLOT`] consensus state, signed by the first `signers`
     /// committee members. See [`Self::update_after`].
     #[must_use]
-    pub fn update(&self, execution_state_root: B256, signers: usize) -> LightClientUpdate {
-        self.update_after(ANCHOR_SLOT, execution_state_root, signers)
-    }
-
-    /// Like [`Self::update`], but the finalized header commits to `finalized_execution_state_root`.
-    ///
-    /// Two updates that differ only in `finalized_execution_state_root` attest the same execution
-    /// state at one slot, yet carry different attested beacon headers and would store different
-    /// consensus states.
-    #[must_use]
-    pub fn update_finalizing(
+    pub fn update(
         &self,
-        execution_state_root: B256,
         finalized_execution_state_root: B256,
         signers: usize,
     ) -> LightClientUpdate {
-        self.period_0_update(
-            ANCHOR_SLOT,
-            [finalized_execution_state_root, execution_state_root],
-            signers,
-        )
+        self.update_after(ANCHOR_SLOT, finalized_execution_state_root, signers)
     }
 
-    /// An update on top of the consensus state at `trusted_slot`, attesting an execution state
-    /// root, signed by the first `signers` committee members.
+    /// An update on top of the consensus state at `trusted_slot`, whose finalized header commits
+    /// to `finalized_execution_state_root`, the root the client stores, signed by the first
+    /// `signers` committee members.
     ///
     /// The update finalizes [`FINALIZED_SLOT_STEP`] slots past `trusted_slot`, so feeding the
     /// finalized slot of one update to the next builds a chain of updates. Two updates that
-    /// differ only in `execution_state_root` attest to conflicting execution states at one slot.
+    /// differ only in `finalized_execution_state_root` finalize conflicting headers at one slot.
     ///
     /// # Panics
     /// Panics if `signers` exceeds [`COMMITTEE_SIZE`], or if the update would leave period 0.
@@ -177,33 +168,22 @@ impl SyntheticChain {
     pub fn update_after(
         &self,
         trusted_slot: u64,
-        execution_state_root: B256,
-        signers: usize,
-    ) -> LightClientUpdate {
-        self.period_0_update(
-            trusted_slot,
-            [FINALIZED_EXECUTION_STATE_ROOT, execution_state_root],
-            signers,
-        )
-    }
-
-    fn period_0_update(
-        &self,
-        trusted_slot: u64,
-        execution_state_roots: [B256; 2],
+        finalized_execution_state_root: B256,
         signers: usize,
     ) -> LightClientUpdate {
         let finalized_slot = trusted_slot + FINALIZED_SLOT_STEP;
         let attested_slot = finalized_slot + ATTESTED_SLOT_STEP;
-        let signature_slot = attested_slot + 1;
         assert!(
-            signature_slot < PERIOD_END_SLOT,
+            attested_slot + 1 < PERIOD_END_SLOT,
             "the update would leave sync committee period 0"
         );
-        self.signed_update(
-            &self.secret_keys,
-            [finalized_slot, attested_slot, signature_slot],
-            execution_state_roots,
+        self.update_at(
+            [finalized_slot, attested_slot],
+            [
+                finalized_execution_state_root,
+                ATTESTED_EXECUTION_STATE_ROOT,
+            ],
+            None,
             signers,
         )
     }
@@ -213,33 +193,72 @@ impl SyntheticChain {
     /// whose consensus state is still in period 0 (`ActiveSyncCommittee::Next`).
     ///
     /// It finalizes at `PERIOD_END_SLOT + FINALIZED_SLOT_STEP`. Two of them that differ only in
-    /// `execution_state_root` attest to conflicting execution states at one slot.
+    /// `finalized_execution_state_root` finalize conflicting headers at one slot.
     ///
     /// # Panics
     /// Panics if `signers` exceeds [`COMMITTEE_SIZE`].
     #[must_use]
     pub fn next_period_update(
         &self,
-        execution_state_root: B256,
+        finalized_execution_state_root: B256,
         signers: usize,
     ) -> LightClientUpdate {
         let finalized_slot = PERIOD_END_SLOT + FINALIZED_SLOT_STEP;
-        let attested_slot = finalized_slot + ATTESTED_SLOT_STEP;
+        self.update_at(
+            [finalized_slot, finalized_slot + ATTESTED_SLOT_STEP],
+            [
+                finalized_execution_state_root,
+                ATTESTED_EXECUTION_STATE_ROOT,
+            ],
+            None,
+            signers,
+        )
+    }
+
+    /// An update that finalizes a header at `finalized_slot` and is attested at `attested_slot`,
+    /// signed one slot later by the first `signers` members of the committee of that period (the
+    /// chain's committee in period 0, the next one in period 1).
+    ///
+    /// The execution state roots are those of the finalized and the attested header, in that
+    /// order. With a `next_sync_committee`, the attested state proves it.
+    ///
+    /// # Panics
+    /// Panics if `signers` exceeds [`COMMITTEE_SIZE`], or if the signature slot is past period 1.
+    #[must_use]
+    pub fn update_at(
+        &self,
+        [finalized_slot, attested_slot]: [u64; 2],
+        execution_state_roots: [B256; 2],
+        next_sync_committee: Option<&SyncCommittee>,
+        signers: usize,
+    ) -> LightClientUpdate {
+        let signature_slot = attested_slot + 1;
+        let secret_keys = match self
+            .client_state()
+            .compute_sync_committee_period_at_slot(signature_slot)
+        {
+            0 => &self.secret_keys,
+            1 => &self.next_secret_keys,
+            period => panic!("no committee known for period {period}"),
+        };
         self.signed_update(
-            &self.next_secret_keys,
-            [finalized_slot, attested_slot, attested_slot + 1],
-            [FINALIZED_EXECUTION_STATE_ROOT, execution_state_root],
+            secret_keys,
+            [finalized_slot, attested_slot, signature_slot],
+            execution_state_roots,
+            next_sync_committee,
             signers,
         )
     }
 
     /// Signs an update with the first `signers` of `secret_keys`. The execution state roots are
-    /// those of the finalized and the attested header, in that order.
+    /// those of the finalized and the attested header, in that order. A `next_sync_committee` is
+    /// proven against the attested state next to the finalized root.
     fn signed_update(
         &self,
         secret_keys: &[milagro_bls::SecretKey],
         [finalized_slot, attested_slot, signature_slot]: [u64; 3],
         [finalized_execution_state_root, execution_state_root]: [B256; 2],
+        next_sync_committee: Option<&SyncCommittee>,
         signers: usize,
     ) -> LightClientUpdate {
         assert!(
@@ -248,11 +267,9 @@ impl SyntheticChain {
         );
 
         let finalized_header = header(finalized_slot, B256::ZERO, finalized_execution_state_root);
-        let finality_branch = branch(floorlog2(FINALIZED_ROOT_GINDEX_ELECTRA));
-        let attested_state_root = fold(
+        let (attested_state_root, finality_branch, next_sync_committee_branch) = attested_state(
             finalized_header.beacon.tree_hash_root(),
-            &finality_branch,
-            get_subtree_index(FINALIZED_ROOT_GINDEX_ELECTRA),
+            next_sync_committee,
         );
         let attested_header = header(attested_slot, attested_state_root, execution_state_root);
 
@@ -279,8 +296,8 @@ impl SyntheticChain {
 
         LightClientUpdate {
             attested_header,
-            next_sync_committee: None,
-            next_sync_committee_branch: None,
+            next_sync_committee: next_sync_committee.cloned(),
+            next_sync_committee_branch,
             finalized_header,
             finality_branch,
             sync_aggregate: SyncAggregate {
@@ -339,6 +356,36 @@ fn header(slot: u64, state_root: B256, execution_state_root: B256) -> LightClien
         execution_block_hash: None,
         execution_branch,
     }
+}
+
+/// The root of a pre-Gloas-format beacon state holding `finalized_root`, and the finality branch
+/// proving it. With a `next_sync_committee`, the state holds that committee too, and its branch is
+/// returned.
+///
+/// Both gindices sit under one node (21): the finalized root under its left child (42), the next
+/// committee under its right child (43). Each branch carries the other subtree's root as its
+/// sibling there, so the two branches fold to one state root.
+fn attested_state(
+    finalized_root: B256,
+    next_sync_committee: Option<&SyncCommittee>,
+) -> (B256, Vec<B256>, Option<Vec<B256>>) {
+    let finalized_index = get_subtree_index(FINALIZED_ROOT_GINDEX_ELECTRA);
+    let mut finality_branch = branch(floorlog2(FINALIZED_ROOT_GINDEX_ELECTRA));
+    let next_sync_committee_branch = next_sync_committee.map(|committee| {
+        let next_index = get_subtree_index(NEXT_SYNC_COMMITTEE_GINDEX_ELECTRA);
+        let leaf_sibling = B256::repeat_byte(0x40);
+        // Node 43, the next committee's subtree, is the finalized root's third sibling.
+        finality_branch[2] = fold(committee.tree_hash_root(), &[leaf_sibling], next_index);
+        // Node 42, the finalized root's subtree, is the next committee's second sibling. Above
+        // node 21 both branches share their siblings.
+        let finalized_subtree = fold(finalized_root, &finality_branch[..2], finalized_index);
+        [leaf_sibling, finalized_subtree]
+            .into_iter()
+            .chain(finality_branch[3..].iter().copied())
+            .collect::<Vec<_>>()
+    });
+    let state_root = fold(finalized_root, &finality_branch, finalized_index);
+    (state_root, finality_branch, next_sync_committee_branch)
 }
 
 /// An arbitrary but fixed Merkle branch of `depth` nodes.
