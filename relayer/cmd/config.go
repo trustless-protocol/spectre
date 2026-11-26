@@ -173,7 +173,7 @@ type jsonConfig struct {
 	// must not also turn on a way to change it.
 	StatusAllowControl bool `json:"status_allow_control"`
 	// AllowedPorts lists the IBC ports this relayer relays for (#611). Absent or
-	// null means services.DefaultAllowedPorts; an empty list is refused. See
+	// null means services.DefaultPortAllowlist; an empty list is refused. See
 	// services.PortAllowlist.
 	AllowedPorts []string `json:"allowed_ports"`
 }

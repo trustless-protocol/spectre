@@ -243,4 +243,24 @@ func TestTimeoutScanSkipsRefusedRecords(t *testing.T) {
 	if n := strings.Count(logs.String(), "not timing out"); n != 1 {
 		t.Fatalf("skip reported %d times over two scans, want once:\n%s", n, logs.String())
 	}
+
+	// The record goes, and a re-created client's packet takes its sequence: a
+	// different packet, so it is reported again, and the noted set holds only
+	// what the tracker still holds.
+	if err := tracker.RemovePacketIfCurrent(junk); err != nil {
+		t.Fatal(err)
+	}
+	reused := junk
+	reused.TimeoutTimestamp = expired - 1
+	tracker.Add(reused, 11)
+	scan()
+	if n := strings.Count(logs.String(), "not timing out"); n != 2 {
+		t.Fatalf("skip reported %d times, want twice: the packet reusing the sequence is another packet:\n%s", n, logs.String())
+	}
+	svc.BatchBuilder.refusedMtx.Lock()
+	noted := len(svc.BatchBuilder.refusedNoted["Eth"])
+	svc.BatchBuilder.refusedMtx.Unlock()
+	if noted != 1 {
+		t.Fatalf("noted %d refused record(s), want 1: the removed one must not stay", noted)
+	}
 }

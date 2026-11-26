@@ -58,7 +58,7 @@ type BatchConfig struct {
 	// AllowedPorts decides which packets the relayer handles at all (#611); see
 	// PortAllowlist. It rides on BatchConfig because that is the one value every
 	// relay path already carries from the config file into its Services. The
-	// zero value means DefaultAllowedPorts.
+	// zero value means DefaultPortAllowlist.
 	AllowedPorts PortAllowlist
 }
 

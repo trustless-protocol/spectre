@@ -135,10 +135,11 @@ type BatchBuilder struct {
 	// same commitments both read it. It locks itself.
 	RefusedSends *RefusedSends
 
-	// refusedNoted holds the timeout records allowedDue has already reported,
-	// so each is logged once rather than every scan. Guarded by refusedMtx.
+	// refusedNoted holds, per timeout scanner tag, the records allowedDue
+	// skipped on its last scan, so each is logged once rather than every scan.
+	// Guarded by refusedMtx.
 	refusedMtx   sync.Mutex
-	refusedNoted map[string]struct{}
+	refusedNoted map[string]map[string]struct{}
 
 	// A flushed chunk is absent from the queue while its handler is running.
 	// Keep a multiset of its lowest source heights so durable recovery cursors
@@ -245,7 +246,7 @@ func NewPersistentBatchBuilder(stateDir string) (*BatchBuilder, error) {
 
 // usePorts installs the configured allowed_ports. A zero list keeps the default,
 // so a Config built without one (tests, one-shot commands) is still restricted
-// to DefaultAllowedPorts rather than open to every port.
+// to the default ["transfer"] rather than open to every port.
 func (b *BatchBuilder) usePorts(ports PortAllowlist) {
 	if !ports.IsZero() {
 		b.ports = ports
@@ -264,9 +265,6 @@ func (b *BatchBuilder) CheckPorts(packet channeltypesv2.Packet) error {
 func (b *BatchBuilder) CheckSourcePorts(packet channeltypesv2.Packet) error {
 	return b.ports.CheckSource(packet)
 }
-
-// AllowedPorts returns the allowed_ports rule in force, for logs.
-func (b *BatchBuilder) AllowedPorts() PortAllowlist { return b.ports }
 
 func (b *BatchBuilder) AddCosmos(packet CosmosPacket) {
 	b.cosmosMtx.Lock()

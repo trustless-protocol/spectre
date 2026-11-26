@@ -10,9 +10,10 @@ import (
 	channeltypesv2 "github.com/cosmos/ibc-go/v10/modules/core/04-channel/v2/types"
 )
 
-// DefaultAllowedPorts is what a config without allowed_ports gets: the ICS20
-// port, the only IBC app this relayer serves out of the box.
-var DefaultAllowedPorts = []string{"transfer"}
+// defaultAllowedPort is what a config without allowed_ports gets: the ICS20
+// port, the only IBC app this relayer serves out of the box. A constant, so no
+// importer can change the default by appending to it.
+const defaultAllowedPort = "transfer"
 
 // PortAllowlist is the set of IBC ports this relayer relays packets for (#611).
 //
@@ -56,13 +57,10 @@ func NewPortAllowlist(ports []string) (PortAllowlist, error) {
 	return PortAllowlist{ports: set}, nil
 }
 
-// DefaultPortAllowlist is DefaultAllowedPorts as a PortAllowlist.
+// DefaultPortAllowlist is the list a config without allowed_ports gets:
+// ["transfer"].
 func DefaultPortAllowlist() PortAllowlist {
-	list, err := NewPortAllowlist(DefaultAllowedPorts)
-	if err != nil {
-		panic(err) // DefaultAllowedPorts is a constant list; a failure here is a coding error
-	}
-	return list
+	return PortAllowlist{ports: map[string]struct{}{defaultAllowedPort: {}}}
 }
 
 // IsZero reports whether the list was never built.
@@ -139,37 +137,57 @@ func (b *BatchBuilder) TrackEthSend(packet channeltypesv2.Packet, blockNumber ui
 // tracker already held when the relayer was upgraded or allowed_ports narrowed.
 // They are skipped, not removed: a list that left out a real port by mistake
 // must not cost a user their refund, and fixing the config brings the record
-// back. Each skipped record is logged once per process, since the scan runs
-// every 30 seconds.
+// back. The scan runs every 30 seconds, so each skipped record is logged once,
+// when it is first skipped (see noteRefusals).
 func (b *BatchBuilder) allowedDue(pending []pendingPacketInfo, tag string) []pendingPacketInfo {
 	kept := make([]pendingPacketInfo, 0, len(pending))
+	var refused []refusedRecord
 	for _, info := range pending {
 		err := b.CheckSourcePorts(info.Packet)
 		if err == nil {
 			kept = append(kept, info)
 			continue
 		}
-		if b.firstRefusal(tag, info.Packet) {
-			log.Printf("[%sTimeoutScan] src=%s seq=%d: not timing out, %v; the record is kept",
-				tag, info.Packet.SourceClient, info.Packet.Sequence, err)
-		}
+		refused = append(refused, refusedRecord{packet: info.Packet, reason: err})
+	}
+	for _, r := range b.noteRefusals(tag, refused) {
+		log.Printf("[%sTimeoutScan] src=%s seq=%d: not timing out, %v; the record is kept",
+			tag, r.packet.SourceClient, r.packet.Sequence, r.reason)
 	}
 	return kept
 }
 
-// firstRefusal reports whether this is the first time allowedDue skipped this
-// packet in this process. The scanners of one Services run on separate
-// goroutines, hence the lock.
-func (b *BatchBuilder) firstRefusal(tag string, packet channeltypesv2.Packet) bool {
-	key := fmt.Sprintf("%s/%s/%d", tag, packet.SourceClient, packet.Sequence)
+// refusedRecord is a due timeout record allowedDue skipped, with its reason.
+type refusedRecord struct {
+	packet channeltypesv2.Packet
+	reason error
+}
+
+// noteRefusals replaces the set of records this scan skipped and returns the
+// ones the previous scan of the same tracker did not, which are the ones to
+// log. allowedDue never charges a skipped record a retry, so it is normally due
+// on every scan and stays in the set; one that leaves the tracker leaves the
+// set. A record still held back by a backoff from before it was refused is
+// missing from the scans it sits out, so it is logged again when it returns:
+// one line per backoff, not one per scan. Keyed by the packet commitment, so a
+// re-created client's new packet at the same sequence is logged afresh. The
+// scanners of one Services run on separate goroutines, hence the lock.
+func (b *BatchBuilder) noteRefusals(tag string, refused []refusedRecord) []refusedRecord {
+	current := make(map[string]struct{}, len(refused))
+	var fresh []refusedRecord
 	b.refusedMtx.Lock()
 	defer b.refusedMtx.Unlock()
+	previous := b.refusedNoted[tag]
+	for _, r := range refused {
+		key := fmt.Sprintf("%s/%d/%x", r.packet.SourceClient, r.packet.Sequence, channeltypesv2.CommitPacket(r.packet))
+		current[key] = struct{}{}
+		if _, seen := previous[key]; !seen {
+			fresh = append(fresh, r)
+		}
+	}
 	if b.refusedNoted == nil {
-		b.refusedNoted = make(map[string]struct{})
+		b.refusedNoted = make(map[string]map[string]struct{})
 	}
-	if _, seen := b.refusedNoted[key]; seen {
-		return false
-	}
-	b.refusedNoted[key] = struct{}{}
-	return true
+	b.refusedNoted[tag] = current
+	return fresh
 }

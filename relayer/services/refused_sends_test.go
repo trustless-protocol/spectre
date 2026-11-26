@@ -68,3 +68,37 @@ func TestRefusedSends_ConcurrentUse(t *testing.T) {
 		t.Fatalf("len = %d, want 100", r.Len())
 	}
 }
+
+// Prune walks the smaller side, the set or the window; both walks must forget
+// the same sends.
+func TestRefusedSends_PruneEitherWalk(t *testing.T) {
+	commitment := ethcommon.HexToHash("0x01")
+	for _, tc := range []struct {
+		name     string
+		lo, hi   uint64
+		remember []uint64
+	}{
+		{"set smaller than the window", 1, 200, []uint64{5, 150}},
+		{"window smaller than the set", 4, 6, []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r RefusedSends
+			for _, seq := range tc.remember {
+				r.Remember("client-0", seq, commitment)
+			}
+			r.Remember("client-1", 5, commitment) // another client: never touched
+			// Only 5 is still outstanding in the window.
+			r.Prune("client-0", tc.lo, tc.hi, []uint64{5})
+			for _, seq := range tc.remember {
+				inWindow := seq >= tc.lo && seq <= tc.hi
+				want := !inWindow || seq == 5
+				if got := r.Known("client-0", seq, commitment); got != want {
+					t.Errorf("seq %d known = %v, want %v", seq, got, want)
+				}
+			}
+			if !r.Known("client-1", 5, commitment) {
+				t.Error("another client's send was pruned")
+			}
+		})
+	}
+}

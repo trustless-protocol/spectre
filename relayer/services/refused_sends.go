@@ -60,8 +60,9 @@ func (r *RefusedSends) Remember(clientID string, sequence uint64, commitment eth
 
 // Prune forgets the refused sends of clientID in [lo, hi] that a probe of that
 // window no longer found outstanding -- someone else timed them out -- so the
-// set never holds more than the router still does. It walks only the window
-// (one probe's worth of sequences), not the whole set.
+// set never holds more than the router still does. It walks whichever is
+// smaller, the set or the window (one probe's worth of sequences), since it runs
+// under the lock the other flush loops share on every pass.
 func (r *RefusedSends) Prune(clientID string, lo, hi uint64, outstanding []uint64) {
 	if r == nil || hi < lo {
 		return
@@ -73,6 +74,17 @@ func (r *RefusedSends) Prune(clientID string, lo, hi uint64, outstanding []uint6
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.sent) == 0 {
+		return
+	}
+	if uint64(len(r.sent)) <= hi-lo {
+		for key := range r.sent {
+			if key.clientID != clientID || key.sequence < lo || key.sequence > hi {
+				continue
+			}
+			if _, open := still[key.sequence]; !open {
+				delete(r.sent, key)
+			}
+		}
 		return
 	}
 	for seq := lo; ; seq++ {
