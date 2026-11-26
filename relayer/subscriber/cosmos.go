@@ -1024,16 +1024,20 @@ func enqueueCosmosPackets(
 			continue
 		}
 
+		// Not queued when its source app is outside allowed_ports (#611), on the
+		// live path and before the recovery query below alike. It is never
+		// relayed or tracked, and a queued one would hold up the real packets
+		// behind it. One refused only for its destination port goes on to the
+		// relay module, which tracks it for its timeout. The mirror of the ETH
+		// subscriber's ignoredOutsideAllowedPorts.
+		if err := batchBuilder.CheckSourcePorts(*packet.Packet); err != nil {
+			ctx.Logger.Printf("[SubscribeCosmos] %s seq=%d ignored: %v", packet.Type, packet.Packet.Sequence, err)
+			seenEvents[key] = struct{}{}
+			stats.skipped++
+			continue
+		}
+
 		if recovery {
-			// Before the ETH query below, the mirror of the ETH recovery: a
-			// packet whose source port is outside allowed_ports is never relayed
-			// or tracked (#611). One refused only for its destination port goes
-			// on to the relay module, which tracks it for its timeout.
-			if batchBuilder.CheckSourcePorts(*packet.Packet) != nil {
-				seenEvents[key] = struct{}{}
-				stats.skipped++
-				continue
-			}
 			shouldEnqueue, err := shouldEnqueueRecoveredCosmosPacket(stdCtx, ctx, packet)
 			if err != nil {
 				return stats, err

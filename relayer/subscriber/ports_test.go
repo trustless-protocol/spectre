@@ -1,10 +1,12 @@
 package subscriber
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log"
 	"math/big"
+	"strings"
 	"testing"
 
 	contractICS26Router "relayer/bindings/ICS26Router"
@@ -23,26 +25,92 @@ func junkEthPayloads() []contractICS26Router.IICS26RouterMsgsPayload {
 	return []contractICS26Router.IICS26RouterMsgsPayload{{SourcePort: junkPort, DestPort: "transfer"}}
 }
 
-// #611. A junk send on the live path is still queued -- the relay module
-// refuses it there and reports it -- but it is never tracked: a tracked send
-// expires and is then timed out at the relayer's expense, into the sender's
-// own onTimeoutPacket.
-func TestEnqueueEthSendPacket_OutsideAllowedPortsIsNotTracked(t *testing.T) {
-	bb := services.NewBatchBuilder()
-	ev := &contractICS26Router.ContractICS26RouterSendPacket{
-		Sequence: big.NewInt(7),
-		Packet: contractICS26Router.IICS26RouterMsgsPacket{
-			SourceClient: "eth-client-0", DestClient: "cosmos-client-0", Payloads: junkEthPayloads(),
-		},
-		Raw: gethtypes.Log{BlockNumber: 88},
+// #611. A junk send is neither tracked -- a tracked send expires and is then
+// timed out at the relayer's expense, into the sender's own onTimeoutPacket --
+// nor queued: the queue drains a few packets per tick, in order, so a queued
+// junk send delays every real packet behind it. A send from the transfer app
+// aimed at a refused port is both: tracked for its refund, queued for the
+// module to refuse its delivery.
+func TestEnqueueEthSendPacket_OutsideAllowedPorts(t *testing.T) {
+	send := func(seq int64, payloads []contractICS26Router.IICS26RouterMsgsPayload) *contractICS26Router.ContractICS26RouterSendPacket {
+		return &contractICS26Router.ContractICS26RouterSendPacket{
+			Sequence: big.NewInt(seq),
+			Packet: contractICS26Router.IICS26RouterMsgsPacket{
+				SourceClient: "eth-client-0", DestClient: "cosmos-client-0", Payloads: payloads,
+			},
+			Raw: gethtypes.Log{BlockNumber: 88, Index: uint(seq)},
+		}
 	}
 
-	enqueued, err := enqueueEthSendPacket(bb, ev, nil)
-	if err != nil || !enqueued {
-		t.Fatalf("enqueue = %v, %v; want the event handed on for the module to refuse", enqueued, err)
+	t.Run("a junk send is neither tracked nor queued", func(t *testing.T) {
+		bb := services.NewBatchBuilder()
+		var logs bytes.Buffer
+		enqueued, err := enqueueEthSendPacket(bb, log.New(&logs, "", 0), send(7, junkEthPayloads()), map[ethEventKey]struct{}{})
+		if err != nil || enqueued {
+			t.Fatalf("enqueue = %v, %v; want false, nil", enqueued, err)
+		}
+		if _, eth := bb.QueueDepths(); eth != 0 || bb.EthPendingTracker.Len() != 0 {
+			t.Fatalf("queued %d, tracked %d; want neither", eth, bb.EthPendingTracker.Len())
+		}
+		if !strings.Contains(logs.String(), "SendPacket seq=7 ignored: source port") {
+			t.Fatalf("an ignored send must say so:\n%s", logs.String())
+		}
+	})
+
+	t.Run("a transfer send aimed at a refused port is tracked and queued", func(t *testing.T) {
+		bb := services.NewBatchBuilder()
+		aimed := []contractICS26Router.IICS26RouterMsgsPayload{{SourcePort: "transfer", DestPort: junkPort}}
+		enqueued, err := enqueueEthSendPacket(bb, log.New(io.Discard, "", 0), send(8, aimed), map[ethEventKey]struct{}{})
+		if err != nil || !enqueued {
+			t.Fatalf("enqueue = %v, %v; want true, nil", enqueued, err)
+		}
+		if _, eth := bb.QueueDepths(); eth != 1 || bb.EthPendingTracker.Len() != 1 {
+			t.Fatalf("queued %d, tracked %d; want 1 and 1", eth, bb.EthPendingTracker.Len())
+		}
+	})
+}
+
+// The acknowledgement half: an ack the router wrote for a Cosmos send runs the
+// Cosmos source app when relayed, so a junk Cosmos app's ack stays out of the
+// queue too.
+func TestEnqueueEthWriteAcknowledgement_OutsideAllowedPortsIsNotQueued(t *testing.T) {
+	bb := services.NewBatchBuilder()
+	ev := &contractICS26Router.ContractICS26RouterWriteAcknowledgement{
+		Sequence:         big.NewInt(9),
+		Acknowledgements: [][]byte{[]byte("ack")},
+		Packet: contractICS26Router.IICS26RouterMsgsPacket{
+			SourceClient: "cosmos-client-0", DestClient: "eth-client-0", Payloads: junkEthPayloads(),
+		},
+		Raw: gethtypes.Log{BlockNumber: 99},
 	}
-	if got := bb.EthPendingTracker.Len(); got != 0 {
-		t.Fatalf("eth pending tracker len = %d, want 0", got)
+
+	if enqueueEthWriteAcknowledgement(bb, log.New(io.Discard, "", 0), ev, map[ethEventKey]struct{}{}) {
+		t.Fatal("a junk app's acknowledgement was queued")
+	}
+	if _, eth := bb.QueueDepths(); eth != 0 {
+		t.Fatalf("queued %d, want 0", eth)
+	}
+}
+
+// The Cosmos live path mirrors the ETH one.
+func TestEnqueueCosmosPackets_LiveKeepsJunkOutOfTheQueue(t *testing.T) {
+	const ethOnCosmos, cosmosOnEVM = "08-wasm-0", "eth-router-0"
+	junk := cosmosTestPacket(1, ethOnCosmos, cosmosOnEVM)
+	junk.Packet.Payloads = []channeltypesv2.Payload{{SourcePort: junkPort, DestinationPort: "transfer"}}
+	aimed := cosmosTestPacket(2, ethOnCosmos, cosmosOnEVM)
+	aimed.Packet.Payloads = []channeltypesv2.Payload{{SourcePort: "transfer", DestinationPort: junkPort}}
+
+	bb := services.NewBatchBuilder()
+	stats, err := enqueueCosmosPackets(context.Background(), cosmosTestDeps(ethOnCosmos, cosmosOnEVM), bb,
+		[]services.CosmosPacket{junk, aimed}, map[cosmosEventKey]struct{}{}, false)
+	if err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if stats.skipped != 1 || stats.recovered != 1 {
+		t.Fatalf("stats = %+v, want the junk send skipped and the aimed one queued", stats)
+	}
+	if cosmos, _ := bb.QueueDepths(); cosmos != 1 {
+		t.Fatalf("queued %d packet(s), want only the transfer app's", cosmos)
 	}
 }
 

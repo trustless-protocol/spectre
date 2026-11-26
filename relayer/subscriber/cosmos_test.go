@@ -953,11 +953,14 @@ func cosmosTestDeps(ethOnCosmos, cosmosOnEVM string) cosmosDeps {
 	}
 }
 
+// cosmosTestPacket is an ICS20 send: allowed_ports keeps a packet without a
+// transfer payload out of the queue, and no Cosmos chain emits one anyway.
 func cosmosTestPacket(seq uint64, src, dst string) services.CosmosPacket {
 	return services.CosmosPacket{
 		Type:        services.CosmosSend,
 		BlockNumber: 100,
-		Packet:      &channeltypesv2.Packet{Sequence: seq, SourceClient: src, DestinationClient: dst},
+		Packet: &channeltypesv2.Packet{Sequence: seq, SourceClient: src, DestinationClient: dst,
+			Payloads: []channeltypesv2.Payload{{SourcePort: "transfer", DestinationPort: "transfer"}}},
 	}
 }
 
