@@ -128,6 +128,10 @@ type Source struct {
 	// nil means the enumeration backstop cannot register what it skips.
 	track func(packet []byte, height uint64) bool
 
+	// portCheck applies allowed_ports to a send's source port; see
+	// WithPortCheck. nil means every send is looked up on every pass.
+	portCheck func(packet []byte) error
+
 	// logScanChunk caps the block span of a single eth_getLogs. 0 means "one call
 	// for the whole range", which is what every provider that does not cap the span
 	// wants. Providers that do cap it vary by three orders of magnitude (Alchemy's
@@ -242,6 +246,16 @@ func (s *Source) WithAckSettleHook(settle func(packet []byte)) *Source {
 // Optional; without it an expired send found only by the backstop is not refunded.
 func (s *Source) WithPendingTracker(track func(packet []byte, height uint64) bool) *Source {
 	s.track = track
+	return s
+}
+
+// WithPortCheck lets the enumeration backstop recognise a send from an app
+// outside allowed_ports (#611). Such a send is never relayed or timed out, so
+// its commitment stays on the router; the backstop remembers it and stops
+// resolving its log on every pass. check takes the proto-marshaled packet and
+// returns an error when its source port is refused.
+func (s *Source) WithPortCheck(check func(packet []byte) error) *Source {
+	s.portCheck = check
 	return s
 }
 

@@ -318,6 +318,9 @@ func buildL2ToCosmosModule(logger *zap.Logger, cfg l2ToCosmosConfig, txHandler s
 		// module's track hook never sees it; the backstop registers it itself so
 		// the timeout scanner can refund it.
 		WithPendingTracker(trackL2Pending).
+		// And it stops looking up the sends from apps outside allowed_ports,
+		// which stay outstanding for good once nothing relays or times them out.
+		WithPortCheck(sourcePortCheck(timeoutReturn.svc)).
 		// Reconcile against what Cosmos already records, so a packet another
 		// relayer settled is not proven a second time.
 		WithCosmosPacketState(l2rollup.NewCosmosPacketState(svcCtx)).

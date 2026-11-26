@@ -156,3 +156,27 @@ func TestPortFilter(t *testing.T) {
 		t.Fatalf("filter(garbage) = %v, want a decode refusal", err)
 	}
 }
+
+// sourcePortCheck is what the L2 enumeration backstop uses to recognise a send
+// it will never relay. It judges the source port alone: a transfer send aimed
+// at a refused port is still the transfer app's, tracked for its refund.
+func TestSourcePortCheck(t *testing.T) {
+	check := sourcePortCheck(services.New(nil, nil, services.DefaultConfig()))
+	encode := func(sourcePort, destPort string) []byte {
+		t.Helper()
+		pkt := ackTestPacket(1)
+		pkt.Payloads = []channeltypesv2.Payload{{SourcePort: sourcePort, DestinationPort: destPort}}
+		raw, err := pkt.Marshal()
+		if err != nil {
+			t.Fatalf("marshal packet: %v", err)
+		}
+		return raw
+	}
+	const junk = "0x5fbdb2315678afecb367f032d93f642f64180aa3"
+	if err := check(encode("transfer", junk)); err != nil {
+		t.Fatalf("check(transfer -> junk) = %v, want nil", err)
+	}
+	if err := check(encode(junk, "transfer")); err == nil {
+		t.Fatal("check(junk -> transfer) = nil, want a refusal")
+	}
+}

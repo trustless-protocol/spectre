@@ -507,26 +507,28 @@ func TestUnrelayedPackets(t *testing.T) {
 }
 
 // #611: the flush registers the sends it finds in the timeout tracker itself,
-// outside the relay module's filter. A send outside allowed_ports must stay
-// out of it, or its timeout is later paid for -- the expired one most of all,
-// since nothing else would ever hand it to the scanner. A live junk send is
-// still listed: the module refuses it and reports it.
-func TestUnrelayedPackets_DoesNotTrackSendsOutsideAllowedPorts(t *testing.T) {
+// outside the relay module's filter, so a send from an app outside
+// allowed_ports must stay out of it, or its timeout is later paid for -- the
+// expired one most of all, since nothing else would ever hand it to the
+// scanner. Such a send is never relayed or timed out, so its commitment stays
+// for good: the flush remembers it and stops resolving its log every pass. A
+// send from the transfer app aimed at a refused port is tracked for its refund
+// and listed for the module, which refuses only its delivery.
+func TestUnrelayedPackets_SendsOutsideAllowedPorts(t *testing.T) {
 	node := rpcmock.NewEVMNode(t)
 	a := flushABI(t)
 	node.SetBlockNumber(500)
-	node.SetStorage(flushRouter, services.EthPrevSequenceSendKey(flushCosmosOnEVM), ethcommon.BigToHash(big.NewInt(3)))
+	node.SetStorage(flushRouter, services.EthPrevSequenceSendKey(flushCosmosOnEVM), ethcommon.BigToHash(big.NewInt(4)))
 
-	junkPayloads := []contractICS26Router.IICS26RouterMsgsPayload{{
-		SourcePort: "0x5fbdb2315678afecb367f032d93f642f64180aa3", DestPort: "transfer",
-		Version: "ics20-1", Encoding: "application/json", Value: []byte("{}"),
-	}}
+	junkPort := "0x5fbdb2315678afecb367f032d93f642f64180aa3"
 	transfer := flushEthPacket(1, flushCosmosOnEVM, flushEVMOnCosmos, 4_000_000_000)
 	junkLive := flushEthPacket(2, flushCosmosOnEVM, flushEVMOnCosmos, 4_000_000_000)
-	junkLive.Payloads = junkPayloads
+	junkLive.Payloads[0].SourcePort = junkPort
 	junkExpired := flushEthPacket(3, flushCosmosOnEVM, flushEVMOnCosmos, 1)
-	junkExpired.Payloads = junkPayloads
-	for _, pkt := range []contractICS26Router.IICS26RouterMsgsPacket{transfer, junkLive, junkExpired} {
+	junkExpired.Payloads[0].SourcePort = junkPort
+	aimed := flushEthPacket(4, flushCosmosOnEVM, flushEVMOnCosmos, 4_000_000_000)
+	aimed.Payloads[0].DestPort = junkPort
+	for _, pkt := range []contractICS26Router.IICS26RouterMsgsPacket{transfer, junkLive, junkExpired, aimed} {
 		node.SetStorage(flushRouter, services.EthIBCStorageKey(services.EthPath(flushCosmosOnEVM, pkt.Sequence, services.EthPathCommitment)), commitmentOf(pkt))
 		data, err := a.Events["SendPacket"].Inputs.NonIndexed().Pack(pkt)
 		if err != nil {
@@ -536,18 +538,38 @@ func TestUnrelayedPackets_DoesNotTrackSendsOutsideAllowedPorts(t *testing.T) {
 	}
 
 	s := newFlushSource(t, node, nil)
-	events, err := s.UnrelayedPackets(context.Background())
-	if err != nil {
-		t.Fatalf("UnrelayedPackets: %v", err)
+	pass := func() (map[uint64]bool, int) {
+		t.Helper()
+		before := node.MethodCalls("eth_getLogs")
+		events, err := s.UnrelayedPackets(context.Background())
+		if err != nil {
+			t.Fatalf("UnrelayedPackets: %v", err)
+		}
+		listed := map[uint64]bool{}
+		for _, e := range events {
+			listed[e.Sequence] = true
+		}
+		return listed, node.MethodCalls("eth_getLogs") - before
 	}
-	if got := trackedSequences(s.bb.EthPendingTracker); len(got) != 1 || !got[1] {
-		t.Fatalf("tracked sequences = %v, want only the ICS20 send (1)", got)
+
+	listed, firstLookups := pass()
+	if got := trackedSequences(s.bb.EthPendingTracker); len(got) != 2 || !got[1] || !got[4] {
+		t.Fatalf("tracked sequences = %v, want the transfer app's sends (1, 4)", got)
 	}
-	listed := map[uint64]bool{}
-	for _, e := range events {
-		listed[e.Sequence] = true
+	if len(listed) != 2 || !listed[1] || !listed[4] {
+		t.Fatalf("listed sequences = %v, want the transfer app's live sends (1, 4)", listed)
 	}
-	if len(listed) != 2 || !listed[1] || !listed[2] {
-		t.Fatalf("listed sequences = %v, want the two live sends (1, 2)", listed)
+
+	_, secondLookups := pass()
+	if firstLookups == 0 || secondLookups*2 != firstLookups {
+		t.Fatalf("log lookups: first pass %d, second %d; want the second to skip the two junk sends (half the first)", firstLookups, secondLookups)
+	}
+
+	// Someone else times the live junk send out: its commitment goes, and so
+	// does the entry.
+	node.SetStorage(flushRouter, services.EthIBCStorageKey(services.EthPath(flushCosmosOnEVM, 2, services.EthPathCommitment)), ethcommon.Hash{})
+	pass()
+	if got := s.flush.refused.Len(); got != 1 {
+		t.Fatalf("remembered %d refused send(s) after one was cleared, want 1", got)
 	}
 }

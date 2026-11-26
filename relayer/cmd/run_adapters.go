@@ -38,6 +38,19 @@ func portFilter(svc *services.Services) relay.PacketFilterFunc {
 	}
 }
 
+// sourcePortCheck applies the Services' allowed_ports to a packet's source
+// port, for a chain source that only needs to know whether a send's app is one
+// this relayer serves (l2rollup.Source.WithPortCheck).
+func sourcePortCheck(svc *services.Services) func(raw []byte) error {
+	return func(raw []byte) error {
+		var pkt channeltypesv2.Packet
+		if err := pkt.Unmarshal(raw); err != nil {
+			return fmt.Errorf("decode packet: %w", err)
+		}
+		return svc.BatchBuilder.CheckSourcePorts(pkt)
+	}
+}
+
 // runAdapterEngine drives one source's bidirectional relay through the generic
 // relay.Module. Proof generation, gap recovery and timeout scanning stay in
 // services and are reached through the chain adapters; the module owns only the

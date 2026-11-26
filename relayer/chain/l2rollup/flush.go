@@ -22,6 +22,9 @@ type flushState struct {
 	// seeded records that span took its starting chunk from logScanChunk. The
 	// scan loop seeds its own LogSpan the same way; both narrow from there.
 	seeded bool
+	// refused holds the outstanding sends from apps outside allowed_ports, so
+	// a pass does not resolve their logs again (#611).
+	refused evmflush.RefusedSends
 }
 
 // flushQueryTimeout bounds one enumeration pass.
@@ -110,6 +113,7 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 	if err != nil {
 		return nil, err
 	}
+	s.flush.refused.Prune(lo, hi, slots)
 	// The cursor moves only once the probe has answered -- a failed probe leaves
 	// the window to the next pass -- and only as far as the lookups got: a pass
 	// that runs out of budget resumes at the first send it did not resolve.
@@ -117,6 +121,9 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 	hold := -1 // a send the pass refused to handle (it could not be tracked), or -1
 	var events []chain.Event
 	for i, slot := range slots {
+		if s.flush.refused.Known(slot) {
+			continue // refused on an earlier pass, and still the same packet
+		}
 		ev, found, err := router.SendLog(ctx, s.l2ClientID, slot.Sequence, slot.Value)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -135,6 +142,18 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 		e, ok := l2SendToEvent(ev, s.cosmosWasmClientID)
 		if !ok {
 			continue
+		}
+		// The mirror of the ETH source's: a send from an app outside
+		// allowed_ports stays outstanding for good, so remember it and skip it
+		// before SendLog on later passes. Ahead of the expiry branch below, whose
+		// track hook would refuse it anyway.
+		if s.portCheck != nil {
+			if err := s.portCheck(e.Raw); err != nil {
+				s.flush.refused.Remember(slot)
+				log.Printf("[l2->cosmos Flush] send seq=%d ignored: %v; not looked up again while it stays outstanding",
+					slot.Sequence, err)
+				continue
+			}
 		}
 		// Past its timeout it can never be received on Cosmos; the L2 timeout
 		// scanner refunds it. The same rule MembershipProof applies, applied here

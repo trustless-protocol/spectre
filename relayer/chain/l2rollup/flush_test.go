@@ -372,3 +372,58 @@ func TestUnrelayedPackets(t *testing.T) {
 		}
 	})
 }
+
+// #611, the mirror of the ETH source's test: a send from an app outside
+// allowed_ports stays outstanding for good, so the L2 backstop remembers it
+// and stops resolving its log on every pass.
+func TestUnrelayedPackets_RemembersSendsOutsideAllowedPorts(t *testing.T) {
+	const junkPort = "0x5fbdb2315678afecb367f032d93f642f64180aa3"
+	node := rpcmock.NewEVMNode(t)
+	a := l2FlushABI(t)
+	node.SetBlockNumber(300)
+	node.SetStorage(l2FlushRouter, services.EthPrevSequenceSendKey(l2FlushClient), ethcommon.BigToHash(big.NewInt(2)))
+	transfer := flushL2Packet(1, l2FlushClient, l2FlushWasmName)
+	junk := flushL2Packet(2, l2FlushClient, l2FlushWasmName)
+	junk.Payloads[0].SourcePort = junkPort
+	for _, pkt := range []contractICS26Router.IICS26RouterMsgsPacket{transfer, junk} {
+		node.SetStorage(l2FlushRouter, services.EthIBCStorageKey(services.EthPath(l2FlushClient, pkt.Sequence, services.EthPathCommitment)), l2Commitment(pkt))
+		node.AddLog(l2Log(t, a, "SendPacket", l2FlushClient, 10+pkt.Sequence, pkt))
+	}
+	refuseJunk := func(raw []byte) error {
+		var pkt channeltypesv2.Packet
+		if err := pkt.Unmarshal(raw); err != nil {
+			return err
+		}
+		if pkt.Payloads[0].SourcePort == junkPort {
+			return errors.New("source port is not in allowed_ports")
+		}
+		return nil
+	}
+	src := (&Source{eth: node.Client(t), router: l2FlushRouter, l2ClientID: l2FlushClient, cosmosWasmClientID: l2FlushWasmName}).
+		WithPortCheck(refuseJunk)
+
+	pass := func() ([]chain.Event, int) {
+		t.Helper()
+		before := node.MethodCalls("eth_getLogs")
+		events, err := src.UnrelayedPackets(context.Background())
+		if err != nil {
+			t.Fatalf("UnrelayedPackets: %v", err)
+		}
+		return events, node.MethodCalls("eth_getLogs") - before
+	}
+
+	events, firstLookups := pass()
+	if len(events) != 1 || events[0].Sequence != 1 {
+		t.Fatalf("events = %+v, want only the transfer send (seq 1)", events)
+	}
+	_, secondLookups := pass()
+	if firstLookups == 0 || secondLookups*2 != firstLookups {
+		t.Fatalf("log lookups: first pass %d, second %d; want the second to skip the junk send (half the first)", firstLookups, secondLookups)
+	}
+
+	node.SetStorage(l2FlushRouter, services.EthIBCStorageKey(services.EthPath(l2FlushClient, 2, services.EthPathCommitment)), ethcommon.Hash{})
+	pass()
+	if got := src.flush.refused.Len(); got != 0 {
+		t.Fatalf("remembered %d refused send(s) after its commitment was cleared, want 0", got)
+	}
+}
