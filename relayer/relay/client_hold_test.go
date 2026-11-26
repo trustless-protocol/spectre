@@ -501,3 +501,171 @@ func TestClientHoldOnSimulationRejection(t *testing.T) {
 		}
 	})
 }
+
+// forgedFrozenRevert is what the EVM pre-flight returns when a message reverts
+// with the FrozenClientState() selector. The selector is four bytes any contract
+// can revert with: here an ERC20 whose transfer reverts with it, reached by the
+// refund of an acknowledgement or a timeout (#606 P1-1).
+var forgedFrozenRevert = fmt.Errorf("multicall would revert with FrozenClientState at block 12; not broadcast: %w",
+	services.ErrClientNotActive)
+
+// sentinelPoisonDest is an EVM destination with an Active client on which one
+// packet's own callback reverts with the FrozenClientState() selector. A batch
+// carrying that packet reverts as a whole, and commits nothing.
+type sentinelPoisonDest struct {
+	statusDest
+	poison string
+}
+
+func (d *sentinelPoisonDest) RelayPackets(_ context.Context, packets []chain.RelayPacket) (int, error) {
+	d.relayCalls++
+	for _, p := range packets {
+		if string(p.Packet) == d.poison {
+			return 0, forgedFrozenRevert
+		}
+	}
+	d.relayed = append(d.relayed, packets...)
+	return len(packets), nil
+}
+
+// foldingSentinelPoisonDest is sentinelPoisonDest on a destination that folds
+// the client update into the packet transaction.
+type foldingSentinelPoisonDest struct {
+	sentinelPoisonDest
+	foldCalls int
+}
+
+func (d *foldingSentinelPoisonDest) SupportsUpdatePacketFolding() bool { return true }
+
+func (d *foldingSentinelPoisonDest) RelayWithUpdate(_ context.Context, _ string, update chain.ClientUpdate, packets []chain.RelayPacket) error {
+	d.foldCalls++
+	for _, p := range packets {
+		if string(p.Packet) == d.poison {
+			return forgedFrozenRevert
+		}
+	}
+	d.updates = append(d.updates, update)
+	d.relayed = append(d.relayed, packets...)
+	return nil
+}
+
+func relayedPayloads(packets []chain.RelayPacket) string {
+	payloads := make([]string, len(packets))
+	for i, p := range packets {
+		payloads[i] = string(p.Packet)
+	}
+	return strings.Join(payloads, ",")
+}
+
+// #606 P1-1: the not-active sentinel holds the direction only when the client
+// does not answer Active. Before, any packet whose callback reverted with the
+// FrozenClientState() selector held the whole direction, re-armed after every
+// probe, and its batch-mates were never delivered.
+func TestClientRefusalIsCheckedAgainstClientStatus(t *testing.T) {
+	t.Run("active client: the poison drops alone and its batch-mates are delivered", func(t *testing.T) {
+		dst := &sentinelPoisonDest{statusDest: statusDest{active: true, status: "Active"}, poison: "b"}
+		m, _ := newLedgerModule(t, &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		var rq []int
+		out := captureLog(func() { rq = m.handleBatch(context.Background(), threePackets()) })
+
+		if len(rq) != 0 {
+			t.Fatalf("nothing is left to retry, got %v", rq)
+		}
+		if got := relayedPayloads(dst.relayed); got != "a,c" {
+			t.Fatalf("the batch-mates must be delivered, got %q", got)
+		}
+		// The batch, then one singleton each.
+		if dst.relayCalls != 4 {
+			t.Fatalf("want the batch isolated into singletons, got %d RelayPackets calls", dst.relayCalls)
+		}
+		if m.clientHold.Load() != nil {
+			t.Fatalf("an Active client must not be held:\n%s", out)
+		}
+		if !strings.Contains(out, "DROP packet (ack seq=2") || !strings.Contains(out, "reads Active") {
+			t.Fatalf("the poison must drop, naming the status read:\n%s", out)
+		}
+		if !m.heldAfterDrop(chain.AckPacket, []byte("b")) {
+			t.Fatal("the poison must be recorded in the drop ledger")
+		}
+
+		// The next pass is not held either: the ledger keeps the poison out, and
+		// the other packets go in one transaction.
+		calls := dst.relayCalls
+		captureLog(func() { rq = m.handleBatch(context.Background(), threePackets()) })
+		if len(rq) != 0 || dst.relayCalls != calls+1 || m.clientHold.Load() != nil {
+			t.Fatalf("second pass: want one transaction and no hold, got rq=%v relayCalls=%d->%d held=%v",
+				rq, calls, dst.relayCalls, m.clientHold.Load() != nil)
+		}
+	})
+
+	t.Run("active client, folded batch: the update lands alone and the poison drops alone", func(t *testing.T) {
+		dst := &foldingSentinelPoisonDest{sentinelPoisonDest: sentinelPoisonDest{
+			statusDest: statusDest{active: true, status: "Active"}, poison: "b",
+		}}
+		m, _ := newLedgerModule(t, &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		var rq []int
+		out := captureLog(func() { rq = m.handleBatch(context.Background(), threePackets()) })
+
+		if len(rq) != 0 || m.clientHold.Load() != nil {
+			t.Fatalf("want nothing re-queued and no hold, got rq=%v held=%v:\n%s", rq, m.clientHold.Load() != nil, out)
+		}
+		if dst.foldCalls != 1 || len(dst.updates) != 1 {
+			t.Fatalf("want one folded attempt, then the update alone: foldCalls=%d updates=%d", dst.foldCalls, len(dst.updates))
+		}
+		if got := relayedPayloads(dst.relayed); got != "a,c" {
+			t.Fatalf("the batch-mates must be delivered, got %q", got)
+		}
+		if !m.heldAfterDrop(chain.AckPacket, []byte("b")) {
+			t.Fatalf("the poison must be dropped into the ledger:\n%s", out)
+		}
+	})
+
+	// The status read is the only thing that changed: a client that is really
+	// frozen, or whose status cannot be read, is held exactly as before.
+	for _, tc := range []struct {
+		name string
+		dst  statusDest
+	}{
+		{"frozen client still holds", statusDest{status: "Frozen"}},
+		{"unreadable status still holds", statusDest{statusErr: errors.New("rpc down")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := &sentinelPoisonDest{statusDest: tc.dst, poison: "b"}
+			m, _ := newLedgerModule(t, &mockSource{latest: 100}, dst, &mockBuilder{})
+
+			var rq []int
+			out := captureLog(func() { rq = m.handleBatch(context.Background(), threePackets()) })
+
+			if len(rq) != 3 || dst.relayCalls != 1 {
+				t.Fatalf("want all 3 held without isolation, got rq=%v relayCalls=%d", rq, dst.relayCalls)
+			}
+			if m.clientHold.Load() == nil || strings.Contains(out, "DROP") {
+				t.Fatalf("want a hold and no DROP:\n%s", out)
+			}
+			if dst.statusCalls != 1 {
+				t.Fatalf("want exactly one status read, got %d", dst.statusCalls)
+			}
+		})
+	}
+
+	// The same check guards the client-update holds, in handleBatch and in the
+	// loops beside it.
+	t.Run("refused client update on an active client is not held", func(t *testing.T) {
+		dst := &statusDest{mockDest: mockDest{updateErr: fmt.Errorf("evm: submit client update: %w", frozenRevert)},
+			active: true, status: "Active"}
+		m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		var rq []int
+		captureLog(func() { rq = m.handleBatch(context.Background(), threePackets()) })
+		if len(rq) != 3 || m.clientHold.Load() != nil {
+			t.Fatalf("want all 3 re-queued and no hold, got rq=%v held=%v", rq, m.clientHold.Load() != nil)
+		}
+		var held bool
+		captureLog(func() { held = m.armClientHoldFrom(context.Background(), frozenRevert) })
+		if held || m.clientHold.Load() != nil {
+			t.Fatal("the refresh and periodic loops must not hold an Active client")
+		}
+	})
+}

@@ -10,11 +10,16 @@
 // So the module holds the whole direction instead. Nothing is dropped and no
 // wait is cleared; queued packets stay queued and tracked (the timeout scanner
 // still sees them), and the path resumes by itself once the client is active.
+//
+// The hold is never armed on the sentinel alone while the destination can say
+// otherwise (#606 P1-1). On an EVM destination the sentinel is four bytes of
+// revert data, and any contract a message reaches can revert with them.
 package relay
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -26,6 +31,67 @@ import (
 // not the message.
 func isClientNotActive(err error) bool {
 	return errors.Is(err, services.ErrClientNotActive)
+}
+
+// clientAnswersActive reports whether the destination says, when asked, that
+// its client is Active. A destination that cannot be asked, or a read that
+// fails, answers false.
+func (m *Module) clientAnswersActive(ctx context.Context) (string, bool) {
+	checker, ok := m.dst.(chain.ClientStatusChecker)
+	if !ok {
+		return "", false
+	}
+	active, status, err := checker.ClientActive(ctx)
+	if err != nil {
+		log.Printf("WARN [%s Relay] destination client %s status unknown after a not-active refusal: %v; trusting the refusal",
+			m.name, m.clientID, err)
+		return "", false
+	}
+	return status, active
+}
+
+// attributeClientRefusal checks a not-active refusal of a message against the
+// client's status before anything holds on it, and returns the error the
+// caller should act on.
+//
+// The sentinel cannot be trusted on its own. The EVM handler reads it from the
+// revert selector of FrozenClientState(), and four bytes of revert data belong
+// to whichever contract reverted. ICS26Router calls an app's acknowledgement and
+// timeout callbacks without a try/catch, so an ERC20 whose transfer reverts with
+// that selector hands it to the refund of every acknowledgement and timeout of
+// that token. Trusted, it held the whole direction, re-armed after every probe,
+// and the batch around the packet was never delivered (#606 P1-1).
+//
+// A client that answers Active did not refuse. The error then comes back as a
+// permanent failure of the message, so the batch is isolated and the one
+// packet that carries it is dropped into the drop ledger. Any other answer
+// keeps the sentinel: Frozen or Expired is the hold's case, and an unreadable
+// status is no evidence against a real freeze.
+func (m *Module) attributeClientRefusal(ctx context.Context, err error) error {
+	if !isClientNotActive(err) {
+		return err
+	}
+	status, active := m.clientAnswersActive(ctx)
+	if !active {
+		return err
+	}
+	log.Printf("WARN [%s Relay] destination refused with a not-active error, but client %s reads %s: "+
+		"treating it as the message's own failure, not holding (%v)", m.name, m.clientID, status, err)
+	return chain.Permanent(refusalNotByClient{cause: err, status: status})
+}
+
+// refusalNotByClient is a not-active refusal whose client answered Active.
+//
+// It does not unwrap to its cause, on purpose: the sentinel underneath would
+// send isClientNotActive, and every hold behind it, back to the hold the status
+// read has just ruled out.
+type refusalNotByClient struct {
+	cause  error
+	status string
+}
+
+func (e refusalNotByClient) Error() string {
+	return fmt.Sprintf("%v (destination client reads %s, so the client did not refuse it)", e.cause, e.status)
 }
 
 // mayBeClientRefusal reports whether a failure is one an inactive destination
@@ -204,10 +270,20 @@ func (m *Module) clientStillHeld(ctx context.Context) bool {
 // same fallback that guards every packet drop. Transient failures (RPC, nonce)
 // never trigger the query.
 //
+// The sentinel itself is checked the same way (see attributeClientRefusal): a
+// client that answers Active is not held, and the caller keeps its own handling
+// of the failure.
+//
 // Callers must hold batchMu.
 func (m *Module) holdIfClientInactive(ctx context.Context, err error) bool {
 	if isClientNotActive(err) {
-		m.noteClientInactive("", err)
+		status, active := m.clientAnswersActive(ctx)
+		if active {
+			log.Printf("WARN [%s Relay] destination refused with a not-active error, but client %s reads %s: not holding (%v)",
+				m.name, m.clientID, status, err)
+			return false
+		}
+		m.noteClientInactive(status, err)
 		return true
 	}
 	if !mayBeClientRefusal(err) {
