@@ -857,11 +857,13 @@ carry it as `["transfer"]`.
   timeout refund, when every source port is listed: those transactions run only the
   source app.
 
-Everything else is dropped before any query or transaction, with a log line
-(`... ignored: source port "..." is not in allowed_ports`, or
-`ignoring N packet(s) outside allowed_ports` from the relay module). Anyone can
-register an app with the router's `addIBCApp(address)`; without the list the relayer
-would pay to relay that app's packets and to run its callbacks.
+Nothing else gets a transaction. The subscribers drop it before any query, with a log
+line (`... ignored: source port "..." is not in allowed_ports`); the relay module logs
+`ignoring N packet(s) outside allowed_ports` for what reaches it. The packet-flush
+backstop of an EVM source looks a refused send up once, then remembers it; the Cosmos
+one looks it up on every pass, which matters only if anyone can register a Cosmos app.
+Anyone can register an app with the router's `addIBCApp(address)`; without the list
+the relayer would pay to relay that app's packets and to run its callbacks.
 
 A port name identifies an app only on its own chain, and the list applies to both.
 List a port only when the app registered under that name on each chain is one you mean
