@@ -86,12 +86,12 @@ impl Setup {
         setup
     }
 
-    fn header(&self, trusted_slot: u64, execution_state_root: B256) -> Header {
+    fn header(&self, trusted_slot: u64, finalized_execution_state_root: B256) -> Header {
         Header {
             active_sync_committee: ActiveSyncCommittee::Current(self.chain.committee().clone()),
             consensus_update: self.chain.update_after(
                 trusted_slot,
-                execution_state_root,
+                finalized_execution_state_root,
                 COMMITTEE_SIZE,
             ),
             trusted_slot,
@@ -99,7 +99,8 @@ impl Setup {
         }
     }
 
-    /// Misbehaviour evidence anchored at `trusted_slot`, with each update signed by `signers`.
+    /// Misbehaviour evidence anchored at `trusted_slot`: two updates that finalize conflicting
+    /// headers at one slot, each signed by `signers`.
     fn evidence(&self, trusted_slot: u64, signers: usize) -> EthereumMisbehaviourMsg {
         EthereumMisbehaviourMsg {
             trusted_slot,
@@ -152,8 +153,9 @@ impl Setup {
         store_consensus_state(&mut self.deps.storage, &wasm_consensus_state, slot).unwrap();
     }
 
-    /// Evidence in period 1, anchored at the consensus state at `ANCHOR_SLOT` in period 0 and
-    /// signed by the next committee, which that consensus state knows by its summary.
+    /// Evidence in period 1, two updates that finalize conflicting headers at one slot, anchored
+    /// at the consensus state at `ANCHOR_SLOT` in period 0 and signed by the next committee, which
+    /// that consensus state knows by its summary.
     fn next_period_evidence(&self, signers: usize) -> EthereumMisbehaviourMsg {
         EthereumMisbehaviourMsg {
             trusted_slot: ANCHOR_SLOT,
@@ -391,8 +393,9 @@ fn reinstantiate_only_touches_keys_under_the_consensus_state_prefix() {
 #[test]
 fn misbehaviour_stays_reportable_after_the_client_advances_within_its_period() {
     let setup = Setup::advanced();
-    // Two fully signed conflicting headers at one attested slot, built when the client was at
-    // ANCHOR_SLOT. The client has since moved on twice, inside the same sync committee period.
+    // Two fully signed updates that finalize conflicting headers at one slot, built when the
+    // client was at ANCHOR_SLOT. The client has since moved on twice, inside the same sync
+    // committee period.
     let evidence = setup.evidence(ANCHOR_SLOT, COMMITTEE_SIZE);
 
     setup.verify_evidence(&evidence).unwrap();
@@ -402,8 +405,8 @@ fn misbehaviour_stays_reportable_after_the_client_advances_within_its_period() {
 #[test]
 fn evidence_for_an_earlier_slot_cannot_be_anchored_at_the_latest_consensus_state() {
     let setup = Setup::advanced();
-    // The conflicting headers are at an attested slot below the latest finalized slot, so they are
-    // not newer than the latest consensus state and cannot be verified against it. That is why
+    // The conflicting updates are attested below the latest finalized slot, so they are not
+    // newer than the latest consensus state and cannot be verified against it. That is why
     // evidence may be anchored at an earlier consensus state of the same period.
     let evidence = EthereumMisbehaviourMsg {
         trusted_slot: THIRD_SLOT,

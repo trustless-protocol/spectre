@@ -5,8 +5,9 @@
 //! holds. The signatures are real BLS signatures (milagro) over the real signing root; only the
 //! beacon data around them is synthetic.
 //!
-//! The chain's own updates lie in sync committee period 0. [`SyntheticChain::next_period_update`]
-//! builds the one kind of update that crosses into period 1, signed by the next committee.
+//! The chain signs in sync committee periods 0 and 1: the chain's committee signs in period 0, the
+//! next committee in period 1. [`SyntheticChain::update_at`] builds any update in those periods;
+//! the other builders are shorthands for it.
 
 use alloy_primitives::{Bytes, FixedBytes, B256};
 use ethereum_types::consensus::{
@@ -41,8 +42,8 @@ pub const FINALIZED_SLOT_STEP: u64 = 100;
 pub const PERIOD_END_SLOT: u64 = 8192;
 
 const SECONDS_PER_SLOT: u64 = 12;
-/// The execution state root the finalized header of an update commits to, unless a test picks one.
-const FINALIZED_EXECUTION_STATE_ROOT: B256 = B256::repeat_byte(0xaa);
+/// The execution state root the attested header of an update commits to, unless a test picks one.
+const ATTESTED_EXECUTION_STATE_ROOT: B256 = B256::repeat_byte(0x11);
 /// How far the attested header of an update is past its finalized header, unless a test picks it.
 pub const ATTESTED_SLOT_STEP: u64 = 64;
 
@@ -144,59 +145,21 @@ impl SyntheticChain {
     /// An update on top of the [`ANCHOR_SLOT`] consensus state, signed by the first `signers`
     /// committee members. See [`Self::update_after`].
     #[must_use]
-    pub fn update(&self, execution_state_root: B256, signers: usize) -> LightClientUpdate {
-        self.update_after(ANCHOR_SLOT, execution_state_root, signers)
-    }
-
-    /// Like [`Self::update`], but the finalized header commits to `finalized_execution_state_root`.
-    ///
-    /// Two updates that differ only in `finalized_execution_state_root` attest the same execution
-    /// state at one slot, yet carry different attested beacon headers and would store different
-    /// consensus states.
-    #[must_use]
-    pub fn update_finalizing(
+    pub fn update(
         &self,
-        execution_state_root: B256,
         finalized_execution_state_root: B256,
         signers: usize,
     ) -> LightClientUpdate {
-        self.period_0_update(
-            ANCHOR_SLOT,
-            ATTESTED_SLOT_STEP,
-            [finalized_execution_state_root, execution_state_root],
-            signers,
-        )
+        self.update_after(ANCHOR_SLOT, finalized_execution_state_root, signers)
     }
 
-    /// Like [`Self::update_finalizing`], but attested `attested_slot_step` slots past the
-    /// finalized header instead of [`ATTESTED_SLOT_STEP`].
-    ///
-    /// Two updates with different steps finalize at one slot but are attested at different slots.
-    /// They attest the same execution state root.
-    ///
-    /// # Panics
-    /// Panics if `signers` exceeds [`COMMITTEE_SIZE`], or if the update would leave period 0.
-    #[must_use]
-    pub fn update_finalizing_attested_after(
-        &self,
-        finalized_execution_state_root: B256,
-        attested_slot_step: u64,
-        signers: usize,
-    ) -> LightClientUpdate {
-        self.period_0_update(
-            ANCHOR_SLOT,
-            attested_slot_step,
-            [finalized_execution_state_root, B256::repeat_byte(0x11)],
-            signers,
-        )
-    }
-
-    /// An update on top of the consensus state at `trusted_slot`, attesting an execution state
-    /// root, signed by the first `signers` committee members.
+    /// An update on top of the consensus state at `trusted_slot`, whose finalized header commits
+    /// to `finalized_execution_state_root`, the root the client stores, signed by the first
+    /// `signers` committee members.
     ///
     /// The update finalizes [`FINALIZED_SLOT_STEP`] slots past `trusted_slot`, so feeding the
     /// finalized slot of one update to the next builds a chain of updates. Two updates that
-    /// differ only in `execution_state_root` attest to conflicting execution states at one slot.
+    /// differ only in `finalized_execution_state_root` finalize conflicting headers at one slot.
     ///
     /// # Panics
     /// Panics if `signers` exceeds [`COMMITTEE_SIZE`], or if the update would leave period 0.
@@ -204,35 +167,21 @@ impl SyntheticChain {
     pub fn update_after(
         &self,
         trusted_slot: u64,
-        execution_state_root: B256,
-        signers: usize,
-    ) -> LightClientUpdate {
-        self.period_0_update(
-            trusted_slot,
-            ATTESTED_SLOT_STEP,
-            [FINALIZED_EXECUTION_STATE_ROOT, execution_state_root],
-            signers,
-        )
-    }
-
-    fn period_0_update(
-        &self,
-        trusted_slot: u64,
-        attested_slot_step: u64,
-        execution_state_roots: [B256; 2],
+        finalized_execution_state_root: B256,
         signers: usize,
     ) -> LightClientUpdate {
         let finalized_slot = trusted_slot + FINALIZED_SLOT_STEP;
-        let attested_slot = finalized_slot + attested_slot_step;
-        let signature_slot = attested_slot + 1;
+        let attested_slot = finalized_slot + ATTESTED_SLOT_STEP;
         assert!(
-            signature_slot < PERIOD_END_SLOT,
+            attested_slot + 1 < PERIOD_END_SLOT,
             "the update would leave sync committee period 0"
         );
-        self.signed_update(
-            &self.secret_keys,
-            [finalized_slot, attested_slot, signature_slot],
-            execution_state_roots,
+        self.update_at(
+            [finalized_slot, attested_slot],
+            [
+                finalized_execution_state_root,
+                ATTESTED_EXECUTION_STATE_ROOT,
+            ],
             None,
             signers,
         )
@@ -243,42 +192,43 @@ impl SyntheticChain {
     /// whose consensus state is still in period 0 (`ActiveSyncCommittee::Next`).
     ///
     /// It finalizes at `PERIOD_END_SLOT + FINALIZED_SLOT_STEP`. Two of them that differ only in
-    /// `execution_state_root` attest to conflicting execution states at one slot.
+    /// `finalized_execution_state_root` finalize conflicting headers at one slot.
     ///
     /// # Panics
     /// Panics if `signers` exceeds [`COMMITTEE_SIZE`].
     #[must_use]
     pub fn next_period_update(
         &self,
-        execution_state_root: B256,
+        finalized_execution_state_root: B256,
         signers: usize,
     ) -> LightClientUpdate {
         let finalized_slot = PERIOD_END_SLOT + FINALIZED_SLOT_STEP;
-        let attested_slot = finalized_slot + ATTESTED_SLOT_STEP;
-        self.signed_update(
-            &self.next_secret_keys,
-            [finalized_slot, attested_slot, attested_slot + 1],
-            [FINALIZED_EXECUTION_STATE_ROOT, execution_state_root],
+        self.update_at(
+            [finalized_slot, finalized_slot + ATTESTED_SLOT_STEP],
+            [
+                finalized_execution_state_root,
+                ATTESTED_EXECUTION_STATE_ROOT,
+            ],
             None,
             signers,
         )
     }
 
-    /// An update that finalizes `finalized_slot`, is attested at `attested_slot`, and proves
-    /// `next_sync_committee` against the attested state, signed by the first `signers` members of
-    /// the committee of its signature period (the chain's committee in period 0, the next one in
-    /// period 1).
+    /// An update that finalizes a header at `finalized_slot` and is attested at `attested_slot`,
+    /// signed one slot later by the first `signers` members of the committee of that period (the
+    /// chain's committee in period 0, the next one in period 1).
     ///
-    /// The finalized header is the one [`Self::update`] finalizes when the slots match, so two of
-    /// these updates with one `finalized_slot` finalize the same header.
+    /// The execution state roots are those of the finalized and the attested header, in that
+    /// order. With a `next_sync_committee`, the attested state proves it.
     ///
     /// # Panics
     /// Panics if `signers` exceeds [`COMMITTEE_SIZE`], or if the signature slot is past period 1.
     #[must_use]
-    pub fn update_with_next_committee(
+    pub fn update_at(
         &self,
         [finalized_slot, attested_slot]: [u64; 2],
-        next_sync_committee: &SyncCommittee,
+        execution_state_roots: [B256; 2],
+        next_sync_committee: Option<&SyncCommittee>,
         signers: usize,
     ) -> LightClientUpdate {
         let signature_slot = attested_slot + 1;
@@ -293,8 +243,8 @@ impl SyntheticChain {
         self.signed_update(
             secret_keys,
             [finalized_slot, attested_slot, signature_slot],
-            [FINALIZED_EXECUTION_STATE_ROOT, B256::repeat_byte(0x11)],
-            Some(next_sync_committee),
+            execution_state_roots,
+            next_sync_committee,
             signers,
         )
     }

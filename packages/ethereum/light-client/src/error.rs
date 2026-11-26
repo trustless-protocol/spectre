@@ -224,22 +224,12 @@ pub enum EthereumIBCError {
     },
 
     #[error(
-        "conflicting updates share neither an attested slot ({attested_slot_1} != {attested_slot_2}) \
-        nor a finalized slot ({finalized_slot_1} != {finalized_slot_2}), and prove no conflicting \
-        next sync committee"
+        "updates finalize different slots ({0} != {1}) and prove no conflicting next sync committee"
     )]
-    MisbehaviourSlotMismatch {
-        attested_slot_1: u64,
-        attested_slot_2: u64,
-        finalized_slot_1: u64,
-        finalized_slot_2: u64,
-    },
-
-    #[error("attested beacon headers are not conflicting: {0} == {0}")]
-    MisbehaviourAttestedHeadersMatch(B256),
+    MisbehaviourSlotMismatch(u64, u64),
 
     #[error(
-        "finalized beacon headers are not conflicting: {0} == {0}, and no conflicting next sync committee is proven"
+        "updates finalize the same beacon header {0} and prove no conflicting next sync committee"
     )]
     MisbehaviourFinalizedHeadersMatch(B256),
 
