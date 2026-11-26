@@ -113,3 +113,30 @@ func TestStartQueueReporter_APanicCancelsTheEngineAndIsReported(t *testing.T) {
 		t.Fatalf("err = %v, want the reporter's panic", err)
 	}
 }
+
+// portFilter is the decode half of allowed_ports (#611): the module hands it
+// proto bytes, and it must read the ports out of them the way every adapter
+// encodes a packet.
+func TestPortFilter(t *testing.T) {
+	filter := portFilter(services.New(nil, nil, services.DefaultConfig()))
+	encode := func(sourcePort, destPort string) []byte {
+		t.Helper()
+		pkt := ackTestPacket(1)
+		pkt.Payloads = []channeltypesv2.Payload{{SourcePort: sourcePort, DestinationPort: destPort}}
+		raw, err := pkt.Marshal()
+		if err != nil {
+			t.Fatalf("marshal packet: %v", err)
+		}
+		return raw
+	}
+
+	if err := filter(encode("transfer", "transfer")); err != nil {
+		t.Fatalf("filter(transfer) = %v, want nil", err)
+	}
+	if err := filter(encode("0x5fbdb2315678afecb367f032d93f642f64180aa3", "transfer")); err == nil {
+		t.Fatal("filter(permissionless app) = nil, want a refusal")
+	}
+	if err := filter([]byte{0xff, 0xff}); err == nil || !strings.Contains(err.Error(), "decode packet") {
+		t.Fatalf("filter(garbage) = %v, want a decode refusal", err)
+	}
+}

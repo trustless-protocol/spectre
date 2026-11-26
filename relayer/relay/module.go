@@ -103,6 +103,9 @@ type Module struct {
 	untrack             UntrackFunc
 	pendingSettled      PendingSettledFunc
 	observeClientUpdate ClientUpdateObserver
+	// filter refuses packets this relayer does not serve (nil: none refused).
+	// See refused.go.
+	filter PacketFilterFunc
 	// dropped holds packets out of the relay path after a permanent failure
 	// (nil: a drop lasts only until the next flush pass). See dropped.go.
 	dropped *services.DropLedger
@@ -384,6 +387,15 @@ func (m *Module) flushOnce(ctx context.Context, lister chain.PacketLister) {
 		m.beats.record(workerPacketFlush, "nothing outstanding")
 		return
 	}
+	// Before the receipt queries below, which cost one RPC per packet: a junk
+	// send is never relayed, so its commitment stays outstanding and every pass
+	// lists it again.
+	allowed := m.keepAllowed(candidates, "packet flush")
+	if len(allowed) == 0 {
+		m.beats.record(workerPacketFlush, strconv.Itoa(len(candidates))+" outstanding, all outside allowed_ports")
+		return
+	}
+	candidates = allowed
 	// Filter once outside the lock. This is the bulk of the work after downtime
 	// -- one receipt query per outstanding commitment -- and holding batchMu
 	// across all of it would stall the live relay path for the whole pass.

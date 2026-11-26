@@ -49,6 +49,10 @@ type ClientUpdateObserver func(trustedAt time.Time)
 // error so the loop can retry sooner on failure.
 type PeriodicUpdateFunc func(ctx context.Context) error
 
+// PacketFilterFunc decides, from a packet's proto-marshaled bytes, whether this
+// relayer serves it at all. A non-nil error refuses the packet and says why.
+type PacketFilterFunc func(packet []byte) error
+
 // Option configures optional Module capabilities (timeout scanning, pending-packet
 // tracking) without breaking the base NewModule contract.
 type Option func(*Module)
@@ -164,6 +168,15 @@ func WithAckWatch(interval, threshold time.Duration, due AckDueFunc, settled Ack
 		m.ackWatchInterval = interval
 		m.ackOverdueAfter = threshold
 	}
+}
+
+// WithPacketFilter refuses packets before anything is spent on them (#611):
+// no settlement query, no tracking, no client update, no proof, no submission.
+// It runs on every event of the live path and of the flush backstop, so it
+// covers receives, acknowledgements and timeouts alike. nil relays everything,
+// which only tests and mocks should want.
+func WithPacketFilter(filter PacketFilterFunc) Option {
+	return func(m *Module) { m.filter = filter }
 }
 
 // WithDropLedger makes a permanent failure last: a dropped packet is held out of

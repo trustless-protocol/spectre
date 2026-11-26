@@ -338,6 +338,8 @@ func buildL2ToCosmosModule(logger *zap.Logger, cfg l2ToCosmosConfig, txHandler s
 		fmt.Sprintf("%s->cosmos", cfg.kind),
 		cfg.L2ICS26ClientID,
 		source, dest, builder,
+		// The same Services, and so the same allowed_ports, as the outbound leg.
+		relay.WithPacketFilter(portFilter(timeoutReturn.svc)),
 		// The destination client here is the L2's wasm client on Cosmos, so its
 		// age is the "evm-on-cosmos" figure -- same slot the ETH path fills.
 		relay.WithClientUpdateObserver(timeoutReturn.svc.ObserveEVMOnCosmosUpdate),

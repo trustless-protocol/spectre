@@ -16,6 +16,22 @@ import (
 	channeltypesv2 "github.com/cosmos/ibc-go/v10/modules/core/04-channel/v2/types"
 )
 
+// portFilter applies the Services' allowed_ports to a module's packets (#611).
+// Every module gets it: Cosmos->ETH and Cosmos->L2 refuse a send aimed at a
+// junk app and an acknowledgement owed to one; ETH->Cosmos and L2->Cosmos
+// refuse a junk app's sends and the acknowledgements Cosmos wrote for them.
+// A packet that does not decode is refused too: nothing downstream could relay
+// it anyway.
+func portFilter(svc *services.Services) relay.PacketFilterFunc {
+	return func(raw []byte) error {
+		var pkt channeltypesv2.Packet
+		if err := pkt.Unmarshal(raw); err != nil {
+			return fmt.Errorf("decode packet: %w", err)
+		}
+		return svc.BatchBuilder.CheckPorts(pkt)
+	}
+}
+
 // runAdapterEngine drives one source's bidirectional relay through the generic
 // relay.Module. Proof generation, gap recovery and timeout scanning stay in
 // services and are reached through the chain adapters; the module owns only the
@@ -134,6 +150,7 @@ func runAdapterEngine(ctx context.Context, svc *services.Services, deps services
 		cosmos.NewSource(deps.Cosmos, deps.EVM, deps.IDs, deps.Config.FetchTimeout, deps.Config.BatchConfig, deps.Logger, bb, svc.RecoveryState()),
 		evm.NewDestination(worker, deps.Cosmos, deps.EVM, deps.IDs.CosmosOnEVM),
 		cosmos.NewGroth16Builder(worker, deps.Cosmos, deps.EVM, deps.Config.FetchTimeout, deps.Config.RotationThreshold, cfg.ProofType, cfg.TrustLevel),
+		relay.WithPacketFilter(portFilter(svc)),
 		relay.WithClientUpdateObserver(svc.ObserveCosmosOnEVMUpdate),
 		relay.WithTimeoutScanner(0, func(c context.Context) {
 			svc.ScanCosmosTimeouts(c, deps.Cosmos, deps.EVM, deps.IDs.EVMOnCosmos)
@@ -166,6 +183,7 @@ func runAdapterEngine(ctx context.Context, svc *services.Services, deps services
 			WithRouterDeployBlock(deps.Config.RouterDeployBlock),
 		cosmos.NewDestination(worker, deps.Cosmos, deps.IDs.EVMOnCosmos),
 		evm.NewBeaconBuilder(worker, deps.Cosmos, deps.EVM, deps.IDs.EVMOnCosmos),
+		relay.WithPacketFilter(portFilter(svc)),
 		relay.WithClientUpdateObserver(svc.ObserveEVMOnCosmosUpdate),
 		relay.WithTimeoutScanner(0, func(c context.Context) { svc.ScanEthTimeouts(c, deps.Cosmos, deps.EVM, deps.IDs.CosmosOnEVM) }),
 		// The same pair of hooks, and deliberately NO overdue reporter: the

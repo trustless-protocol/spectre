@@ -67,10 +67,22 @@ func (m *Module) handleBatchLocked(ctx context.Context, events []chain.Event) []
 	// the flush backstop for as long as its Cosmos commitment is outstanding.
 	trackFailed := make([]bool, len(events))
 	// skippedSettled marks an event this pass neither relays nor re-queues: it
-	// is settled, or the drop ledger holds it after a permanent failure.
+	// is settled, the drop ledger holds it after a permanent failure, or the
+	// packet filter refused it.
 	skippedSettled := make([]bool, len(events))
+	// First, before the settlement query and before tracking: a refused packet
+	// must cost nothing, and a tracked one would be timed out later at the
+	// relayer's expense, into the very callback the filter exists to avoid.
+	refused := m.refuseEvents(events, "batch")
+	if allRefused(refused) {
+		return nil // not even the source frontier query below
+	}
 	var requeue []int
 	for i, e := range events {
+		if refused != nil && refused[i] {
+			skippedSettled[i] = true
+			continue
+		}
 		if e.Type == chain.SendPacket && m.pendingSettled != nil && m.pendingSettled(e.Raw) {
 			log.Printf("[%s Relay] skipping settled packet seq=%d before tracking", m.name, e.Sequence)
 			skippedSettled[i] = true
