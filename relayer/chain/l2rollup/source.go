@@ -253,11 +253,12 @@ func (s *Source) WithPendingTracker(track func(packet []byte, height uint64) boo
 	return s
 }
 
-// WithPortCheck lets the enumeration backstop recognise a send from an app
-// outside allowed_ports (#611). Such a send is never relayed or timed out, so
-// its commitment stays on the router; the backstop remembers it and stops
-// resolving its log on every pass. check takes the proto-marshaled packet and
-// returns an error when its source port is refused.
+// WithPortCheck lets the source recognise a packet from an app outside
+// allowed_ports (#611). The block scan drops such packets before asking Cosmos
+// about them (dropRefusedPorts), and the enumeration backstop, since such a send
+// is never relayed or timed out and its commitment stays on the router,
+// remembers it and stops resolving its log on every pass. check takes the
+// proto-marshaled packet and returns an error when its source port is refused.
 func (s *Source) WithPortCheck(check func(packet []byte) error) *Source {
 	s.portCheck = check
 	return s

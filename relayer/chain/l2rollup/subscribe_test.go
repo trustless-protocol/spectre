@@ -1678,3 +1678,56 @@ func idleRequestedBlock(t *testing.T, params []json.RawMessage, head uint64) uin
 	}
 	return number
 }
+
+// #611, the mirror of the ETH and Cosmos subscribers: the startup rescan asks
+// Cosmos whether each scanned event is already handled. A packet from an app
+// outside allowed_ports must be dropped before that question, and never reach
+// the handler. The control shows the same scan does ask, and hand over, an
+// allowed packet.
+func TestSubscribe_StartupRescanSkipsPacketsOutsideAllowedPorts(t *testing.T) {
+	restore := l2SubscribeInterval
+	l2SubscribeInterval = 20 * time.Millisecond
+	t.Cleanup(func() { l2SubscribeInterval = restore })
+	router := ethcommon.HexToAddress("0x4444444444444444444444444444444444444444")
+
+	run := func(check func([]byte) error) (asked, offered int) {
+		t.Helper()
+		node := &idleL2Node{router: router}
+		state := &fakeCosmosState{}
+		src := (&Source{
+			eth: node.start(t), headKind: Unsafe, router: router,
+			l2ClientID: idleTestClientID, cosmosWasmClientID: idleTestDestID,
+		}).WithCosmosPacketState(state).WithPortCheck(check)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = src.Subscribe(ctx, func(_ context.Context, batch []chain.Event) []int {
+				offered += len(batch)
+				return nil
+			})
+		}()
+		waitForScan(t, node)
+		// Two more head reads mean the iteration that scanned has finished.
+		_, heads := node.counts()
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if _, h := node.counts(); h >= heads+2 {
+				break
+			}
+		}
+		cancel()
+		<-done
+		return state.askedReceipt, offered
+	}
+
+	refuseAll := func([]byte) error { return errors.New("source port is not in allowed_ports") }
+	if asked, offered := run(refuseAll); asked != 0 || offered != 0 {
+		t.Fatalf("refused packet: %d Cosmos receipt queries, %d offered; want neither", asked, offered)
+	}
+	allowAll := func([]byte) error { return nil }
+	if asked, offered := run(allowAll); asked != 1 || offered != 1 {
+		t.Fatalf("allowed packet: %d Cosmos receipt queries, %d offered; want the rescan to ask once and hand it over", asked, offered)
+	}
+}
