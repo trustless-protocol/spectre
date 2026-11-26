@@ -106,6 +106,27 @@ func TestNewPortAllowlist(t *testing.T) {
 			t.Errorf("NewPortAllowlist(%q) = nil error, want a refusal", bad)
 		}
 	}
+
+	// The router names a permissionless app's port with Strings.toHexString:
+	// lowercase. The checksummed form would never match, so it is refused with
+	// the form that does.
+	checksummed := "0x5FbDB2315678afecb367f032d93F642f64180aa3"
+	_, err := NewPortAllowlist([]string{"transfer", checksummed})
+	if err == nil || !strings.Contains(err.Error(), junkPort) {
+		t.Fatalf("NewPortAllowlist(checksummed address) = %v, want a refusal naming %q", err, junkPort)
+	}
+	if _, err := NewPortAllowlist([]string{"0X" + junkPort[2:]}); err == nil {
+		t.Error("an address with a capital 0X prefix was accepted; the router writes 0x")
+	}
+	// Not an address: 41 hex digits, or a non-hex character. Left as written.
+	for _, notAddress := range []string{"0x5FbDB2315678afecb367f032d93F642f64180aa3A", "0xZZbDB2315678afecb367f032d93F642f64180aa3", "Transfer"} {
+		if _, err := NewPortAllowlist([]string{notAddress}); err != nil {
+			t.Errorf("NewPortAllowlist(%q) = %v, want it accepted as written", notAddress, err)
+		}
+	}
+	if _, err := NewPortAllowlist([]string{junkPort}); err != nil {
+		t.Errorf("NewPortAllowlist(lowercase address) = %v, want nil", err)
+	}
 }
 
 // A Services built without allowed_ports -- tests, one-shot commands -- must

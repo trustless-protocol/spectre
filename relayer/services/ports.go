@@ -42,7 +42,10 @@ type PortAllowlist struct {
 // NewPortAllowlist builds the list from config. An empty list, or an entry that
 // is empty or has surrounding spaces, is an error: it can only be a typo, and
 // either reading of it (relay nothing, relay everything) is worse than refusing
-// to start.
+// to start. So is an address written with capitals: a permissionless app's port
+// is its address as the router's Strings.toHexString writes it, in lowercase
+// hex, and the checksummed form a wallet shows would never match, leaving that
+// app's sends refused and untracked.
 func NewPortAllowlist(ports []string) (PortAllowlist, error) {
 	if len(ports) == 0 {
 		return PortAllowlist{}, errors.New("allowed_ports is empty; list at least one port (the ICS20 port is \"transfer\")")
@@ -52,9 +55,27 @@ func NewPortAllowlist(ports []string) (PortAllowlist, error) {
 		if port == "" || strings.TrimSpace(port) != port {
 			return PortAllowlist{}, fmt.Errorf("allowed_ports[%d] = %q is not a port id", i, port)
 		}
+		if isHexAddress(port) && port != strings.ToLower(port) {
+			return PortAllowlist{}, fmt.Errorf("allowed_ports[%d] = %q: a permissionless app's port is its address in lowercase hex; use %q",
+				i, port, strings.ToLower(port))
+		}
 		set[port] = struct{}{}
 	}
 	return PortAllowlist{ports: set}, nil
+}
+
+// isHexAddress reports whether s is written as a 20-byte hex address, "0x"
+// followed by 40 hex digits in either case.
+func isHexAddress(s string) bool {
+	if len(s) != 42 || (s[:2] != "0x" && s[:2] != "0X") {
+		return false
+	}
+	for _, c := range s[2:] {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 // DefaultPortAllowlist is the list a config without allowed_ports gets:

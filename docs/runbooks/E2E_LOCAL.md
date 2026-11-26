@@ -868,7 +868,9 @@ the relayer would pay to relay that app's packets and to run its callbacks.
 A port name identifies an app only on its own chain, and the list applies to both.
 List a port only when the app registered under that name on each chain is one you mean
 to pay for. On the router, only `ID_CUSTOMIZER_ROLE` can register a named port
-(`addIBCApp(string, address)`); a permissionless app's port is its own address.
+(`addIBCApp(string, address)`); a permissionless app's port is its own address in
+lowercase hex, as `Strings.toHexString` writes it. List it that way: the relayer
+refuses a checksummed address at load, since it would never match.
 
 ## Signing keys when several processes share a chain
 
