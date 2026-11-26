@@ -108,6 +108,8 @@ func newFlushSource(t *testing.T, evmNode *rpcmock.EVMNode, cosmosNode *rpcmock.
 		ids:    services.ClientIDs{CosmosOnEVM: flushCosmosOnEVM, EVMOnCosmos: flushEVMOnCosmos},
 		logger: log.New(io.Discard, "", 0),
 		bb:     services.NewBatchBuilder(),
+		// As NewSource builds it.
+		undeliverable: &services.RefusedSends{},
 	}
 	if cosmosNode != nil {
 		s.cosmos = services.CosmosEndpoint{Client: cosmosNode.Client(t)}
@@ -504,4 +506,78 @@ func TestUnrelayedPackets(t *testing.T) {
 			t.Fatalf("ack cursor = %d after a successful probe, want 7", s.flush.ackCursor)
 		}
 	})
+}
+
+// #611: the flush registers the sends it finds in the timeout tracker itself,
+// outside the relay module's filter, so a send from an app outside
+// allowed_ports must stay out of it, or its timeout is later paid for -- the
+// expired one most of all, since nothing else would ever hand it to the
+// scanner. Such a send is never relayed or timed out, so its commitment stays
+// for good: the flush remembers it and stops resolving its log every pass. A
+// send from the transfer app aimed at a refused port is tracked for its refund
+// and remembered too, in its own set, rather than handed to the module every
+// pass only to be refused.
+func TestUnrelayedPackets_SendsOutsideAllowedPorts(t *testing.T) {
+	node := rpcmock.NewEVMNode(t)
+	a := flushABI(t)
+	node.SetBlockNumber(500)
+	node.SetStorage(flushRouter, services.EthPrevSequenceSendKey(flushCosmosOnEVM), ethcommon.BigToHash(big.NewInt(4)))
+
+	junkPort := "0x5fbdb2315678afecb367f032d93f642f64180aa3"
+	transfer := flushEthPacket(1, flushCosmosOnEVM, flushEVMOnCosmos, 4_000_000_000)
+	junkLive := flushEthPacket(2, flushCosmosOnEVM, flushEVMOnCosmos, 4_000_000_000)
+	junkLive.Payloads[0].SourcePort = junkPort
+	junkExpired := flushEthPacket(3, flushCosmosOnEVM, flushEVMOnCosmos, 1)
+	junkExpired.Payloads[0].SourcePort = junkPort
+	aimed := flushEthPacket(4, flushCosmosOnEVM, flushEVMOnCosmos, 4_000_000_000)
+	aimed.Payloads[0].DestPort = junkPort
+	for _, pkt := range []contractICS26Router.IICS26RouterMsgsPacket{transfer, junkLive, junkExpired, aimed} {
+		node.SetStorage(flushRouter, services.EthIBCStorageKey(services.EthPath(flushCosmosOnEVM, pkt.Sequence, services.EthPathCommitment)), commitmentOf(pkt))
+		data, err := a.Events["SendPacket"].Inputs.NonIndexed().Pack(pkt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		node.AddLog(rpcmock.RawLog{Address: flushRouter, Topics: topics(a, "SendPacket", flushCosmosOnEVM, pkt.Sequence), Data: data, BlockNumber: 100 + pkt.Sequence})
+	}
+
+	s := newFlushSource(t, node, nil)
+	pass := func() (map[uint64]bool, int) {
+		t.Helper()
+		before := node.MethodCalls("eth_getLogs")
+		events, err := s.UnrelayedPackets(context.Background())
+		if err != nil {
+			t.Fatalf("UnrelayedPackets: %v", err)
+		}
+		listed := map[uint64]bool{}
+		for _, e := range events {
+			listed[e.Sequence] = true
+		}
+		return listed, node.MethodCalls("eth_getLogs") - before
+	}
+
+	listed, firstLookups := pass()
+	if got := trackedSequences(s.bb.EthPendingTracker); len(got) != 2 || !got[1] || !got[4] {
+		t.Fatalf("tracked sequences = %v, want the transfer app's sends (1, 4)", got)
+	}
+	if len(listed) != 1 || !listed[1] {
+		t.Fatalf("listed sequences = %v, want only the deliverable send (1)", listed)
+	}
+
+	_, secondLookups := pass()
+	if firstLookups == 0 || secondLookups*4 != firstLookups {
+		t.Fatalf("log lookups: first pass %d, second %d; want the second to look up only the deliverable send (a quarter of the first)", firstLookups, secondLookups)
+	}
+	// The aimed-at-refused send is remembered apart from the junk ones: the
+	// Cosmos ack leg must not skip its acknowledgement.
+	if s.bb.RefusedSends.Known(flushCosmosOnEVM, 4, commitmentOf(aimed)) || !s.undeliverable.Known(flushCosmosOnEVM, 4, commitmentOf(aimed)) {
+		t.Fatal("the undeliverable send is in the wrong set")
+	}
+
+	// Someone else times the live junk send out: its commitment goes, and so
+	// does the entry.
+	node.SetStorage(flushRouter, services.EthIBCStorageKey(services.EthPath(flushCosmosOnEVM, 2, services.EthPathCommitment)), ethcommon.Hash{})
+	pass()
+	if got := s.bb.RefusedSends.Len(); got != 1 {
+		t.Fatalf("remembered %d refused send(s) after one was cleared, want 1", got)
+	}
 }

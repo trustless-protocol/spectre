@@ -124,6 +124,23 @@ type BatchBuilder struct {
 	// leave a settled debt queued for rewriting.
 	settleOwedAck func(channeltypesv2.Packet)
 
+	// ports is the allowed_ports rule (#611). It lives here because every place
+	// that admits a packet into the relay -- the subscribers, the enumeration
+	// backstops, the pending trackers -- already holds this BatchBuilder. Set by
+	// the constructors and by the Services constructors before any goroutine
+	// starts, and only read after that.
+	ports PortAllowlist
+	// RefusedSends is shared by every source of this BatchBuilder's Services:
+	// the send leg that learns a send is refused and the ack leg that probes the
+	// same commitments both read it. It locks itself.
+	RefusedSends *RefusedSends
+
+	// refusedNoted holds, per timeout scanner tag, the records allowedDue
+	// skipped on its last scan, so each is logged once rather than every scan.
+	// Guarded by refusedMtx.
+	refusedMtx   sync.Mutex
+	refusedNoted map[string]map[string]struct{}
+
 	// A flushed chunk is absent from the queue while its handler is running.
 	// Keep a multiset of its lowest source heights so durable recovery cursors
 	// cannot advance past packets that still only exist in this process.
@@ -179,6 +196,8 @@ func NewBatchBuilder() *BatchBuilder {
 		AckDueTracker:  NewPendingPacketTracker(),
 		cosmosInFlight: map[uint64]int{},
 		ethInFlight:    map[uint64]int{},
+		ports:          DefaultPortAllowlist(),
+		RefusedSends:   &RefusedSends{},
 	}
 }
 
@@ -220,7 +239,31 @@ func NewPersistentBatchBuilder(stateDir string) (*BatchBuilder, error) {
 		AckDueTracker:     ackDueTracker,
 		cosmosInFlight:    map[uint64]int{},
 		ethInFlight:       map[uint64]int{},
+		ports:             DefaultPortAllowlist(),
+		RefusedSends:      &RefusedSends{},
 	}, nil
+}
+
+// usePorts installs the configured allowed_ports. A zero list keeps the default,
+// so a Config built without one (tests, one-shot commands) is still restricted
+// to the default ["transfer"] rather than open to every port.
+func (b *BatchBuilder) usePorts(ports PortAllowlist) {
+	if !ports.IsZero() {
+		b.ports = ports
+	}
+}
+
+// CheckPorts applies allowed_ports to delivering a packet (recv): nil means
+// both of its ports are allowed. See PortAllowlist.
+func (b *BatchBuilder) CheckPorts(packet channeltypesv2.Packet) error {
+	return b.ports.Check(packet)
+}
+
+// CheckSourcePorts applies allowed_ports to everything that runs only the
+// packet's source app: tracking a send, its timeout, its acknowledgement. See
+// PortAllowlist.
+func (b *BatchBuilder) CheckSourcePorts(packet channeltypesv2.Packet) error {
+	return b.ports.CheckSource(packet)
 }
 
 func (b *BatchBuilder) AddCosmos(packet CosmosPacket) {

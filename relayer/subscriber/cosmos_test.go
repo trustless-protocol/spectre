@@ -415,16 +415,28 @@ func ethRecoveryRPCServer(t *testing.T, sendPacketLog gethtypes.Log) *httptest.S
 
 func ethRecoverySendPacketLog(t *testing.T, router common.Address) gethtypes.Log {
 	t.Helper()
+	return ethRecoveryLog(t, router, "SendPacket", transferEthPayloads())
+}
+
+// ethRecoveryLog builds a router log of the named event (SendPacket or
+// WriteAcknowledgement) for sequence 8 on eth-client-0, carrying payloads.
+func ethRecoveryLog(t *testing.T, router common.Address, name string, payloads []contractICS26Router.IICS26RouterMsgsPayload) gethtypes.Log {
+	t.Helper()
 	parsed, err := contractICS26Router.ContractICS26RouterMetaData.GetAbi()
 	if err != nil {
 		t.Fatal(err)
 	}
-	event := parsed.Events["SendPacket"]
+	event := parsed.Events[name]
 	packet := contractICS26Router.IICS26RouterMsgsPacket{
 		SourceClient: "eth-client-0",
 		DestClient:   "cosmos-client-0",
+		Payloads:     payloads,
 	}
-	data, err := event.Inputs.NonIndexed().Pack(packet)
+	args := []any{packet}
+	if name == "WriteAcknowledgement" {
+		args = append(args, [][]byte{[]byte("ack")})
+	}
+	data, err := event.Inputs.NonIndexed().Pack(args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,6 +451,13 @@ func ethRecoverySendPacketLog(t *testing.T, router common.Address) gethtypes.Log
 		BlockNumber: 88,
 		Index:       4,
 	}
+}
+
+// transferEthPayloads is the payload of a real ICS20 packet from the ETH
+// router. A fixture that reaches the pending tracker needs one: allowed_ports
+// refuses a packet without a payload, which the router never emits.
+func transferEthPayloads() []contractICS26Router.IICS26RouterMsgsPayload {
+	return []contractICS26Router.IICS26RouterMsgsPayload{{SourcePort: "transfer", DestPort: "transfer"}}
 }
 
 func flushSingleEthPacket(t *testing.T, bb *services.BatchBuilder) services.EthPacket {
@@ -934,11 +953,14 @@ func cosmosTestDeps(ethOnCosmos, cosmosOnEVM string) cosmosDeps {
 	}
 }
 
+// cosmosTestPacket is an ICS20 send: allowed_ports keeps a packet without a
+// transfer payload out of the queue, and no Cosmos chain emits one anyway.
 func cosmosTestPacket(seq uint64, src, dst string) services.CosmosPacket {
 	return services.CosmosPacket{
 		Type:        services.CosmosSend,
 		BlockNumber: 100,
-		Packet:      &channeltypesv2.Packet{Sequence: seq, SourceClient: src, DestinationClient: dst},
+		Packet: &channeltypesv2.Packet{Sequence: seq, SourceClient: src, DestinationClient: dst,
+			Payloads: []channeltypesv2.Payload{{SourcePort: "transfer", DestinationPort: "transfer"}}},
 	}
 }
 

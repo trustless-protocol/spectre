@@ -110,6 +110,10 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 	if err != nil {
 		return nil, err
 	}
+	refused, undeliverable := s.refused, s.undeliverable
+	outstanding := evmflush.SequencesOf(slots)
+	refused.Prune(s.l2ClientID, lo, hi, outstanding)
+	undeliverable.Prune(s.l2ClientID, lo, hi, outstanding)
 	// The cursor moves only once the probe has answered -- a failed probe leaves
 	// the window to the next pass -- and only as far as the lookups got: a pass
 	// that runs out of budget resumes at the first send it did not resolve.
@@ -117,6 +121,9 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 	hold := -1 // a send the pass refused to handle (it could not be tracked), or -1
 	var events []chain.Event
 	for i, slot := range slots {
+		if refused.Known(s.l2ClientID, slot.Sequence, slot.Value) || undeliverable.Known(s.l2ClientID, slot.Sequence, slot.Value) {
+			continue // refused on an earlier pass, and still the same packet
+		}
 		ev, found, err := router.SendLog(ctx, s.l2ClientID, slot.Sequence, slot.Value)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -134,6 +141,34 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 		// l2SendToEvent applies the same destination-client filter the scan does.
 		e, ok := l2SendToEvent(ev, s.cosmosWasmClientID)
 		if !ok {
+			continue
+		}
+		// The mirror of the ETH source's: a send from an app outside
+		// allowed_ports stays outstanding for good, so remember it and skip it
+		// before SendLog on later passes. Ahead of the expiry branch below, whose
+		// track hook would refuse it anyway.
+		if s.sourceCheck != nil {
+			if err := s.sourceCheck(e.Raw); err != nil {
+				refused.Remember(s.l2ClientID, slot.Sequence, slot.Value)
+				log.Printf("[l2->cosmos Flush] send seq=%d ignored: %v; not looked up again while it stays outstanding",
+					slot.Sequence, err)
+				continue
+			}
+		}
+		// From an app this relayer serves but aimed at a refused port: never
+		// delivered, but tracked here for its refund -- the module's track hook
+		// only sees what is returned below -- and remembered, so it is not looked
+		// up and handed to the module on every pass until it times out. Its own
+		// set: the Cosmos ack leg skips the shared one, and an acknowledgement of
+		// this send, which runs only the source app, must still be relayed.
+		if s.deliveryCheck != nil && s.deliveryCheck(e.Raw) != nil {
+			if s.track != nil && !s.track(e.Raw, e.Height) {
+				hold = i
+				log.Printf("WARN [l2->cosmos Flush] track undeliverable send seq=%d from block %d: durable write failed; the next pass resumes there",
+					slot.Sequence, e.Height)
+				break
+			}
+			undeliverable.Remember(s.l2ClientID, slot.Sequence, slot.Value)
 			continue
 		}
 		// Past its timeout it can never be received on Cosmos; the L2 timeout

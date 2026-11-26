@@ -24,6 +24,7 @@ the toolchain is in place and add Docker + Kurtosis on top.
   - [Sending back (L2 → Cosmos)](#sending-back-l2--cosmos)
 - [Automated timeout recovery test](#automated-timeout-recovery-test)
 - [`router_deploy_block`: where packet-flush log lookups start](#router_deploy_block-where-packet-flush-log-lookups-start)
+- [`allowed_ports`: which apps the relayer pays for](#allowed_ports-which-apps-the-relayer-pays-for)
 - [Signing keys when several processes share a chain](#signing-keys-when-several-processes-share-a-chain)
 - [Spending caps](#spending-caps)
 - [Relayer state and status](#relayer-state-and-status)
@@ -842,6 +843,34 @@ jq -r --arg a "<ics26_address>" '.receipts[]
 **Module:** Ethereum → `cosmos-to-eth`. L2 → the return module (`op-to-cosmos`,
 `arbitrum-to-cosmos`, `base-to-cosmos`); the forward module ignores it. The
 `config.*.example.json` files already carry the key as `0`.
+
+## `allowed_ports`: which apps the relayer pays for
+
+Optional, top level, one list for the whole path. It names the IBC ports whose
+packets the relayer handles. Absent or `null` means `["transfer"]`, the ICS20 port;
+an empty list or an empty entry is refused at load. The `config.*.example.json` files
+carry it as `["transfer"]`.
+
+- A packet is **delivered** only when the source and destination port of every
+  payload are listed.
+- Its **acknowledgement or timeout** is relayed, and a send is **tracked** for its
+  timeout refund, when every source port is listed: those transactions run only the
+  source app.
+
+Nothing else gets a transaction. The subscribers drop it before any query, with a log
+line (`... ignored: source port "..." is not in allowed_ports`); the relay module logs
+`ignoring N packet(s) outside allowed_ports` for what reaches it. The packet-flush
+backstop of an EVM source looks a refused send up once, then remembers it; the Cosmos
+one looks it up on every pass, which matters only if anyone can register a Cosmos app.
+Anyone can register an app with the router's `addIBCApp(address)`; without the list
+the relayer would pay to relay that app's packets and to run its callbacks.
+
+A port name identifies an app only on its own chain, and the list applies to both.
+List a port only when the app registered under that name on each chain is one you mean
+to pay for. On the router, only `ID_CUSTOMIZER_ROLE` can register a named port
+(`addIBCApp(string, address)`); a permissionless app's port is its own address in
+lowercase hex, as `Strings.toHexString` writes it. List it that way: the relayer
+refuses a checksummed address at load, since it would never match.
 
 ## Signing keys when several processes share a chain
 

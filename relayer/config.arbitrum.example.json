@@ -54,5 +54,6 @@
   "batch": {
     "batch_period_seconds": 3,
     "batch_size": 5
-  }
+  },
+  "allowed_ports": ["transfer"]
 }

@@ -318,6 +318,12 @@ func buildL2ToCosmosModule(logger *zap.Logger, cfg l2ToCosmosConfig, txHandler s
 		// module's track hook never sees it; the backstop registers it itself so
 		// the timeout scanner can refund it.
 		WithPendingTracker(trackL2Pending).
+		// And it stops looking up the sends from apps outside allowed_ports,
+		// which stay outstanding for good once nothing relays or times them out.
+		WithPortChecks(sourcePortCheck(timeoutReturn.svc), deliveryPortCheck(timeoutReturn.svc)).
+		// Shared with the cosmos->l2 Cosmos source, whose ack leg probes the same
+		// router commitments.
+		WithRefusedSends(timeoutReturn.svc.BatchBuilder.RefusedSends).
 		// Reconcile against what Cosmos already records, so a packet another
 		// relayer settled is not proven a second time.
 		WithCosmosPacketState(l2rollup.NewCosmosPacketState(svcCtx)).
@@ -338,6 +344,8 @@ func buildL2ToCosmosModule(logger *zap.Logger, cfg l2ToCosmosConfig, txHandler s
 		fmt.Sprintf("%s->cosmos", cfg.kind),
 		cfg.L2ICS26ClientID,
 		source, dest, builder,
+		// The same Services, and so the same allowed_ports, as the outbound leg.
+		relay.WithPacketFilter(portFilter(timeoutReturn.svc)),
 		// The destination client here is the L2's wasm client on Cosmos, so its
 		// age is the "evm-on-cosmos" figure -- same slot the ETH path fills.
 		relay.WithClientUpdateObserver(timeoutReturn.svc.ObserveEVMOnCosmosUpdate),

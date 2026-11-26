@@ -7,8 +7,10 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"relayer/chain"
 	"relayer/services"
 )
 
@@ -48,6 +50,19 @@ type ClientUpdateObserver func(trustedAt time.Time)
 // before its overlap decays below quorum even during quiet periods. It returns an
 // error so the loop can retry sooner on failure.
 type PeriodicUpdateFunc func(ctx context.Context) error
+
+// PacketFilterFunc decides whether this relayer relays an event, from its type
+// and its packet's proto-marshaled bytes. The type matters because the relay
+// runs a different app for each: a receive runs the destination app, an
+// acknowledgement or timeout the source app. A non-nil error refuses the event
+// and says why.
+type PacketFilterFunc func(t chain.EventType, packet []byte) error
+
+// ErrUndecodable marks a filter refusal because the packet's bytes do not
+// decode. The module does not offer such a send to the track hook: the hook
+// could not read it either, and its failure would read as a failed durable
+// write and re-queue the packet on every batch.
+var ErrUndecodable = errors.New("packet does not decode")
 
 // Option configures optional Module capabilities (timeout scanning, pending-packet
 // tracking) without breaking the base NewModule contract.
@@ -164,6 +179,16 @@ func WithAckWatch(interval, threshold time.Duration, due AckDueFunc, settled Ack
 		m.ackWatchInterval = interval
 		m.ackOverdueAfter = threshold
 	}
+}
+
+// WithPacketFilter refuses packets before anything is spent on them (#611):
+// no settlement query, no client update, no proof, no submission. A refused
+// send still goes to the track hook, which decides by its source port alone.
+// It runs on every event of the live path and of the flush backstop, so it
+// covers receives, acknowledgements and timeouts alike. nil relays everything,
+// which only tests and mocks should want.
+func WithPacketFilter(filter PacketFilterFunc) Option {
+	return func(m *Module) { m.filter = filter }
 }
 
 // WithDropLedger makes a permanent failure last: a dropped packet is held out of

@@ -70,10 +70,11 @@ func (s *Services) ScanL2Timeouts(stdCtx context.Context, cosmos CosmosEndpoint,
 }
 
 // TrackCosmosPending records a Cosmos-origin packet just recv-relayed to ETH so
-// ScanCosmosTimeouts can later refund it if it expires undelivered. False means
-// the durable state write failed and the source event must be retried.
+// ScanCosmosTimeouts can later refund it if it expires undelivered. A packet
+// allowed_ports refuses is not recorded (see trackSend). False means the
+// durable state write failed and the source event must be retried.
 func (s *Services) TrackCosmosPending(packet channeltypesv2.Packet, blockNumber uint64) bool {
-	return s.BatchBuilder.PendingTracker.Add(packet, blockNumber)
+	return s.BatchBuilder.trackSend(s.BatchBuilder.PendingTracker, packet, blockNumber)
 }
 
 // CosmosPendingSettled reports whether a terminal Cosmos event has durably
@@ -94,10 +95,13 @@ func (s *Services) UntrackCosmosPending(packet channeltypesv2.Packet) {
 }
 
 // TrackL2Pending records an L2-origin packet observed on the L2 source path so
-// ScanL2Timeouts can refund it if Cosmos never receives it before timeout. False
-// means the durable state write failed and the source event must be retried.
+// ScanL2Timeouts can refund it if Cosmos never receives it before timeout. A
+// packet allowed_ports refuses is not recorded (see trackSend); the L2 flush
+// backstop reaches this through its own hook, outside the relay module's
+// filter. False means the durable state write failed and the source event must
+// be retried.
 func (s *Services) TrackL2Pending(packet channeltypesv2.Packet, blockNumber uint64) bool {
-	return s.BatchBuilder.L2PendingTracker.Add(packet, blockNumber)
+	return s.BatchBuilder.trackSend(s.BatchBuilder.L2PendingTracker, packet, blockNumber)
 }
 
 // SettleDeliveredL2Pending closes an L2-origin packet this process delivered to

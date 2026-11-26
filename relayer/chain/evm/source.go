@@ -37,6 +37,13 @@ type Source struct {
 	// configured. The flush's log lookups start there (see evmflush.Router).
 	routerDeployBlock uint64
 
+	// undeliverable remembers the sends the flush tracked but will not deliver:
+	// their app is one this relayer serves, their destination port is not (#611).
+	// Not the BatchBuilder's shared set, which the Cosmos ack leg skips: an
+	// acknowledgement of such a send runs only the source app and must still be
+	// relayed. Set at construction; locks itself; nil remembers nothing.
+	undeliverable *services.RefusedSends
+
 	// flush is the enumeration backstop's cursors and log-range policy; see
 	// flush.go. Touched only from UnrelayedPackets, which the relay module calls
 	// on one goroutine.
@@ -45,7 +52,8 @@ type Source struct {
 
 // NewSource wires the Ethereum source to its endpoints and the shared batch builder.
 func NewSource(cosmos services.CosmosEndpoint, evm services.EVMEndpoint, ids services.ClientIDs, batchConfig services.BatchConfig, logger *log.Logger, bb *services.BatchBuilder, recovery *services.RecoveryStateStore) *Source {
-	return &Source{cosmos: cosmos, evm: evm, ids: ids, batchConfig: batchConfig, logger: logger, bb: bb, recovery: recovery}
+	return &Source{cosmos: cosmos, evm: evm, ids: ids, batchConfig: batchConfig, logger: logger, bb: bb, recovery: recovery,
+		undeliverable: &services.RefusedSends{}}
 }
 
 // WithRouterDeployBlock sets the block the ICS26Router was deployed at, so the

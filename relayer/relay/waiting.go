@@ -15,6 +15,21 @@ import (
 // there, and how long has it been stuck?") without the noise.
 const waitListLimit = 5
 
+// joinCapped names the first waitListLimit of n entries, comma-separated, and
+// counts the rest ("+3 more").
+func joinCapped(n int, name func(i int) string) string {
+	shown := min(n, waitListLimit)
+	parts := make([]string, 0, shown)
+	for i := 0; i < shown; i++ {
+		parts = append(parts, name(i))
+	}
+	out := strings.Join(parts, ", ")
+	if n > shown {
+		out += fmt.Sprintf(", +%d more", n-shown)
+	}
+	return out
+}
+
 // waitEntryTTL bounds the tracker's memory independently of which handleBatch
 // exit path ran. Every still-waiting packet is re-observed at most
 // waitingBackoffMax (15s) apart, so an entry untouched for an hour belongs to a

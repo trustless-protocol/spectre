@@ -173,9 +173,21 @@ func (s *Source) unrelayedAcks(ctx context.Context) ([]chain.Event, error) {
 	// the window to the next pass; advancing first would skip these sequences
 	// for a whole rotation on one RPC blip.
 	s.ackProbeCursor = lo
+	// A send from an app outside allowed_ports keeps its commitment for good,
+	// so this probe finds it on every rotation. The EVM source's send leg,
+	// which reads the packet, remembers it in the shared BatchBuilder set;
+	// skip it here before its ABCI query (#611).
+	var refused *services.RefusedSends // nil remembers nothing
+	if s.bb != nil {
+		refused = s.bb.RefusedSends
+	}
+	refused.Prune(s.ids.CosmosOnEVM, lo, hi, evmflush.SequencesOf(open))
 
 	var events []chain.Event
 	for _, slot := range open {
+		if refused.Known(s.ids.CosmosOnEVM, slot.Sequence, slot.Value) {
+			continue
+		}
 		written, err := subscriber.HasCosmosPacketAcknowledgementFor(ctx, s.cosmos, s.ids.EVMOnCosmos, slot.Sequence)
 		if err != nil {
 			s.logger.Printf("WARN [FlushCosmos] ack seq=%d: %v", slot.Sequence, err)

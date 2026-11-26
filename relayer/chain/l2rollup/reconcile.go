@@ -62,6 +62,30 @@ func (s cosmosEndpointState) HasPacketCommitment(ctx context.Context, packet cha
 	return subscriber.HasPendingCosmosPacketCommitment(ctx, s.endpoint, packet)
 }
 
+// dropRefusedPorts removes the events whose source app allowed_ports refuses
+// (#611), the mirror of the ETH and Cosmos subscribers. Such a packet is never
+// relayed or tracked, and the startup rescan would otherwise ask Cosmos about
+// each one (dropAlreadyHandled) before the relay module refused it. A packet
+// refused only for its destination port comes from an app this relayer serves
+// and goes on to the module, which tracks it for its timeout.
+//
+// One line per packet, like the other subscribers: each is an on-chain event
+// someone paid gas to emit.
+func (s *Source) dropRefusedPorts(events []chain.Event) []chain.Event {
+	if s.sourceCheck == nil {
+		return events
+	}
+	kept := make([]chain.Event, 0, len(events))
+	for _, e := range events {
+		if err := s.sourceCheck(e.Raw); err != nil {
+			log.Printf("[l2->cosmos Subscribe] %s seq=%d ignored: %v", e.Type, e.Sequence, err)
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept
+}
+
 // dropAlreadyHandled returns the events that still have work left on Cosmos.
 // reason names the caller for the log line, since the two callers reconcile for
 // different reasons and a stripped event should say which one dropped it.
