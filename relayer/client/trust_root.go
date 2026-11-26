@@ -98,6 +98,11 @@ type TrustRoot struct {
 	UnansweredWitnesses []string
 }
 
+// IsZero reports whether c is the zero value: no trust-root flag was given.
+func (c TrustRootCheck) IsZero() bool {
+	return c.Height == 0 && len(c.Hash) == 0 && c.UnbondingPeriod == 0 && len(c.Witnesses) == 0
+}
+
 // Validate rejects a check that cannot be applied as written.
 func (c TrustRootCheck) Validate() error {
 	if c.Height < 0 {

@@ -501,6 +501,22 @@ func TestTrustRoot_Warnings(t *testing.T) {
 	}
 }
 
+func TestTrustRootCheck_IsZero(t *testing.T) {
+	if !(TrustRootCheck{}).IsZero() {
+		t.Fatalf("the zero check is not zero")
+	}
+	for name, check := range map[string]TrustRootCheck{
+		"a trusted height":    {Height: 5},
+		"a trusted hash":      {Hash: bytes.Repeat([]byte{1}, 32)},
+		"an unbonding period": {UnbondingPeriod: 1814400},
+		"a witness":           {Witnesses: []TrustRootWitness{{Name: "w"}}},
+	} {
+		if check.IsZero() {
+			t.Errorf("a check with %s is zero", name)
+		}
+	}
+}
+
 func TestTrustRootCheck_Validate(t *testing.T) {
 	hash := bytes.Repeat([]byte{1}, 32)
 	for _, tc := range []struct {

@@ -199,7 +199,7 @@ func deployCosmosClientOnEth(
 		if ok {
 			logger.Sugar().Infof(
 				"create-clients-eth: reusing the SpectreClient already deployed at %s; skipping deploy", addr.Hex())
-			if len(trustRoot.Hash) != 0 || len(trustRoot.Witnesses) != 0 {
+			if !trustRoot.IsZero() {
 				logger.Sugar().Warnf(
 					"create-clients-eth: the trust-root flags check a new client only, not the reused one at %s; "+
 						"ProductionVerify checks its trust root (PRODUCTION_LIGHT_CLIENTS)", addr.Hex())
