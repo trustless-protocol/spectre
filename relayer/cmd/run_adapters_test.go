@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"relayer/chain"
+	"relayer/relay"
 	"relayer/services"
 	workergroup "relayer/workers"
 	"strings"
@@ -111,5 +113,71 @@ func TestStartQueueReporter_APanicCancelsTheEngineAndIsReported(t *testing.T) {
 	}
 	if err := panicked(); !errors.Is(err, workergroup.ErrWorkerPanicked) || !strings.Contains(err.Error(), "queue-reporter") {
 		t.Fatalf("err = %v, want the reporter's panic", err)
+	}
+}
+
+// portFilter is the decode half of allowed_ports (#611): the module hands it
+// proto bytes, and it must read the ports out of them the way every adapter
+// encodes a packet.
+func TestPortFilter(t *testing.T) {
+	filter := portFilter(services.New(nil, nil, services.DefaultConfig()))
+	encode := func(sourcePort, destPort string) []byte {
+		t.Helper()
+		pkt := ackTestPacket(1)
+		pkt.Payloads = []channeltypesv2.Payload{{SourcePort: sourcePort, DestinationPort: destPort}}
+		raw, err := pkt.Marshal()
+		if err != nil {
+			t.Fatalf("marshal packet: %v", err)
+		}
+		return raw
+	}
+
+	const junk = "0x5fbdb2315678afecb367f032d93f642f64180aa3"
+
+	if err := filter(chain.SendPacket, encode("transfer", "transfer")); err != nil {
+		t.Fatalf("filter(recv transfer) = %v, want nil", err)
+	}
+	if err := filter(chain.SendPacket, encode(junk, "transfer")); err == nil {
+		t.Fatal("filter(recv from a permissionless app) = nil, want a refusal")
+	}
+	// A receive runs the destination app, an acknowledgement or timeout the
+	// source app alone.
+	if err := filter(chain.SendPacket, encode("transfer", junk)); err == nil {
+		t.Fatal("filter(recv aimed at a permissionless app) = nil, want a refusal")
+	}
+	for _, typ := range []chain.EventType{chain.AckPacket, chain.TimeoutPacket} {
+		if err := filter(typ, encode("transfer", junk)); err != nil {
+			t.Fatalf("filter(%s of a transfer send) = %v, want nil: it runs only the source app", typ, err)
+		}
+		if err := filter(typ, encode(junk, "transfer")); err == nil {
+			t.Fatalf("filter(%s owed to a permissionless app) = nil, want a refusal", typ)
+		}
+	}
+	if err := filter(chain.SendPacket, []byte{0xff, 0xff}); !errors.Is(err, relay.ErrUndecodable) {
+		t.Fatalf("filter(garbage) = %v, want relay.ErrUndecodable: the module must not offer it to the track hook", err)
+	}
+}
+
+// sourcePortCheck is what the L2 enumeration backstop uses to recognise a send
+// it will never relay. It judges the source port alone: a transfer send aimed
+// at a refused port is still the transfer app's, tracked for its refund.
+func TestSourcePortCheck(t *testing.T) {
+	check := sourcePortCheck(services.New(nil, nil, services.DefaultConfig()))
+	encode := func(sourcePort, destPort string) []byte {
+		t.Helper()
+		pkt := ackTestPacket(1)
+		pkt.Payloads = []channeltypesv2.Payload{{SourcePort: sourcePort, DestinationPort: destPort}}
+		raw, err := pkt.Marshal()
+		if err != nil {
+			t.Fatalf("marshal packet: %v", err)
+		}
+		return raw
+	}
+	const junk = "0x5fbdb2315678afecb367f032d93f642f64180aa3"
+	if err := check(encode("transfer", junk)); err != nil {
+		t.Fatalf("check(transfer -> junk) = %v, want nil", err)
+	}
+	if err := check(encode(junk, "transfer")); err == nil {
+		t.Fatal("check(junk -> transfer) = nil, want a refusal")
 	}
 }

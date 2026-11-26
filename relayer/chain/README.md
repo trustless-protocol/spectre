@@ -32,6 +32,7 @@ interfaces above, so it can be unit-tested with mock adapters. Per batch of
 source events it:
 
 ```
+0. refuse packets outside allowed_ports, before any RPC        (WithPacketFilter)
 1. track  every SendPacket for timeout recovery                (WithPacketTracker)
 2. relayable := Source.RelayableHeight()   (cheap precondition)
    • events above relayable  -> re-queue with WAITING backoff, no expensive work

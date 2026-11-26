@@ -134,6 +134,7 @@ func pruneEthSeenEvents(seenEvents map[ethEventKey]struct{}, currentBlock uint64
 
 func enqueueEthWriteAcknowledgement(
 	batchBuilder *services.BatchBuilder,
+	logger *log.Logger,
 	ev *contractICS26Router.ContractICS26RouterWriteAcknowledgement,
 	seenEvents map[ethEventKey]struct{},
 ) bool {
@@ -141,6 +142,9 @@ func enqueueEthWriteAcknowledgement(
 		return false
 	}
 	cosmosPacket := EthPacketToCosmosPacket(ev.Packet, ev.Sequence)
+	if ignoredOutsideAllowedPorts(batchBuilder, logger, "WriteAcknowledgement", cosmosPacket) {
+		return false
+	}
 	batchBuilder.AddEth(services.EthPacket{
 		Type:        services.EthWriteAck,
 		Packet:      &cosmosPacket,
@@ -181,13 +185,37 @@ func enqueueEthTerminal(
 	})
 }
 
+// ignoredOutsideAllowedPorts keeps a packet whose source app is outside
+// allowed_ports out of the batch queue (#611). Its acknowledgement or timeout
+// would run that app, and the relay module refuses it anyway, but a queued one
+// still costs a real packet time: the queue drains a few packets per tick, in
+// order, so every junk packet queued ahead of a transfer delays it. A packet
+// refused only for its destination port is from an app this relayer serves; it
+// is queued, and the module tracks it and refuses only its delivery.
+//
+// One line per packet, like the "unrelated client" line on the Cosmos side: each
+// one is an on-chain event someone paid gas to emit.
+func ignoredOutsideAllowedPorts(batchBuilder *services.BatchBuilder, logger *log.Logger, kind string, packet channeltypesv2.Packet) bool {
+	err := batchBuilder.CheckSourcePorts(packet)
+	if err == nil {
+		return false
+	}
+	logger.Printf("[eth->cosmos Subscribe] %s seq=%d ignored: %v", kind, packet.Sequence, err)
+	return true
+}
+
 func enqueueEthSendPacket(
 	batchBuilder *services.BatchBuilder,
+	logger *log.Logger,
 	ev *contractICS26Router.ContractICS26RouterSendPacket,
 	seenEvents map[ethEventKey]struct{},
 ) (bool, error) {
 	cosmosPacket := EthPacketToCosmosPacket(ev.Packet, ev.Sequence)
-	if !batchBuilder.EthPendingTracker.Add(cosmosPacket, ev.Raw.BlockNumber) {
+	if ignoredOutsideAllowedPorts(batchBuilder, logger, "SendPacket", cosmosPacket) {
+		markEthEventSeen(seenEvents, ethEventKeyForLog("SendPacket", ev.Raw))
+		return false, nil
+	}
+	if !batchBuilder.TrackEthSend(cosmosPacket, ev.Raw.BlockNumber) {
 		if err := batchBuilder.EthPendingTracker.PersistenceError(); err != nil {
 			return false, fmt.Errorf("durably track ETH SendPacket seq=%d from block %d: %w", cosmosPacket.Sequence, ev.Raw.BlockNumber, err)
 		}
@@ -290,6 +318,15 @@ func recoverEthSendPackets(
 		}
 
 		cosmosPacket := EthPacketToCosmosPacket(ev.Packet, ev.Sequence)
+		// Before the two queries below: a send whose source port is outside
+		// allowed_ports is never relayed or tracked, so asking about it is an RPC
+		// for nothing (#611). One refused only for its destination port goes on:
+		// it is tracked for its timeout, which runs the source app.
+		if batchBuilder.CheckSourcePorts(cosmosPacket) != nil {
+			markEthEventSeen(seenEvents, key)
+			stats.skipped++
+			continue
+		}
 
 		received, err := HasCosmosPacketReceipt(stdCtx, ctx.Cosmos, cosmosPacket)
 		if err != nil {
@@ -329,7 +366,7 @@ func recoverEthSendPackets(
 			continue
 		}
 
-		enqueued, err := enqueueEthSendPacket(batchBuilder, ev, seenEvents)
+		enqueued, err := enqueueEthSendPacket(batchBuilder, ctx.Logger, ev, seenEvents)
 		if err != nil {
 			ctx.Logger.Printf("ERROR [eth->cosmos Subscribe][ATTENTION] recovery: %v; leaving SendPacket range [%d,%d] retryable", err, startBlock, endBlock)
 			if firstErr == nil {
@@ -399,6 +436,20 @@ func recoverEthWriteAcknowledgements(
 		}
 
 		cosmosPacket := EthPacketToCosmosPacket(ev.Packet, ev.Sequence)
+		// The mirror of the SendPacket recovery: an acknowledgement runs the
+		// packet's source app, and one outside allowed_ports is never relayed, so
+		// skip the query (#611). The acknowledgement still proves the send was
+		// received, so its timeout record goes, as on the live path: a record
+		// written before allowed_ports was narrowed must not outlive it.
+		if batchBuilder.CheckSourcePorts(cosmosPacket) != nil {
+			markEthEventSeen(seenEvents, key)
+			if err := batchBuilder.PendingTracker.RemovePacketIfCurrent(cosmosPacket); err != nil {
+				ctx.Logger.Printf("ERROR [eth->cosmos Subscribe][ATTENTION] recovery: failed to persist removal after WriteAcknowledgement seq=%d: %v",
+					cosmosPacket.Sequence, err)
+			}
+			stats.skipped++
+			continue
+		}
 
 		pending, err := hasPendingCosmosPacketCommitment(stdCtx, ctx, cosmosPacket)
 		if err != nil {
@@ -421,7 +472,7 @@ func recoverEthWriteAcknowledgements(
 			continue
 		}
 
-		if enqueueEthWriteAcknowledgement(batchBuilder, ev, seenEvents) {
+		if enqueueEthWriteAcknowledgement(batchBuilder, ctx.Logger, ev, seenEvents) {
 			if err := batchBuilder.PendingTracker.RemovePacketIfCurrent(cosmosPacket); err != nil {
 				ctx.Logger.Printf("ERROR [eth->cosmos Subscribe][ATTENTION] recovery: failed to persist removal after recovered WriteAcknowledgement seq=%d: %v",
 					cosmosPacket.Sequence, err)
@@ -687,7 +738,7 @@ func (s *Subscriber) subscribeEthOnce(
 				continue
 			}
 			ctx.Logger.Printf("SendPacket event received: clientId=%x, sequence=%s", ev.ClientId, ev.Sequence.String())
-			if _, err := enqueueEthSendPacket(batchBuilder, ev, seenEvents); err != nil {
+			if _, err := enqueueEthSendPacket(batchBuilder, ctx.Logger, ev, seenEvents); err != nil {
 				if ev.Raw.BlockNumber < *nextSendRecoveryStartBlock {
 					*nextSendRecoveryStartBlock = ev.Raw.BlockNumber
 				}
@@ -703,7 +754,7 @@ func (s *Subscriber) subscribeEthOnce(
 				continue
 			}
 			ctx.Logger.Printf("WriteAcknowledgement event received: clientId=%x, sequence=%s", ev.ClientId, ev.Sequence.String())
-			enqueueEthWriteAcknowledgement(batchBuilder, ev, seenEvents)
+			enqueueEthWriteAcknowledgement(batchBuilder, ctx.Logger, ev, seenEvents)
 			cosmosPacket := EthPacketToCosmosPacket(ev.Packet, ev.Sequence)
 			if err := batchBuilder.PendingTracker.RemovePacketIfCurrent(cosmosPacket); err != nil {
 				ctx.Logger.Printf("ERROR [eth->cosmos Subscribe][ATTENTION] failed to persist removal after WriteAcknowledgement seq=%d: %v",

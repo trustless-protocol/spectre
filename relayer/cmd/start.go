@@ -492,7 +492,8 @@ func Start(logger *zap.Logger) *cobra.Command {
 				}(l2Source, l2SourceCleanup)
 			}
 
-			logger.Sugar().Infof("Relayer started: relaying %s", relayPathID(cfg))
+			logger.Sugar().Infof("Relayer started: relaying %s, ports %v (allowed_ports)",
+				relayPathID(cfg), cfg.BatchConfig.AllowedPorts.Ports())
 			done := make(chan struct{})
 			go func() {
 				wg.Wait()

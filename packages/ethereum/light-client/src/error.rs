@@ -223,11 +223,15 @@ pub enum EthereumIBCError {
         genesis_slot: u64,
     },
 
-    #[error("conflicting updates are for different slots: {0} != {1}")]
-    MisbehaviourSlotMismatch(u64, u64),
+    #[error(
+        "updates finalize different slots ({0} != {1}) and do not prove two next sync committees for one period"
+    )]
+    MisbehaviourFinalizedSlotMismatch(u64, u64),
 
-    #[error("attested beacon headers are not conflicting: {0} == {0}")]
-    MisbehaviourAttestedHeadersMatch(B256),
+    #[error(
+        "updates finalize the same beacon header {0} and do not prove two next sync committees for one period"
+    )]
+    MisbehaviourFinalizedHeadersMatch(B256),
 
     #[error(
         "misbehaviour is signed in sync committee period {signature_period}, before the client's latest period {latest_period}"

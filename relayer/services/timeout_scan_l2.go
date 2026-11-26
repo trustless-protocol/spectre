@@ -39,7 +39,7 @@ func (s *Services) scanForCosmosL2Timeouts(stdCtx context.Context, cosmos Cosmos
 		log.Printf("ERROR [CosmosTimeoutScan][ATTENTION] failed to persist L2 pending-state cleanup: %v", err)
 		return
 	}
-	pending := tracker.GetDue(time.Now())
+	pending := s.BatchBuilder.allowedDue(tracker.GetDue(time.Now()), "Cosmos")
 	if len(pending) == 0 {
 		return
 	}

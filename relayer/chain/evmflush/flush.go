@@ -97,6 +97,15 @@ type Slot struct {
 	Value    ethcommon.Hash
 }
 
+// SequencesOf returns the sequences of slots, in order.
+func SequencesOf(slots []Slot) []uint64 {
+	out := make([]uint64, len(slots))
+	for i, slot := range slots {
+		out[i] = slot.Sequence
+	}
+	return out
+}
+
 // Window is the sequence range one pass probes, chosen from the router's
 // prevSequenceSend and a rotating cursor.
 //

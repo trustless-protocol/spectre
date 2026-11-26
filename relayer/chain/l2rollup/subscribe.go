@@ -331,6 +331,9 @@ func (s *Source) Subscribe(ctx context.Context, handler func(context.Context, []
 				continue // do NOT advance the cursor on failure (re-scan next tick)
 			}
 			from = to + 1 // range consumed; fresh events are now carried in the batch
+			// Before anything is asked about them, as on the ETH and Cosmos
+			// subscribers: see dropRefusedPorts.
+			fresh = s.dropRefusedPorts(fresh)
 			// Everything up to the head read at seeding is the resume window, even
 			// when it takes several ticks to cover.
 			if rescan {

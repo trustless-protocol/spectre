@@ -246,7 +246,7 @@ func TestEnqueueEthSendPacket(t *testing.T) {
 		Raw: gethtypes.Log{BlockNumber: 88},
 	}
 
-	if _, err := enqueueEthSendPacket(bb, ev, nil); err != nil {
+	if _, err := enqueueEthSendPacket(bb, log.New(io.Discard, "", 0), ev, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -278,15 +278,16 @@ func TestEnqueueEthSendPacket(t *testing.T) {
 			Packet: contractICS26Router.IICS26RouterMsgsPacket{
 				SourceClient: "eth-client-0",
 				DestClient:   "cosmos-client-0",
+				Payloads:     transferEthPayloads(),
 			},
 			Raw: gethtypes.Log{BlockNumber: 88, Index: 3},
 		}
 		seen := make(map[ethEventKey]struct{})
 
-		if enqueued, err := enqueueEthSendPacket(bb, ev, seen); err != nil || !enqueued {
+		if enqueued, err := enqueueEthSendPacket(bb, log.New(io.Discard, "", 0), ev, seen); err != nil || !enqueued {
 			t.Fatal("first enqueue should be accepted")
 		}
-		if enqueued, err := enqueueEthSendPacket(bb, ev, seen); err != nil || enqueued {
+		if enqueued, err := enqueueEthSendPacket(bb, log.New(io.Discard, "", 0), ev, seen); err != nil || enqueued {
 			t.Fatal("duplicate enqueue should be skipped")
 		}
 
@@ -318,12 +319,13 @@ func TestEnqueueEthSendPacket(t *testing.T) {
 			Packet: contractICS26Router.IICS26RouterMsgsPacket{
 				SourceClient: "eth-client-0",
 				DestClient:   "cosmos-client-0",
+				Payloads:     transferEthPayloads(),
 			},
 			Raw: gethtypes.Log{BlockNumber: 88, Index: 3},
 		}
 		seen := make(map[ethEventKey]struct{})
 
-		if enqueued, err := enqueueEthSendPacket(bb, ev, seen); err == nil || enqueued {
+		if enqueued, err := enqueueEthSendPacket(bb, log.New(io.Discard, "", 0), ev, seen); err == nil || enqueued {
 			t.Fatal("enqueue succeeded after pending-state persistence failed")
 		}
 		if len(seen) != 0 {
@@ -459,7 +461,7 @@ func TestEnqueueEthWriteAcknowledgement(t *testing.T) {
 		Raw: gethtypes.Log{BlockNumber: 99},
 	}
 
-	enqueueEthWriteAcknowledgement(bb, ev, nil)
+	enqueueEthWriteAcknowledgement(bb, log.New(io.Discard, "", 0), ev, nil)
 
 	got := flushSingleEthPacket(t, bb)
 	if got.Type != services.EthWriteAck {

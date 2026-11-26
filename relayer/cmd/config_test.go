@@ -488,6 +488,47 @@ func TestLoadConfig(t *testing.T) {
 		}
 	})
 
+	// allowed_ports (#611): absent keeps the ICS20 default so every existing
+	// config is protected without an edit; a list that can only be a typo is
+	// refused rather than read as "relay nothing" or "relay everything".
+	t.Run("allowed ports", func(t *testing.T) {
+		t.Parallel()
+
+		withPorts := func(member string) string {
+			return `{` + member + `"modules": [{"name":"c2e","src_chain":"cosmos","dst_chain":"ethereum","config":{
+	    "tm_rpc_url":"http://tm","eth_rpc_url":"http://eth",
+	    "ics26_address":"0x1111111111111111111111111111111111111111",
+	    "ics26_client_id":"cosmoshub-1"}}]}`
+		}
+		for _, tc := range []struct {
+			name   string
+			member string
+			want   string // joined ports, or "" when the load must fail
+		}{
+			{"absent means transfer", ``, "transfer"},
+			{"null means transfer", `"allowed_ports": null, `, "transfer"},
+			{"a list replaces the default", `"allowed_ports": ["transfer", "gmp"], `, "gmp,transfer"},
+			{"an empty list is refused", `"allowed_ports": [], `, ""},
+			{"an empty entry is refused", `"allowed_ports": ["transfer", ""], `, ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg, err := loadConfig(writeTempConfig(t, withPorts(tc.member)))
+				if tc.want == "" {
+					if err == nil || !strings.Contains(err.Error(), "allowed_ports") {
+						t.Fatalf("loadConfig error = %v, want an allowed_ports refusal", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("loadConfig: %v", err)
+				}
+				if got := strings.Join(cfg.BatchConfig.AllowedPorts.Ports(), ","); got != tc.want {
+					t.Fatalf("allowed ports = %s, want %s", got, tc.want)
+				}
+			})
+		}
+	})
+
 	t.Run("example", func(t *testing.T) {
 		t.Parallel()
 

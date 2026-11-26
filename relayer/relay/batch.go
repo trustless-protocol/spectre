@@ -41,6 +41,15 @@ func (m *Module) handleBatch(ctx context.Context, events []chain.Event) []int {
 //
 // Callers MUST hold batchMu.
 func (m *Module) handleBatchLocked(ctx context.Context, events []chain.Event) []int {
+	return m.relayLocked(ctx, events, true)
+}
+
+// relayLocked is handleBatchLocked with the packet filter optional: filter is
+// false only for events the caller has already run through it (flushOnce, via
+// keepAllowed), so they are not decoded and checked a second time.
+//
+// Callers MUST hold batchMu.
+func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter bool) []int {
 	if len(events) == 0 {
 		return nil
 	}
@@ -67,10 +76,29 @@ func (m *Module) handleBatchLocked(ctx context.Context, events []chain.Event) []
 	// the flush backstop for as long as its Cosmos commitment is outstanding.
 	trackFailed := make([]bool, len(events))
 	// skippedSettled marks an event this pass neither relays nor re-queues: it
-	// is settled, or the drop ledger holds it after a permanent failure.
+	// is settled, the drop ledger holds it after a permanent failure, or the
+	// packet filter refused it.
 	skippedSettled := make([]bool, len(events))
+	// First, before the settlement query: a refused packet must cost nothing.
+	// refuseEvents tracks a refused send only when its source app is one this
+	// relayer serves; a junk send tracked would be timed out later at the
+	// relayer's expense, into the very callback the filter exists to avoid.
+	var refused, refusedTrackFailed []bool
+	if filter {
+		refused, refusedTrackFailed = m.refuseEvents(events, "batch")
+	}
 	var requeue []int
 	for i, e := range events {
+		if refused != nil && refused[i] {
+			if refusedTrackFailed != nil && refusedTrackFailed[i] {
+				// Retried like any send whose durable write failed, below.
+				trackFailed[i] = true
+				requeue = append(requeue, i)
+				continue
+			}
+			skippedSettled[i] = true
+			continue
+		}
 		if e.Type == chain.SendPacket && m.pendingSettled != nil && m.pendingSettled(e.Raw) {
 			log.Printf("[%s Relay] skipping settled packet seq=%d before tracking", m.name, e.Sequence)
 			skippedSettled[i] = true
@@ -113,6 +141,9 @@ func (m *Module) handleBatchLocked(ctx context.Context, events []chain.Event) []
 		if !skippedSettled[i] && m.heldAfterDrop(e.Type, e.Raw) {
 			skippedSettled[i] = true
 		}
+	}
+	if allRefused(refused) {
+		return requeue // nothing to relay: not even the source frontier query below
 	}
 
 	// Cheap precondition: the highest source height provable right now. A packet
