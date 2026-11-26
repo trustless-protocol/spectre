@@ -16,6 +16,8 @@ import { ProductionConfigLib } from "scripts/deployments/ProductionConfigLib.sol
 import { IGroth16Verifier } from "contracts/light-clients/spectre/interfaces/IGroth16Verifier.sol";
 import { IRateLimit } from "contracts/apps/ics20/interfaces/IRateLimit.sol";
 import { ILightClient } from "contracts/light-clients/interfaces/ILightClient.sol";
+import { ISpectreClient } from "contracts/light-clients/spectre/interfaces/ISpectreClient.sol";
+import { ISpectreTendermintMsgs } from "contracts/light-clients/spectre/messages/ISpectreTendermintMsgs.sol";
 
 /// @notice Read-only post-deployment checks for ProductionDeploy.
 /// @dev Governance must be a timelock whose minimum delay covers the
@@ -25,6 +27,17 @@ contract ProductionVerify is Script {
         string[] clientIds;
         address[] tokens;
         uint256[] limits;
+    }
+
+    /// @dev One PRODUCTION_LIGHT_CLIENTS entry: the client a launch id must resolve to, and the trust root it was
+    ///      created from, as `relayer genesis` and `create-clients-eth` print it (TrustRoot).
+    struct LaunchLightClient {
+        address client;
+        string chainId;
+        uint256 trustedHeight;
+        bytes32 consensusStateHash;
+        uint256 trustingPeriod;
+        uint256 unbondingPeriod;
     }
 
     using stdJson for string;
@@ -45,6 +58,7 @@ contract ProductionVerify is Script {
         address unpauser = vm.envAddress("UNPAUSER_ACCOUNT");
         address watcher = vm.envAddress("MISBEHAVIOUR_WATCHER");
         address rateLimiter = vm.envAddress("RATE_LIMITER_ACCOUNT");
+        address upgradeGuardian = ProductionConfigLib.optionalAddressEnv("UPGRADE_GUARDIAN_ACCOUNT");
         uint256 configuredDelay = vm.envOr("SECURITY_DELAY", uint256(DEFAULT_DELAY));
         LaunchConfig memory launch = _loadLaunchConfig();
 
@@ -64,7 +78,7 @@ contract ProductionVerify is Script {
         require(ICS20Transfer(transfer).authority() == address(manager), "transfer authority mismatch");
 
         address[] memory principals = ProductionConfigLib.principalList(
-            bootstrap, governance, upgrader, relayer, pauser1, pauser2, unpauser, watcher, rateLimiter
+            bootstrap, governance, upgrader, relayer, pauser1, pauser2, unpauser, watcher, rateLimiter, upgradeGuardian
         );
         ProductionConfigLib.requireDistinct(principals, "role separation failure");
 
@@ -89,6 +103,7 @@ contract ProductionVerify is Script {
         _checkRole(manager, IBCRolesLib.ADMIN_ROLE, governance, "governance admin role missing");
         _checkRoleAbsent(manager, IBCRolesLib.RATE_LIMITER_ROLE, bootstrap, "bootstrap rate limiter role still active");
         _checkRoleDelay(manager, IBCRolesLib.UPGRADER_ROLE, upgrader, delay, "upgrader role delay is too short");
+        _checkUpgradeGuardian(manager, upgradeGuardian);
         _checkRoleExactDelay(manager, IBCRolesLib.RELAYER_ROLE, relayer, 0, "relayer role delay mismatch");
         _checkRoleExactDelay(manager, IBCRolesLib.PAUSER_ROLE, pauser1, 0, "pauser 1 role delay mismatch");
         _checkRoleExactDelay(manager, IBCRolesLib.PAUSER_ROLE, pauser2, 0, "pauser 2 role delay mismatch");
@@ -131,10 +146,27 @@ contract ProductionVerify is Script {
         return true;
     }
 
+    /// @dev #599 GOV-01. UPGRADE_GUARDIAN_ACCOUNT is optional and must describe the deployment as it is. Set, the
+    ///      guardian of UPGRADER_ROLE must be UPGRADE_GUARDIAN_ROLE and the account must hold it. Unset, the
+    ///      guardian must still be ADMIN_ROLE: governance, which cancels a scheduled upgrade only through its own
+    ///      timelock, at least as long as the upgrade delay, so too late to stop it.
+    function _checkUpgradeGuardian(AccessManager manager, address upgradeGuardian) private view {
+        uint64 guardian = manager.getRoleGuardian(IBCRolesLib.UPGRADER_ROLE);
+        if (upgradeGuardian == address(0)) {
+            require(guardian == IBCRolesLib.ADMIN_ROLE, "upgrader guardian set: set UPGRADE_GUARDIAN_ACCOUNT");
+            console.log("UPGRADE_GUARDIAN_ACCOUNT not set: only governance can cancel a scheduled upgrade");
+            return;
+        }
+        require(guardian == IBCRolesLib.UPGRADE_GUARDIAN_ROLE, "upgrader guardian mismatch");
+        _checkRole(manager, IBCRolesLib.UPGRADE_GUARDIAN_ROLE, upgradeGuardian, "upgrade guardian role missing");
+    }
+
     /// @dev Optional, because the launch clients are registered through governance after the bootstrap and so do
     ///      not exist when this script first runs. Once they do, set PRODUCTION_LIGHT_CLIENTS to
-    ///      `{"lightClients":["0x..", ..]}`, one address per launch client id, in the same order as
-    ///      PRODUCTION_ESCROW_CONFIG `.clients`, to prove each launch id resolves to the light client you deployed.
+    ///      `{"lightClients":[{"address":"0x..","chainId":"..","trustedHeight":N,"consensusStateHash":"0x..",
+    ///      "trustingPeriod":N,"unbondingPeriod":N}, ..]}`, one entry per launch client id, in the same order as
+    ///      PRODUCTION_ESCROW_CONFIG `.clients`. It proves each launch id resolves to the light client you deployed,
+    ///      and that this client starts from the trust root recorded when it was created (#599 LC-12).
     function _checkLaunchLightClients(address router, LaunchConfig memory launch) private view {
         string memory encoded = vm.envOr("PRODUCTION_LIGHT_CLIENTS", string(""));
         if (bytes(encoded).length == 0) {
@@ -142,16 +174,69 @@ contract ProductionVerify is Script {
             return;
         }
 
-        address[] memory expected = encoded.readAddressArray(".lightClients");
-        require(expected.length == launch.clientIds.length, "light client count mismatch");
+        require(!encoded.keyExists(_lightClientKey(launch.clientIds.length, "")), "light client count mismatch");
         for (uint256 i = 0; i < launch.clientIds.length; ++i) {
-            require(expected[i] != address(0) && expected[i].code.length != 0, "expected light client has no code");
+            LaunchLightClient memory expected = _readLaunchLightClient(encoded, i);
+            require(
+                expected.client != address(0) && expected.client.code.length != 0, "expected light client has no code"
+            );
             try ICS26Router(router).getClient(launch.clientIds[i]) returns (ILightClient registered) {
-                require(address(registered) == expected[i], "launch client address mismatch");
+                require(address(registered) == expected.client, "launch client address mismatch");
             } catch {
                 revert("launch client not registered");
             }
+            _checkTrustRoot(expected);
         }
+    }
+
+    function _lightClientKey(uint256 index, string memory field) private pure returns (string memory) {
+        return string.concat(".lightClients[", vm.toString(index), "]", field);
+    }
+
+    function _readLaunchLightClient(
+        string memory encoded,
+        uint256 index
+    )
+        private
+        view
+        returns (LaunchLightClient memory expected)
+    {
+        require(encoded.keyExists(_lightClientKey(index, "")), "light client count mismatch");
+        // An entry without a trust root is the address-only format from before #599 LC-12.
+        require(encoded.keyExists(_lightClientKey(index, ".consensusStateHash")), "light client trust root missing");
+        expected.client = encoded.readAddress(_lightClientKey(index, ".address"));
+        expected.chainId = encoded.readString(_lightClientKey(index, ".chainId"));
+        expected.trustedHeight = encoded.readUint(_lightClientKey(index, ".trustedHeight"));
+        expected.consensusStateHash = encoded.readBytes32(_lightClientKey(index, ".consensusStateHash"));
+        expected.trustingPeriod = encoded.readUint(_lightClientKey(index, ".trustingPeriod"));
+        expected.unbondingPeriod = encoded.readUint(_lightClientKey(index, ".unbondingPeriod"));
+    }
+
+    /// @dev #599 LC-12. The consensus state a SpectreClient stores at its trusted height covers that header's app
+    ///      hash, time and next validators hash, and the constructor binds the initial pinned validator set to the
+    ///      latter, so a match proves the client starts from the recorded block. Consensus states are never deleted,
+    ///      so this still holds once the relayer has moved the client on. The pinned set rotates and is not compared.
+    function _checkTrustRoot(LaunchLightClient memory expected) private view {
+        require(expected.consensusStateHash != bytes32(0), "expected trust root is empty");
+        require(expected.trustedHeight <= type(uint64).max, "expected trusted height out of range");
+        ISpectreTendermintMsgs.ClientState memory state =
+            abi.decode(ILightClient(expected.client).getClientState(), (ISpectreTendermintMsgs.ClientState));
+        require(
+            keccak256(bytes(state.chainId)) == keccak256(bytes(expected.chainId)), "launch client chain id mismatch"
+        );
+        require(state.trustingPeriod == expected.trustingPeriod, "launch client trusting period mismatch");
+        require(state.unbondingPeriod == expected.unbondingPeriod, "launch client unbonding period mismatch");
+        require(!state.isFrozen, "launch client is frozen");
+        // A SpectreClient reverts (ConsensusStateNotFound) for a height it holds no consensus state at.
+        bytes32 stored;
+        try ISpectreClient(expected.client).getConsensusStateHash(uint64(expected.trustedHeight)) returns (
+            bytes32 hash
+        ) {
+            stored = hash;
+        } catch {
+            revert("launch client has no consensus state at the trusted height");
+        }
+        require(stored == expected.consensusStateHash, "launch client trust root mismatch");
     }
 
     function _loadLaunchConfig() internal view returns (LaunchConfig memory config) {
