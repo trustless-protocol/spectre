@@ -1,7 +1,7 @@
 //! This module provides [`verify_misbehaviour`] function to check for misbehaviour
 
-use alloy_primitives::B256;
-use ethereum_types::consensus::light_client_header::{LightClientHeader, LightClientUpdate};
+use ethereum_types::consensus::light_client_header::LightClientUpdate;
+use tree_hash::TreeHash;
 
 use crate::{
     client_state::ClientState,
@@ -11,36 +11,13 @@ use crate::{
     verify::{validate_light_client_update, validate_light_client_update_bounds, BlsVerify},
 };
 
-/// Returns the execution commitments of two attested headers that are comparable with each other.
-///
-/// Two pre-Gloas-format headers are compared by execution state root, as before. As soon as either
-/// header is in the Gloas format, which carries no state root, both are compared by execution
-/// block hash. Equal block hashes mean equal execution state, so that comparison is never weaker
-/// than comparing state roots.
-fn conflicting_execution_roots(
-    header_1: &LightClientHeader,
-    header_2: &LightClientHeader,
-) -> Result<(B256, B256), EthereumIBCError> {
-    match (&header_1.execution, &header_2.execution) {
-        (Some(execution_1), Some(execution_2)) => {
-            Ok((execution_1.state_root, execution_2.state_root))
-        }
-        _ => Ok((
-            execution_block_hash(header_1)?,
-            execution_block_hash(header_2)?,
-        )),
-    }
-}
-
-const fn execution_block_hash(header: &LightClientHeader) -> Result<B256, EthereumIBCError> {
-    match (&header.execution, header.execution_block_hash) {
-        (Some(execution), None) => Ok(execution.block_hash),
-        (None, Some(block_hash)) => Ok(block_hash),
-        _ => Err(EthereumIBCError::InvalidLightClientHeaderFormat),
-    }
-}
-
 /// Verifies if a consensus misbehaviour is valid by checking if the two conflicting light client updates are valid.
+///
+/// Two updates conflict when they attest different beacon headers at one slot. The sync committee
+/// signs the attested beacon header, and that header commits to everything an update can store:
+/// the execution payload through its body root, the finalized header and the next sync committee
+/// through its state root. Comparing only the execution payloads would miss two updates that
+/// attest one payload but finalize different headers.
 ///
 /// Each update must carry the same evidence a header update needs to be accepted: it is bounded,
 /// it passes [`validate_light_client_update`], and at least 2/3 of the sync committee signed it.
@@ -96,11 +73,13 @@ pub fn verify_misbehaviour<V: BlsVerify>(
         EthereumIBCError::MisbehaviourSlotMismatch(slot_1, slot_2)
     );
 
-    let (state_root_1, state_root_2) =
-        conflicting_execution_roots(&update_1.attested_header, &update_2.attested_header)?;
+    let (attested_root_1, attested_root_2) = (
+        update_1.attested_header.beacon.tree_hash_root(),
+        update_2.attested_header.beacon.tree_hash_root(),
+    );
     ensure!(
-        state_root_1 != state_root_2,
-        EthereumIBCError::MisbehaviourStorageRootsMatch(state_root_1)
+        attested_root_1 != attested_root_2,
+        EthereumIBCError::MisbehaviourAttestedHeadersMatch(attested_root_1)
     );
 
     let latest_period =
@@ -165,11 +144,12 @@ mod test {
 
     use super::*;
     use crate::{
-        header::ActiveSyncCommittee,
+        header::{ActiveSyncCommittee, Header},
         test_utils::{
             bls_verifier::{BlsError, TestBlsVerifier},
-            synthetic::{SyntheticChain, COMMITTEE_SIZE, PERIOD_END_SLOT},
+            synthetic::{SyntheticChain, ANCHOR_SLOT, COMMITTEE_SIZE, PERIOD_END_SLOT},
         },
+        update::update_consensus_state,
         verify::BlsVerify,
     };
 
@@ -270,14 +250,53 @@ mod test {
     }
 
     #[test]
-    fn identical_execution_roots_are_not_misbehaviour() {
+    fn identical_attested_headers_are_not_misbehaviour() {
         let chain = SyntheticChain::new();
         let update = chain.update(B256::repeat_byte(0x11), COMMITTEE_SIZE);
+        // The same header signed again one slot later is not a conflict either.
+        let signed_later = LightClientUpdate {
+            signature_slot: update.signature_slot + 1,
+            ..update.clone()
+        };
+        let attested_root = update.attested_header.beacon.tree_hash_root();
 
-        assert!(matches!(
-            verify(&chain, &update, &update, TestBlsVerifier),
-            Err(EthereumIBCError::MisbehaviourStorageRootsMatch(_))
-        ));
+        for other in [&update, &signed_later] {
+            assert_eq!(
+                verify(&chain, &update, other, TestBlsVerifier),
+                Err(EthereumIBCError::MisbehaviourAttestedHeadersMatch(
+                    attested_root
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn conflicting_finalized_headers_under_one_attested_payload_are_misbehaviour() {
+        let chain = SyntheticChain::new();
+        // Both updates attest the same execution payload at one slot, but their attested beacon
+        // headers prove different finalized headers.
+        let update_1 = chain.update_finalizing(B256::repeat_byte(0x11), B256::repeat_byte(0xaa), 6);
+        let update_2 = chain.update_finalizing(B256::repeat_byte(0x11), B256::repeat_byte(0xbb), 6);
+        assert_eq!(
+            update_1.attested_header.execution,
+            update_2.attested_header.execution
+        );
+
+        // Each one would store a different consensus state at the same slot.
+        let stored = |update: &LightClientUpdate| {
+            let header = Header {
+                active_sync_committee: ActiveSyncCommittee::Current(chain.committee().clone()),
+                consensus_update: update.clone(),
+                trusted_slot: ANCHOR_SLOT,
+                execution_header_rlp: None,
+            };
+            update_consensus_state(chain.consensus_state(), chain.client_state(), header)
+                .unwrap()
+                .1
+        };
+        assert_ne!(stored(&update_1), stored(&update_2));
+
+        verify(&chain, &update_1, &update_2, TestBlsVerifier).unwrap();
     }
 
     #[test]
