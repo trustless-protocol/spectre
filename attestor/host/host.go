@@ -147,7 +147,8 @@ func checkListenerScope(listener net.Listener, allowNonLoopback bool) error {
 	}
 	return fmt.Errorf(
 		"attestor gRPC listener %s is not loopback, and the API is plaintext, unauthenticated and signs for any caller: "+
-			"bind it to loopback, or set grpc_allow_non_loopback once an authenticated proxy or a private network restricts who can reach it",
+			"bind it to loopback, or set grpc_allow_non_loopback (server.grpc_allow_non_loopback for OP) "+
+			"once an authenticated proxy or a private network restricts who can reach it",
 		address,
 	)
 }

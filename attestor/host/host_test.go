@@ -209,8 +209,10 @@ func TestHostRefusesNonLoopbackTCPListenerUnlessAllowed(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "is not loopback") || !strings.Contains(err.Error(), "grpc_allow_non_loopback") {
-				t.Fatalf("New with listener %s = %v, want a refusal naming grpc_allow_non_loopback", tc.addr, err)
+			if err == nil || !strings.Contains(err.Error(), "is not loopback") ||
+				!strings.Contains(err.Error(), "set grpc_allow_non_loopback") ||
+				!strings.Contains(err.Error(), "server.grpc_allow_non_loopback for OP") {
+				t.Fatalf("New with listener %s = %v, want a refusal naming both opt-in keys", tc.addr, err)
 			}
 		})
 	}

@@ -236,7 +236,7 @@ daemon supplies one, so the question is who can reach at least `threshold` of th
 attestors. That API is plaintext and unauthenticated, `VerifyStateRoot` signs for any caller that
 names a height at or below the configured head together with that block's state root, and a listen
 address that is not loopback (`server.address` for OP, `grpc_listen_address` for Arbitrum) is
-refused unless the operator sets `grpc_allow_non_loopback`.
+refused unless the operator sets `grpc_allow_non_loopback` (`server.grpc_allow_non_loopback` for OP).
 
 At `unsafe` and `safe`, a caller that reaches `threshold` of the client's attestors on both
 sides of a reorg can assemble both certificates, so bind each daemon to loopback or a private
