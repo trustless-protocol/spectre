@@ -23,8 +23,13 @@ use crate::{
 /// headers at one slot, because the client stores a consensus state per finalized slot and each
 /// update would store its own there. Two finalized blocks at one slot are a finality violation,
 /// which costs at least a third of the stake in slashings, so no ordinary fork matches this rule.
-/// Updates attested at different slots that finalize one header, or headers at different slots,
-/// are not evidence.
+///
+/// Two updates attested at different slots also conflict when each proves a next sync committee,
+/// every one of their attested and finalized slots is in one period, and the committees differ.
+/// Only then does the client store an update's next committee, and on a chain whose finality
+/// holds every state of that period carries the same one (`conflicting_next_sync_committees`).
+///
+/// Other updates attested at different slots are not evidence.
 ///
 /// Each update must carry the same evidence a header update needs to be accepted: it is bounded,
 /// it passes [`validate_light_client_update`], and at least 2/3 of the sync committee signed it.
@@ -70,7 +75,7 @@ pub fn verify_misbehaviour<V: BlsVerify>(
         &bls_verifier,
     )?;
 
-    ensure_conflicting_headers(update_1, update_2)?;
+    ensure_conflicting_headers(client_state, update_1, update_2)?;
 
     let latest_period =
         client_state.compute_sync_committee_period_at_slot(client_state.latest_slot);
@@ -125,6 +130,7 @@ pub fn verify_misbehaviour<V: BlsVerify>(
 
 /// Checks that two updates would store different consensus states, see [`verify_misbehaviour`].
 fn ensure_conflicting_headers(
+    client_state: &ClientState,
     update_1: &LightClientUpdate,
     update_2: &LightClientUpdate,
 ) -> Result<(), EthereumIBCError> {
@@ -138,6 +144,9 @@ fn ensure_conflicting_headers(
             attested_root != attested_2.tree_hash_root(),
             EthereumIBCError::MisbehaviourAttestedHeadersMatch(attested_root)
         );
+        return Ok(());
+    }
+    if conflicting_next_sync_committees(client_state, update_1, update_2) {
         return Ok(());
     }
 
@@ -162,6 +171,35 @@ fn ensure_conflicting_headers(
     Ok(())
 }
 
+/// Whether both updates prove a next sync committee for one period, and the committees differ.
+///
+/// After [`crate::verify::verify_header`], `update_consensus_state` stores an update's next
+/// committee only when its attested and finalized slots are in one period. Every beacon state of a
+/// period holds the next committee set when the period began, and a finalized header in that
+/// period means its start is finalized. Two such updates of one period can therefore carry
+/// different committees only if finality broke or the sync committee signed a state that no valid
+/// chain has. When the attested slot is in a later period than the finalized one, the committee
+/// comes from past a period start that is not finalized, where two forks can hold different ones,
+/// and the client does not store it: that is not evidence.
+fn conflicting_next_sync_committees(
+    client_state: &ClientState,
+    update_1: &LightClientUpdate,
+    update_2: &LightClientUpdate,
+) -> bool {
+    let (Some(committee_1), Some(committee_2)) =
+        (&update_1.next_sync_committee, &update_2.next_sync_committee)
+    else {
+        return false;
+    };
+    let period = |slot| client_state.compute_sync_committee_period_at_slot(slot);
+    let shared_period = period(update_1.finalized_header.beacon.slot);
+    let in_shared_period = |update: &LightClientUpdate| {
+        period(update.attested_header.beacon.slot) == shared_period
+            && period(update.finalized_header.beacon.slot) == shared_period
+    };
+    in_shared_period(update_1) && in_shared_period(update_2) && committee_1 != committee_2
+}
+
 #[cfg(test)]
 #[allow(clippy::pedantic)]
 mod test {
@@ -177,7 +215,8 @@ mod test {
         test_utils::{
             bls_verifier::{BlsError, TestBlsVerifier},
             synthetic::{
-                SyntheticChain, ANCHOR_SLOT, ATTESTED_SLOT_STEP, COMMITTEE_SIZE, PERIOD_END_SLOT,
+                SyntheticChain, ANCHOR_SLOT, ATTESTED_SLOT_STEP, COMMITTEE_SIZE,
+                FINALIZED_SLOT_STEP, PERIOD_END_SLOT,
             },
         },
         update::update_consensus_state,
@@ -235,14 +274,29 @@ mod test {
     /// Verifies `update` as a header on top of the chain's anchor, and returns the slot and the
     /// consensus state it would store.
     fn stored(chain: &SyntheticChain, update: &LightClientUpdate) -> (u64, ConsensusState) {
+        stored_on(
+            chain,
+            &chain.consensus_state(),
+            &ActiveSyncCommittee::Current(chain.committee().clone()),
+            update,
+        )
+    }
+
+    /// Like [`stored`], on top of `anchor`, with `committee` as the committee that signs.
+    fn stored_on(
+        chain: &SyntheticChain,
+        anchor: &ConsensusState,
+        committee: &ActiveSyncCommittee,
+        update: &LightClientUpdate,
+    ) -> (u64, ConsensusState) {
         let header = Header {
-            active_sync_committee: ActiveSyncCommittee::Current(chain.committee().clone()),
+            active_sync_committee: committee.clone(),
             consensus_update: update.clone(),
-            trusted_slot: ANCHOR_SLOT,
+            trusted_slot: anchor.slot,
             execution_header_rlp: None,
         };
         verify_header(
-            &chain.consensus_state(),
+            anchor,
             &chain.client_state(),
             chain.current_timestamp(),
             &header,
@@ -250,8 +304,36 @@ mod test {
         )
         .unwrap();
         let (slot, consensus_state, _) =
-            update_consensus_state(chain.consensus_state(), chain.client_state(), header).unwrap();
+            update_consensus_state(anchor.clone(), chain.client_state(), header).unwrap();
         (slot, consensus_state)
+    }
+
+    /// Like [`verify`], on top of `anchor`, with `committee` as the committee that signs.
+    fn verify_on(
+        chain: &SyntheticChain,
+        anchor: &ConsensusState,
+        committee: &ActiveSyncCommittee,
+        update_1: &LightClientUpdate,
+        update_2: &LightClientUpdate,
+    ) -> Result<(), EthereumIBCError> {
+        verify_misbehaviour(
+            &chain.client_state(),
+            anchor,
+            committee,
+            update_1,
+            update_2,
+            chain.current_timestamp(),
+            TestBlsVerifier,
+        )
+    }
+
+    /// The anchor without a next sync committee, as after a rotation whose update carried none.
+    /// An update in its period may set one.
+    fn anchor_without_next_committee(chain: &SyntheticChain) -> ConsensusState {
+        ConsensusState {
+            next_sync_committee: None,
+            ..chain.consensus_state()
+        }
     }
 
     #[test]
@@ -416,6 +498,172 @@ mod test {
                 finalized_slot_1: update_1.finalized_header.beacon.slot,
                 finalized_slot_2: update_2.finalized_header.beacon.slot,
             })
+        );
+    }
+
+    #[test]
+    fn conflicting_next_sync_committees_under_one_finalized_header_are_misbehaviour() {
+        let chain = SyntheticChain::new();
+        let anchor = anchor_without_next_committee(&chain);
+        let committee = ActiveSyncCommittee::Current(chain.committee().clone());
+        // Attested one slot apart, one finalized header, two different next committees.
+        let finalized_slot = ANCHOR_SLOT + FINALIZED_SLOT_STEP;
+        let attested_slot = finalized_slot + ATTESTED_SLOT_STEP;
+        let update_1 = chain.update_with_next_committee(
+            [finalized_slot, attested_slot],
+            chain.next_committee(),
+            6,
+        );
+        let update_2 = chain.update_with_next_committee(
+            [finalized_slot, attested_slot + 1],
+            chain.committee(),
+            6,
+        );
+        assert_eq!(update_1.finalized_header, update_2.finalized_header);
+
+        // Each one passes header verification and stores its own next committee at one slot.
+        let (stored_1, stored_2) = (
+            stored_on(&chain, &anchor, &committee, &update_1),
+            stored_on(&chain, &anchor, &committee, &update_2),
+        );
+        assert_eq!(stored_1.0, stored_2.0);
+        assert_ne!(
+            stored_1.1.next_sync_committee,
+            stored_2.1.next_sync_committee
+        );
+
+        verify_on(&chain, &anchor, &committee, &update_1, &update_2).unwrap();
+        verify_on(&chain, &anchor, &committee, &update_2, &update_1).unwrap();
+    }
+
+    #[test]
+    fn conflicting_next_sync_committees_at_a_rotation_are_misbehaviour() {
+        let chain = SyntheticChain::new();
+        // The anchor is in period 0 and knows the committee of period 1, which signs. Each update
+        // finalizes the same header in period 1, so the client would rotate to it, and each
+        // carries a different committee for period 2.
+        let anchor = chain.consensus_state();
+        let committee = ActiveSyncCommittee::Next(chain.next_committee().clone());
+        let finalized_slot = PERIOD_END_SLOT + FINALIZED_SLOT_STEP;
+        let attested_slot = finalized_slot + ATTESTED_SLOT_STEP;
+        let update_1 = chain.update_with_next_committee(
+            [finalized_slot, attested_slot],
+            chain.committee(),
+            COMMITTEE_SIZE,
+        );
+        let update_2 = chain.update_with_next_committee(
+            [finalized_slot, attested_slot + 1],
+            chain.next_committee(),
+            COMMITTEE_SIZE,
+        );
+
+        let (stored_1, stored_2) = (
+            stored_on(&chain, &anchor, &committee, &update_1),
+            stored_on(&chain, &anchor, &committee, &update_2),
+        );
+        assert_eq!(stored_1.0, stored_2.0);
+        assert_ne!(stored_1.1, stored_2.1);
+
+        verify_on(&chain, &anchor, &committee, &update_1, &update_2).unwrap();
+    }
+
+    #[test]
+    fn conflicting_next_sync_committees_at_different_finalized_slots_are_misbehaviour() {
+        let chain = SyntheticChain::new();
+        let anchor = anchor_without_next_committee(&chain);
+        let committee = ActiveSyncCommittee::Current(chain.committee().clone());
+        // Everything is in period 0, where one chain has one next committee.
+        let finalized_slot = ANCHOR_SLOT + FINALIZED_SLOT_STEP;
+        let attested_slot = finalized_slot + ATTESTED_SLOT_STEP;
+        let update_1 = chain.update_with_next_committee(
+            [finalized_slot, attested_slot],
+            chain.next_committee(),
+            6,
+        );
+        let update_2 = chain.update_with_next_committee(
+            [finalized_slot + 1, attested_slot + 1],
+            chain.committee(),
+            6,
+        );
+
+        verify_on(&chain, &anchor, &committee, &update_1, &update_2).unwrap();
+    }
+
+    #[test]
+    fn one_next_sync_committee_under_one_finalized_header_is_not_misbehaviour() {
+        let chain = SyntheticChain::new();
+        let anchor = anchor_without_next_committee(&chain);
+        let committee = ActiveSyncCommittee::Current(chain.committee().clone());
+        let finalized_slot = ANCHOR_SLOT + FINALIZED_SLOT_STEP;
+        let attested_slot = finalized_slot + ATTESTED_SLOT_STEP;
+        let with_committee = chain.update_with_next_committee(
+            [finalized_slot, attested_slot],
+            chain.next_committee(),
+            COMMITTEE_SIZE,
+        );
+        let finalized_root = with_committee.finalized_header.beacon.tree_hash_root();
+
+        // The same committee again, and an update that carries none: neither is a conflict.
+        let same_committee = chain.update_with_next_committee(
+            [finalized_slot, attested_slot + 1],
+            chain.next_committee(),
+            COMMITTEE_SIZE,
+        );
+        let no_committee = chain.update_finalizing_attested_after(
+            with_committee
+                .finalized_header
+                .execution
+                .as_ref()
+                .unwrap()
+                .state_root,
+            ATTESTED_SLOT_STEP + 1,
+            COMMITTEE_SIZE,
+        );
+        assert_eq!(
+            with_committee.finalized_header,
+            no_committee.finalized_header
+        );
+
+        for other in [&same_committee, &no_committee] {
+            assert_eq!(
+                verify_on(&chain, &anchor, &committee, &with_committee, other),
+                Err(EthereumIBCError::MisbehaviourFinalizedHeadersMatch(
+                    finalized_root
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn next_sync_committees_attested_past_the_finalized_period_are_not_misbehaviour() {
+        let chain = SyntheticChain::new();
+        let anchor = chain.consensus_state();
+        let committee = ActiveSyncCommittee::Next(chain.next_committee().clone());
+        // Finalized in period 0, attested in period 1. The committees for period 2 come from
+        // states past a period boundary that is not finalized, where two forks can hold
+        // different ones, and the client does not store them.
+        let finalized_slot = PERIOD_END_SLOT - 50;
+        let attested_slot = PERIOD_END_SLOT + 10;
+        let update_1 = chain.update_with_next_committee(
+            [finalized_slot, attested_slot],
+            chain.committee(),
+            COMMITTEE_SIZE,
+        );
+        let update_2 = chain.update_with_next_committee(
+            [finalized_slot, attested_slot + 1],
+            chain.next_committee(),
+            COMMITTEE_SIZE,
+        );
+        assert_eq!(
+            stored_on(&chain, &anchor, &committee, &update_1),
+            stored_on(&chain, &anchor, &committee, &update_2)
+        );
+
+        assert_eq!(
+            verify_on(&chain, &anchor, &committee, &update_1, &update_2),
+            Err(EthereumIBCError::MisbehaviourFinalizedHeadersMatch(
+                update_1.finalized_header.beacon.tree_hash_root()
+            ))
         );
     }
 

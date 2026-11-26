@@ -16,7 +16,10 @@ use ethereum_types::consensus::{
     light_client_header::{
         BeaconBlockHeader, ExecutionPayloadHeader, LightClientHeader, LightClientUpdate,
     },
-    merkle::{floorlog2, EXECUTION_PAYLOAD_GINDEX, FINALIZED_ROOT_GINDEX_ELECTRA},
+    merkle::{
+        floorlog2, EXECUTION_PAYLOAD_GINDEX, FINALIZED_ROOT_GINDEX_ELECTRA,
+        NEXT_SYNC_COMMITTEE_GINDEX_ELECTRA,
+    },
     signing_data::compute_signing_root,
     sync_committee::{SyncAggregate, SyncCommittee},
 };
@@ -230,6 +233,7 @@ impl SyntheticChain {
             &self.secret_keys,
             [finalized_slot, attested_slot, signature_slot],
             execution_state_roots,
+            None,
             signers,
         )
     }
@@ -255,17 +259,55 @@ impl SyntheticChain {
             &self.next_secret_keys,
             [finalized_slot, attested_slot, attested_slot + 1],
             [FINALIZED_EXECUTION_STATE_ROOT, execution_state_root],
+            None,
+            signers,
+        )
+    }
+
+    /// An update that finalizes `finalized_slot`, is attested at `attested_slot`, and proves
+    /// `next_sync_committee` against the attested state, signed by the first `signers` members of
+    /// the committee of its signature period (the chain's committee in period 0, the next one in
+    /// period 1).
+    ///
+    /// The finalized header is the one [`Self::update`] finalizes when the slots match, so two of
+    /// these updates with one `finalized_slot` finalize the same header.
+    ///
+    /// # Panics
+    /// Panics if `signers` exceeds [`COMMITTEE_SIZE`], or if the signature slot is past period 1.
+    #[must_use]
+    pub fn update_with_next_committee(
+        &self,
+        [finalized_slot, attested_slot]: [u64; 2],
+        next_sync_committee: &SyncCommittee,
+        signers: usize,
+    ) -> LightClientUpdate {
+        let signature_slot = attested_slot + 1;
+        let secret_keys = match self
+            .client_state()
+            .compute_sync_committee_period_at_slot(signature_slot)
+        {
+            0 => &self.secret_keys,
+            1 => &self.next_secret_keys,
+            period => panic!("no committee known for period {period}"),
+        };
+        self.signed_update(
+            secret_keys,
+            [finalized_slot, attested_slot, signature_slot],
+            [FINALIZED_EXECUTION_STATE_ROOT, B256::repeat_byte(0x11)],
+            Some(next_sync_committee),
             signers,
         )
     }
 
     /// Signs an update with the first `signers` of `secret_keys`. The execution state roots are
-    /// those of the finalized and the attested header, in that order.
+    /// those of the finalized and the attested header, in that order. A `next_sync_committee` is
+    /// proven against the attested state next to the finalized root.
     fn signed_update(
         &self,
         secret_keys: &[milagro_bls::SecretKey],
         [finalized_slot, attested_slot, signature_slot]: [u64; 3],
         [finalized_execution_state_root, execution_state_root]: [B256; 2],
+        next_sync_committee: Option<&SyncCommittee>,
         signers: usize,
     ) -> LightClientUpdate {
         assert!(
@@ -274,11 +316,9 @@ impl SyntheticChain {
         );
 
         let finalized_header = header(finalized_slot, B256::ZERO, finalized_execution_state_root);
-        let finality_branch = branch(floorlog2(FINALIZED_ROOT_GINDEX_ELECTRA));
-        let attested_state_root = fold(
+        let (attested_state_root, finality_branch, next_sync_committee_branch) = attested_state(
             finalized_header.beacon.tree_hash_root(),
-            &finality_branch,
-            get_subtree_index(FINALIZED_ROOT_GINDEX_ELECTRA),
+            next_sync_committee,
         );
         let attested_header = header(attested_slot, attested_state_root, execution_state_root);
 
@@ -305,8 +345,8 @@ impl SyntheticChain {
 
         LightClientUpdate {
             attested_header,
-            next_sync_committee: None,
-            next_sync_committee_branch: None,
+            next_sync_committee: next_sync_committee.cloned(),
+            next_sync_committee_branch,
             finalized_header,
             finality_branch,
             sync_aggregate: SyncAggregate {
@@ -365,6 +405,36 @@ fn header(slot: u64, state_root: B256, execution_state_root: B256) -> LightClien
         execution_block_hash: None,
         execution_branch,
     }
+}
+
+/// The root of a pre-Gloas-format beacon state holding `finalized_root`, and the finality branch
+/// proving it. With a `next_sync_committee`, the state holds that committee too, and its branch is
+/// returned.
+///
+/// Both gindices sit under one node (21): the finalized root under its left child (42), the next
+/// committee under its right child (43). Each branch carries the other subtree's root as its
+/// sibling there, so the two branches fold to one state root.
+fn attested_state(
+    finalized_root: B256,
+    next_sync_committee: Option<&SyncCommittee>,
+) -> (B256, Vec<B256>, Option<Vec<B256>>) {
+    let finalized_index = get_subtree_index(FINALIZED_ROOT_GINDEX_ELECTRA);
+    let mut finality_branch = branch(floorlog2(FINALIZED_ROOT_GINDEX_ELECTRA));
+    let next_sync_committee_branch = next_sync_committee.map(|committee| {
+        let next_index = get_subtree_index(NEXT_SYNC_COMMITTEE_GINDEX_ELECTRA);
+        let leaf_sibling = B256::repeat_byte(0x40);
+        // Node 43, the next committee's subtree, is the finalized root's third sibling.
+        finality_branch[2] = fold(committee.tree_hash_root(), &[leaf_sibling], next_index);
+        // Node 42, the finalized root's subtree, is the next committee's second sibling. Above
+        // node 21 both branches share their siblings.
+        let finalized_subtree = fold(finalized_root, &finality_branch[..2], finalized_index);
+        [leaf_sibling, finalized_subtree]
+            .into_iter()
+            .chain(finality_branch[3..].iter().copied())
+            .collect::<Vec<_>>()
+    });
+    let state_root = fold(finalized_root, &finality_branch, finalized_index);
+    (state_root, finality_branch, next_sync_committee_branch)
 }
 
 /// An arbitrary but fixed Merkle branch of `depth` nodes.
