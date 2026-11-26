@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"relayer/chain"
 	"relayer/services"
 	workergroup "relayer/workers"
 	"strings"
@@ -130,13 +131,28 @@ func TestPortFilter(t *testing.T) {
 		return raw
 	}
 
-	if err := filter(encode("transfer", "transfer")); err != nil {
-		t.Fatalf("filter(transfer) = %v, want nil", err)
+	const junk = "0x5fbdb2315678afecb367f032d93f642f64180aa3"
+
+	if err := filter(chain.SendPacket, encode("transfer", "transfer")); err != nil {
+		t.Fatalf("filter(recv transfer) = %v, want nil", err)
 	}
-	if err := filter(encode("0x5fbdb2315678afecb367f032d93f642f64180aa3", "transfer")); err == nil {
-		t.Fatal("filter(permissionless app) = nil, want a refusal")
+	if err := filter(chain.SendPacket, encode(junk, "transfer")); err == nil {
+		t.Fatal("filter(recv from a permissionless app) = nil, want a refusal")
 	}
-	if err := filter([]byte{0xff, 0xff}); err == nil || !strings.Contains(err.Error(), "decode packet") {
+	// A receive runs the destination app, an acknowledgement or timeout the
+	// source app alone.
+	if err := filter(chain.SendPacket, encode("transfer", junk)); err == nil {
+		t.Fatal("filter(recv aimed at a permissionless app) = nil, want a refusal")
+	}
+	for _, typ := range []chain.EventType{chain.AckPacket, chain.TimeoutPacket} {
+		if err := filter(typ, encode("transfer", junk)); err != nil {
+			t.Fatalf("filter(%s of a transfer send) = %v, want nil: it runs only the source app", typ, err)
+		}
+		if err := filter(typ, encode(junk, "transfer")); err == nil {
+			t.Fatalf("filter(%s owed to a permissionless app) = nil, want a refusal", typ)
+		}
+	}
+	if err := filter(chain.SendPacket, []byte{0xff, 0xff}); err == nil || !strings.Contains(err.Error(), "decode packet") {
 		t.Fatalf("filter(garbage) = %v, want a decode refusal", err)
 	}
 }

@@ -23,9 +23,14 @@ var DefaultAllowedPorts = []string{"transfer"}
 // much gas as it likes. The list decides which apps the relayer is willing to
 // pay for; every other packet is left alone.
 //
-// Both ports of every payload are checked. The source port stops a junk app
-// sending through this relayer; the destination port stops a packet aimed at a
-// junk app, whose onRecvPacket would run on the relayer's gas just the same.
+// Which port matters depends on which app the relayer's transaction runs.
+// Delivering a packet (recv) runs the destination app, and its acknowledgement
+// or timeout later runs the source app, so a receive needs both ports allowed
+// (Check). An acknowledgement, a timeout, and tracking a send for its timeout
+// run only the source app (ICS26Router: getIBCApp(payload.sourcePort)), so they
+// need only the source port (CheckSource). Judging those by the destination
+// port too would deny a send from an app this relayer serves its timeout
+// refund, because it was aimed at a port the relayer does not deliver to.
 //
 // The zero value allows nothing. It is built once, before any goroutine reads
 // it, and never changed, so it needs no lock.
@@ -73,10 +78,21 @@ func (a PortAllowlist) Ports() []string {
 	return out
 }
 
-// Check returns nil when the packet may be relayed: it has at least one payload
-// and every payload's source and destination port is in the list. Otherwise the
-// error names the first port it refused.
+// Check returns nil when the packet may be delivered (recv): it has at least
+// one payload and every payload's source and destination port is in the list.
+// Otherwise the error names the first port it refused.
 func (a PortAllowlist) Check(packet channeltypesv2.Packet) error {
+	return a.check(packet, true)
+}
+
+// CheckSource returns nil when the packet's acknowledgement or timeout may be
+// relayed, or the send tracked for its timeout: it has at least one payload and
+// every payload's source port is in the list.
+func (a PortAllowlist) CheckSource(packet channeltypesv2.Packet) error {
+	return a.check(packet, false)
+}
+
+func (a PortAllowlist) check(packet channeltypesv2.Packet, destination bool) error {
 	if len(packet.Payloads) == 0 {
 		return errors.New("packet has no payload")
 	}
@@ -84,7 +100,7 @@ func (a PortAllowlist) Check(packet channeltypesv2.Packet) error {
 		if _, ok := a.ports[payload.SourcePort]; !ok {
 			return fmt.Errorf("source port %q is not in allowed_ports", payload.SourcePort)
 		}
-		if _, ok := a.ports[payload.DestinationPort]; !ok {
+		if _, ok := a.ports[payload.DestinationPort]; destination && !ok {
 			return fmt.Errorf("destination port %q is not in allowed_ports", payload.DestinationPort)
 		}
 	}
@@ -92,13 +108,16 @@ func (a PortAllowlist) Check(packet channeltypesv2.Packet) error {
 }
 
 // trackSend records an outgoing packet in tracker so its timeout scanner can
-// refund it -- unless allowed_ports refuses the packet. A refused send is never
-// relayed, so it would expire, and the scanner would then submit its timeout at
-// the relayer's expense into the sender's own onTimeoutPacket: the same drain
-// as relaying it, through a different door. Nothing to record is not a failure,
-// so a refused packet reports true; false still means the durable write failed.
+// refund it -- unless allowed_ports refuses its source port. Such a send is
+// never relayed, so it would expire, and the scanner would then submit its
+// timeout at the relayer's expense into the sender's own onTimeoutPacket: the
+// same drain as relaying it, through a different door. A send refused only for
+// its destination port is still tracked: its timeout runs the source app, which
+// this relayer serves, and refunds the user. Nothing to record is not a
+// failure, so a refused packet reports true; false still means the durable
+// write failed.
 func (b *BatchBuilder) trackSend(tracker *PendingPacketTracker, packet channeltypesv2.Packet, blockNumber uint64) bool {
-	if b.CheckPorts(packet) != nil {
+	if b.CheckSourcePorts(packet) != nil {
 		return true
 	}
 	return tracker.Add(packet, blockNumber)
@@ -112,9 +131,9 @@ func (b *BatchBuilder) TrackEthSend(packet channeltypesv2.Packet, blockNumber ui
 	return b.trackSend(b.EthPendingTracker, packet, blockNumber)
 }
 
-// allowedDue drops the due timeout records whose packet allowed_ports refuses.
-// A timeout is a submission like any other, and on an EVM source it runs the
-// junk app's onTimeoutPacket on the relayer's gas.
+// allowedDue drops the due timeout records whose source port allowed_ports
+// refuses. A timeout is a submission like any other, and on an EVM source it
+// runs the junk app's onTimeoutPacket on the relayer's gas.
 //
 // New refused sends are never tracked (trackSend); this catches the records a
 // tracker already held when the relayer was upgraded or allowed_ports narrowed.
@@ -125,7 +144,7 @@ func (b *BatchBuilder) TrackEthSend(packet channeltypesv2.Packet, blockNumber ui
 func (b *BatchBuilder) allowedDue(pending []pendingPacketInfo, tag string) []pendingPacketInfo {
 	kept := make([]pendingPacketInfo, 0, len(pending))
 	for _, info := range pending {
-		err := b.CheckPorts(info.Packet)
+		err := b.CheckSourcePorts(info.Packet)
 		if err == nil {
 			kept = append(kept, info)
 			continue

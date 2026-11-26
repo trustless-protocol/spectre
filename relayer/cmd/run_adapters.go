@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 
+	"relayer/chain"
 	"relayer/chain/cosmos"
 	"relayer/chain/evm"
 	"relayer/relay"
@@ -20,15 +21,20 @@ import (
 // Every module gets it: Cosmos->ETH and Cosmos->L2 refuse a send aimed at a
 // junk app and an acknowledgement owed to one; ETH->Cosmos and L2->Cosmos
 // refuse a junk app's sends and the acknowledgements Cosmos wrote for them.
+// A receive needs both ports allowed; an acknowledgement or timeout runs only
+// the source app, so it needs only the source port (services.PortAllowlist).
 // A packet that does not decode is refused too: nothing downstream could relay
 // it anyway.
 func portFilter(svc *services.Services) relay.PacketFilterFunc {
-	return func(raw []byte) error {
+	return func(t chain.EventType, raw []byte) error {
 		var pkt channeltypesv2.Packet
 		if err := pkt.Unmarshal(raw); err != nil {
 			return fmt.Errorf("decode packet: %w", err)
 		}
-		return svc.BatchBuilder.CheckPorts(pkt)
+		if t == chain.SendPacket {
+			return svc.BatchBuilder.CheckPorts(pkt)
+		}
+		return svc.BatchBuilder.CheckSourcePorts(pkt)
 	}
 }
 

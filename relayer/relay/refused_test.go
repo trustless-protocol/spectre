@@ -10,10 +10,15 @@ import (
 )
 
 // junkFilter stands in for allowed_ports: a packet whose bytes start with
-// "junk" came from (or is aimed at) an app the relayer does not serve.
-func junkFilter(raw []byte) error {
-	if strings.HasPrefix(string(raw), "junk") {
+// "junk" came from an app the relayer does not serve, and one starting with
+// "aimed" is aimed at such an app -- refused for delivery only, since an
+// acknowledgement or timeout runs the source app alone.
+func junkFilter(t chain.EventType, raw []byte) error {
+	switch {
+	case strings.HasPrefix(string(raw), "junk"):
 		return errors.New(`source port "0xjunk" is not in allowed_ports`)
+	case strings.HasPrefix(string(raw), "aimed") && t == chain.SendPacket:
+		return errors.New(`destination port "0xjunk" is not in allowed_ports`)
 	}
 	return nil
 }
@@ -52,11 +57,14 @@ func TestPacketFilter_Batch(t *testing.T) {
 		}
 		src := &mockSource{latest: 100, relayable: 100}
 		dst := &askedDest{}
-		var tracked []string
+		// offered is what reached the track hook. The hook, not the module,
+		// decides by source port whether to record (services.trackSend), so a
+		// refused send is offered too.
+		var offered []string
 		m := NewModule("eth->cosmos", "client-0", src, dst, &mockBuilder{},
 			WithPacketFilter(junkFilter),
 			WithPacketTracker(func(raw []byte, _ uint64) bool {
-				tracked = append(tracked, string(raw))
+				offered = append(offered, string(raw))
 				return true
 			}, nil))
 
@@ -69,8 +77,8 @@ func TestPacketFilter_Batch(t *testing.T) {
 		if len(dst.relayed) != 1 || string(dst.relayed[0].Packet) != "transfer-send" {
 			t.Fatalf("relayed %v, want only transfer-send", dst.relayed)
 		}
-		if strings.Join(tracked, ",") != "transfer-send" {
-			t.Fatalf("tracked %v, want only transfer-send: a tracked junk send gets a paid timeout later", tracked)
+		if strings.Join(offered, ",") != "junk-send,transfer-send" {
+			t.Fatalf("offered %v to the track hook, want both sends and no acknowledgement", offered)
 		}
 		if src.membershipCalls != 1 {
 			t.Fatalf("membership proofs = %d, want 1: a refused packet must not be proven", src.membershipCalls)
@@ -104,6 +112,55 @@ func TestPacketFilter_Batch(t *testing.T) {
 		if src.relayableCalls != 0 || len(dst.asked) != 0 || len(dst.updates) != 0 || dst.relayCalls != 0 {
 			t.Fatalf("relayable=%d receipts=%d updates=%d relay calls=%d, want all zero",
 				src.relayableCalls, len(dst.asked), len(dst.updates), dst.relayCalls)
+		}
+	})
+
+	// A send refused only for its destination port comes from an app the relayer
+	// serves: it is not delivered, but it is tracked so its timeout refunds the
+	// user. An acknowledgement of such a packet runs the source app alone, so it
+	// is relayed.
+	t.Run("a send aimed at a refused port is tracked, and its acknowledgement relays", func(t *testing.T) {
+		batch := []chain.Event{
+			{Type: chain.SendPacket, Sequence: 1, Height: 10, Raw: []byte("aimed-send")},
+			{Type: chain.AckPacket, Sequence: 2, Height: 10, Raw: []byte("aimed-ack")},
+		}
+		dst := &askedDest{}
+		var offered []string
+		m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100, relayable: 100}, dst, &mockBuilder{},
+			WithPacketFilter(junkFilter),
+			WithPacketTracker(func(raw []byte, _ uint64) bool {
+				offered = append(offered, string(raw))
+				return true
+			}, nil))
+
+		captureLog(func() { m.handleBatch(context.Background(), batch) })
+
+		if strings.Join(offered, ",") != "aimed-send" {
+			t.Fatalf("offered %v to the track hook, want aimed-send", offered)
+		}
+		if len(dst.relayed) != 1 || string(dst.relayed[0].Packet) != "aimed-ack" {
+			t.Fatalf("relayed %v, want only the acknowledgement", dst.relayed)
+		}
+	})
+
+	// The tracker's durable write is what lets a refund survive a restart; a
+	// refused send whose write failed is retried like any other.
+	t.Run("a refused send whose tracking fails is re-queued", func(t *testing.T) {
+		batch := []chain.Event{{Type: chain.SendPacket, Sequence: 1, Height: 10, Raw: []byte("aimed-send")}}
+		src := &mockSource{latest: 100, relayable: 100}
+		dst := &askedDest{}
+		m := NewModule("cosmos->eth", "client-0", src, dst, &mockBuilder{},
+			WithPacketFilter(junkFilter),
+			WithPacketTracker(func([]byte, uint64) bool { return false }, nil))
+
+		var requeue []int
+		captureLog(func() { requeue = m.handleBatch(context.Background(), batch) })
+
+		if len(requeue) != 1 || requeue[0] != 0 {
+			t.Fatalf("requeue = %v, want [0]", requeue)
+		}
+		if src.relayableCalls != 0 || dst.relayCalls != 0 {
+			t.Fatalf("relayable=%d relay calls=%d, want none for a refused send", src.relayableCalls, dst.relayCalls)
 		}
 	})
 
@@ -142,6 +199,30 @@ func TestPacketFilter_Flush(t *testing.T) {
 		}
 		if !strings.Contains(out, "packet flush: ignoring 1 packet(s) outside allowed_ports") {
 			t.Fatalf("the pass must report what it refused:\n%s", out)
+		}
+	})
+
+	// The flush is how a send the live scan missed gets tracked at all; one
+	// refused only for its destination port still needs its timeout refund.
+	t.Run("a send aimed at a refused port is tracked but not relayed", func(t *testing.T) {
+		aimed := chain.Event{Type: chain.SendPacket, Sequence: 3, Height: 40, Raw: []byte("aimed-send")}
+		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 100}, candidate: []chain.Event{aimed}}
+		dst := &askedDest{}
+		var offered []string
+		m := NewModule("cosmos->eth", "client-0", src, dst, &mockBuilder{},
+			WithPacketFilter(junkFilter),
+			WithPacketTracker(func(raw []byte, _ uint64) bool {
+				offered = append(offered, string(raw))
+				return true
+			}, nil))
+
+		captureLog(func() { m.flushOnce(context.Background(), src) })
+
+		if strings.Join(offered, ",") != "aimed-send" {
+			t.Fatalf("offered %v to the track hook, want aimed-send", offered)
+		}
+		if dst.relayCalls != 0 || len(dst.asked) != 0 {
+			t.Fatalf("relay calls=%d receipts=%d, want none", dst.relayCalls, len(dst.asked))
 		}
 	})
 

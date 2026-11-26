@@ -9,6 +9,7 @@ import (
 	"context"
 	"time"
 
+	"relayer/chain"
 	"relayer/services"
 )
 
@@ -49,9 +50,12 @@ type ClientUpdateObserver func(trustedAt time.Time)
 // error so the loop can retry sooner on failure.
 type PeriodicUpdateFunc func(ctx context.Context) error
 
-// PacketFilterFunc decides, from a packet's proto-marshaled bytes, whether this
-// relayer serves it at all. A non-nil error refuses the packet and says why.
-type PacketFilterFunc func(packet []byte) error
+// PacketFilterFunc decides whether this relayer relays an event, from its type
+// and its packet's proto-marshaled bytes. The type matters because the relay
+// runs a different app for each: a receive runs the destination app, an
+// acknowledgement or timeout the source app. A non-nil error refuses the event
+// and says why.
+type PacketFilterFunc func(t chain.EventType, packet []byte) error
 
 // Option configures optional Module capabilities (timeout scanning, pending-packet
 // tracking) without breaking the base NewModule contract.
@@ -171,7 +175,8 @@ func WithAckWatch(interval, threshold time.Duration, due AckDueFunc, settled Ack
 }
 
 // WithPacketFilter refuses packets before anything is spent on them (#611):
-// no settlement query, no tracking, no client update, no proof, no submission.
+// no settlement query, no client update, no proof, no submission. A refused
+// send still goes to the track hook, which decides by its source port alone.
 // It runs on every event of the live path and of the flush backstop, so it
 // covers receives, acknowledgements and timeouts alike. nil relays everything,
 // which only tests and mocks should want.

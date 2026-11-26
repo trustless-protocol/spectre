@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,32 @@ func TestPortAllowlist(t *testing.T) {
 			portsPacket([2]string{"transfer", "transfer"}, [2]string{junkPort, "transfer"}), "source port"},
 		{"a packet without a payload is refused", transfer, portsPacket(), "no payload"},
 		{"the zero value allows nothing", PortAllowlist{}, portsPacket([2]string{"transfer", "transfer"}), "source port"},
+	}
+	// CheckSource governs what runs only the source app: tracking, timeouts,
+	// acknowledgements. The destination port does not matter there.
+	sourceTests := []struct {
+		name    string
+		packet  channeltypesv2.Packet
+		refused string
+	}{
+		{"a transfer send aimed at a junk port is the source app's", portsPacket([2]string{"transfer", junkPort}), ""},
+		{"a junk source is refused", portsPacket([2]string{junkPort, "transfer"}), "source port"},
+		{"one junk source refuses the packet", portsPacket([2]string{"transfer", "transfer"}, [2]string{junkPort, "transfer"}), "source port"},
+		{"a packet without a payload is refused", portsPacket(), "no payload"},
+	}
+	for _, tc := range sourceTests {
+		t.Run("source: "+tc.name, func(t *testing.T) {
+			err := transfer.CheckSource(tc.packet)
+			if tc.refused == "" {
+				if err != nil {
+					t.Fatalf("CheckSource = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.refused) {
+				t.Fatalf("CheckSource = %v, want an error naming %q", err, tc.refused)
+			}
+		})
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -149,6 +176,13 @@ func TestTrackSendRespectsAllowedPorts(t *testing.T) {
 			if !tc.track(transfer) || tc.tracker.Len() != 1 {
 				t.Fatalf("an ICS20 send was not tracked (len %d)", tc.tracker.Len())
 			}
+			// Not delivered, but its timeout runs the source app, which the
+			// relayer serves: the user's refund depends on this record.
+			aimed := portsPacket([2]string{"transfer", junkPort})
+			aimed.Sequence = 3
+			if !tc.track(aimed) || tc.tracker.Len() != 2 {
+				t.Fatalf("a send aimed at a refused port was not tracked (len %d)", tc.tracker.Len())
+			}
 		})
 	}
 }
@@ -161,12 +195,17 @@ func TestTimeoutScanSkipsRefusedRecords(t *testing.T) {
 	junk.SourceClient, junk.Sequence, junk.TimeoutTimestamp = "eth-client-0", 1, expired
 	transfer := portsPacket([2]string{"transfer", "transfer"})
 	transfer.SourceClient, transfer.Sequence, transfer.TimeoutTimestamp = "eth-client-0", 2, expired
+	// Its timeout runs only the source app, so the destination port is no reason
+	// to withhold it.
+	aimed := portsPacket([2]string{"transfer", junkPort})
+	aimed.SourceClient, aimed.Sequence, aimed.TimeoutTimestamp = "eth-client-0", 3, expired
 
 	tracker := NewPendingPacketTracker()
 	// Straight into the tracker, as a pre-upgrade record would be: trackSend
 	// would refuse it.
 	tracker.Add(junk, 10)
 	tracker.Add(transfer, 10)
+	tracker.Add(aimed, 10)
 
 	svc := New(nil, nil, DefaultConfig())
 	var timedOut []uint64
@@ -194,8 +233,9 @@ func TestTimeoutScanSkipsRefusedRecords(t *testing.T) {
 	scan()
 	scan()
 
-	if len(timedOut) != 1 || timedOut[0] != 2 {
-		t.Fatalf("timed out %v, want only the ICS20 packet (seq 2)", timedOut)
+	sort.Slice(timedOut, func(i, j int) bool { return timedOut[i] < timedOut[j] })
+	if len(timedOut) != 2 || timedOut[0] != 2 || timedOut[1] != 3 {
+		t.Fatalf("timed out %v, want the two packets from the transfer app (seq 2, 3)", timedOut)
 	}
 	if got := tracker.GetAll(); len(got) != 1 || got[0].Packet.Sequence != 1 {
 		t.Fatalf("tracker = %v, want the junk record kept: a wrong list must not cost a refund", got)

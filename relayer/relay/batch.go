@@ -70,16 +70,20 @@ func (m *Module) handleBatchLocked(ctx context.Context, events []chain.Event) []
 	// is settled, the drop ledger holds it after a permanent failure, or the
 	// packet filter refused it.
 	skippedSettled := make([]bool, len(events))
-	// First, before the settlement query and before tracking: a refused packet
-	// must cost nothing, and a tracked one would be timed out later at the
+	// First, before the settlement query: a refused packet must cost nothing.
+	// refuseEvents tracks a refused send only when its source app is one this
+	// relayer serves; a junk send tracked would be timed out later at the
 	// relayer's expense, into the very callback the filter exists to avoid.
-	refused := m.refuseEvents(events, "batch")
-	if allRefused(refused) {
-		return nil // not even the source frontier query below
-	}
+	refused, refusedTrackFailed := m.refuseEvents(events, "batch")
 	var requeue []int
 	for i, e := range events {
 		if refused != nil && refused[i] {
+			if refusedTrackFailed != nil && refusedTrackFailed[i] {
+				// Retried like any send whose durable write failed, below.
+				trackFailed[i] = true
+				requeue = append(requeue, i)
+				continue
+			}
 			skippedSettled[i] = true
 			continue
 		}
@@ -125,6 +129,9 @@ func (m *Module) handleBatchLocked(ctx context.Context, events []chain.Event) []
 		if !skippedSettled[i] && m.heldAfterDrop(e.Type, e.Raw) {
 			skippedSettled[i] = true
 		}
+	}
+	if allRefused(refused) {
+		return requeue // nothing to relay: not even the source frontier query below
 	}
 
 	// Cheap precondition: the highest source height provable right now. A packet

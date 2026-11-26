@@ -290,9 +290,11 @@ func recoverEthSendPackets(
 		}
 
 		cosmosPacket := EthPacketToCosmosPacket(ev.Packet, ev.Sequence)
-		// Before the two queries below: a send outside allowed_ports is never
-		// relayed or tracked, so asking about it is an RPC for nothing (#611).
-		if batchBuilder.CheckPorts(cosmosPacket) != nil {
+		// Before the two queries below: a send whose source port is outside
+		// allowed_ports is never relayed or tracked, so asking about it is an RPC
+		// for nothing (#611). One refused only for its destination port goes on:
+		// it is tracked for its timeout, which runs the source app.
+		if batchBuilder.CheckSourcePorts(cosmosPacket) != nil {
 			markEthEventSeen(seenEvents, key)
 			stats.skipped++
 			continue
@@ -406,9 +408,10 @@ func recoverEthWriteAcknowledgements(
 		}
 
 		cosmosPacket := EthPacketToCosmosPacket(ev.Packet, ev.Sequence)
-		// The mirror of the SendPacket recovery: an acknowledgement for a packet
-		// outside allowed_ports is never relayed, so skip the query (#611).
-		if batchBuilder.CheckPorts(cosmosPacket) != nil {
+		// The mirror of the SendPacket recovery: an acknowledgement runs the
+		// packet's source app, and one outside allowed_ports is never relayed, so
+		// skip the query (#611).
+		if batchBuilder.CheckSourcePorts(cosmosPacket) != nil {
 			markEthEventSeen(seenEvents, key)
 			stats.skipped++
 			continue

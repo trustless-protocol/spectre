@@ -19,22 +19,27 @@ type refusedEvent struct {
 }
 
 // refuseEvents runs the packet filter over a batch and reports, per event,
-// whether it was refused (nil when nothing was). It logs one line for the whole
-// batch, not one per packet: the packets it refuses are made by whoever wants the
-// relayer to pay for them, so their number is theirs to choose.
+// whether it was refused, and whether a refused send failed to be tracked (both
+// nil when nothing was refused). It logs one line for the whole batch, not one
+// per packet: the packets it refuses are made by whoever wants the relayer to
+// pay for them, so their number is theirs to choose.
 //
-// A refused event is not relayed, not tracked, not re-queued and not held by
-// the drop ledger. Nothing is written about it, so widening allowed_ports later
-// brings it back through the flush backstop for as long as its commitment is
-// outstanding.
-func (m *Module) refuseEvents(events []chain.Event, where string) []bool {
+// A refused event is not relayed, not re-queued and not held by the drop
+// ledger, so widening allowed_ports later brings it back through the flush
+// backstop for as long as its commitment is outstanding.
+//
+// A refused send is still handed to the track hook. The filter refuses it
+// delivery, but when only its destination port is refused its source app is one
+// this relayer serves, and the timeout -- which runs only that app -- refunds
+// the user. The hook records nothing when the source port is refused too
+// (services.trackSend), so a junk send still costs nothing.
+func (m *Module) refuseEvents(events []chain.Event, where string) (refused, trackFailed []bool) {
 	if m.filter == nil {
-		return nil
+		return nil, nil
 	}
-	var refused []bool
 	var list []refusedEvent
 	for i, e := range events {
-		err := m.filter(e.Raw)
+		err := m.filter(e.Type, e.Raw)
 		if err == nil {
 			continue
 		}
@@ -43,12 +48,31 @@ func (m *Module) refuseEvents(events []chain.Event, where string) []bool {
 		}
 		refused[i] = true
 		list = append(list, refusedEvent{event: e, reason: err})
+		if !m.trackRefusedSend(e) {
+			if trackFailed == nil {
+				trackFailed = make([]bool, len(events))
+			}
+			trackFailed[i] = true
+			log.Printf("WARN [%s Relay] track refused send seq=%d height=%d: durable write failed; re-queueing", m.name, e.Sequence, e.Height)
+		}
 	}
 	if len(list) > 0 {
 		log.Printf("[%s Relay] %s: ignoring %d packet(s) outside allowed_ports: %s",
 			m.name, where, len(list), describeRefused(list))
 	}
-	return refused
+	return refused, trackFailed
+}
+
+// trackRefusedSend hands a refused send to the track hook, unless a terminal
+// event already settled it. It reports false only when the durable write failed.
+func (m *Module) trackRefusedSend(e chain.Event) bool {
+	if e.Type != chain.SendPacket || m.track == nil {
+		return true
+	}
+	if m.pendingSettled != nil && m.pendingSettled(e.Raw) {
+		return true
+	}
+	return m.track(e.Raw, e.Height)
 }
 
 // allRefused reports whether refuseEvents refused every event of a batch.
@@ -65,8 +89,10 @@ func allRefused(refused []bool) bool {
 }
 
 // keepAllowed returns the events the packet filter allows, logging the rest.
+// A refused send whose tracking failed is not retried here: the flush finds it
+// again on its next pass.
 func (m *Module) keepAllowed(events []chain.Event, where string) []chain.Event {
-	refused := m.refuseEvents(events, where)
+	refused, _ := m.refuseEvents(events, where)
 	if refused == nil {
 		return events
 	}

@@ -100,6 +100,13 @@ func TestEthRecovery_SkipsPacketsOutsideAllowedPortsBeforeQuerying(t *testing.T)
 			if _, _, err := run(transferEthPayloads()); err == nil {
 				t.Fatal("an ICS20 packet did not reach the Cosmos query; the test cannot tell a skip from a pass")
 			}
+			// So does one from the transfer app aimed at a refused port: it is not
+			// delivered, but it is tracked for its timeout, which runs only the
+			// source app.
+			aimed := []contractICS26Router.IICS26RouterMsgsPayload{{SourcePort: "transfer", DestPort: junkPort}}
+			if _, _, err := run(aimed); err == nil {
+				t.Fatal("a send from the transfer app aimed at a refused port was skipped; it is owed its timeout")
+			}
 		})
 	}
 }
@@ -108,9 +115,13 @@ func TestEthRecovery_SkipsPacketsOutsideAllowedPortsBeforeQuerying(t *testing.T)
 // event, and skips that query for a packet outside allowed_ports.
 func TestEnqueueCosmosPackets_RecoverySkipsPacketsOutsideAllowedPorts(t *testing.T) {
 	const ethOnCosmos, cosmosOnEVM = "08-wasm-0", "eth-router-0"
-	packet := func(sourcePort string) services.CosmosPacket {
+	packet := func(sourcePort string, destPort ...string) services.CosmosPacket {
 		p := cosmosTestPacket(1, ethOnCosmos, cosmosOnEVM)
-		p.Packet.Payloads = []channeltypesv2.Payload{{SourcePort: sourcePort, DestinationPort: "transfer"}}
+		dest := "transfer"
+		if len(destPort) > 0 {
+			dest = destPort[0]
+		}
+		p.Packet.Payloads = []channeltypesv2.Payload{{SourcePort: sourcePort, DestinationPort: dest}}
 		return p
 	}
 
@@ -132,5 +143,11 @@ func TestEnqueueCosmosPackets_RecoverySkipsPacketsOutsideAllowedPorts(t *testing
 	if _, err := enqueueCosmosPackets(context.Background(), cosmosTestDeps(ethOnCosmos, cosmosOnEVM), services.NewBatchBuilder(),
 		[]services.CosmosPacket{packet("transfer")}, map[cosmosEventKey]struct{}{}, true); err == nil {
 		t.Fatal("an ICS20 packet did not reach the ETH query; the test cannot tell a skip from a pass")
+	}
+	// One from the transfer app aimed at a refused port goes on to the module,
+	// which tracks it for its timeout.
+	if _, err := enqueueCosmosPackets(context.Background(), cosmosTestDeps(ethOnCosmos, cosmosOnEVM), services.NewBatchBuilder(),
+		[]services.CosmosPacket{packet("transfer", junkPort)}, map[cosmosEventKey]struct{}{}, true); err == nil {
+		t.Fatal("a send from the transfer app aimed at a refused port was skipped; it is owed its timeout")
 	}
 }

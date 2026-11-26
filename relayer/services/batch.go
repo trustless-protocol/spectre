@@ -245,10 +245,17 @@ func (b *BatchBuilder) usePorts(ports PortAllowlist) {
 	}
 }
 
-// CheckPorts applies allowed_ports to a packet: nil means the relayer may relay
-// it, track it, and submit its acknowledgement or timeout. See PortAllowlist.
+// CheckPorts applies allowed_ports to delivering a packet (recv): nil means
+// both of its ports are allowed. See PortAllowlist.
 func (b *BatchBuilder) CheckPorts(packet channeltypesv2.Packet) error {
 	return b.ports.Check(packet)
+}
+
+// CheckSourcePorts applies allowed_ports to everything that runs only the
+// packet's source app: tracking a send, its timeout, its acknowledgement. See
+// PortAllowlist.
+func (b *BatchBuilder) CheckSourcePorts(packet channeltypesv2.Packet) error {
+	return b.ports.CheckSource(packet)
 }
 
 // AllowedPorts returns the allowed_ports rule in force, for logs.
