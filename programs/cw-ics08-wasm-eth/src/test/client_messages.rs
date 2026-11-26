@@ -138,9 +138,10 @@ impl Setup {
         store_consensus_state(&mut self.deps.storage, &wasm_consensus_state, slot).unwrap();
     }
 
-    /// Moves the client across the period boundary the way a valid rotation header leaves it: the
-    /// latest consensus state is at `slot` in period 1, its current committee is the former next
-    /// committee, and no next committee is known yet. The earlier consensus states stay.
+    /// Moves the client across the period boundary: the latest consensus state is at `slot` in
+    /// period 1 and its current committee is the former next committee. A valid rotation header
+    /// would also store the next committee it proves; no test here needs one, so none is set. The
+    /// earlier consensus states stay.
     fn rotate_to_next_period(&mut self, slot: u64) {
         self.move_latest_to(slot);
         let mut consensus_state = get_eth_consensus_state(&self.deps.storage, slot).unwrap();

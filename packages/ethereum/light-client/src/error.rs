@@ -224,12 +224,12 @@ pub enum EthereumIBCError {
     },
 
     #[error(
-        "updates finalize different slots ({0} != {1}) and prove no conflicting next sync committee"
+        "updates finalize different slots ({0} != {1}) and do not prove two next sync committees for one period"
     )]
-    MisbehaviourSlotMismatch(u64, u64),
+    MisbehaviourFinalizedSlotMismatch(u64, u64),
 
     #[error(
-        "updates finalize the same beacon header {0} and prove no conflicting next sync committee"
+        "updates finalize the same beacon header {0} and do not prove two next sync committees for one period"
     )]
     MisbehaviourFinalizedHeadersMatch(B256),
 

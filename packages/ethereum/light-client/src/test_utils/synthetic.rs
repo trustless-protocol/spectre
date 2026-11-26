@@ -38,7 +38,8 @@ pub const COMMITTEE_SIZE: usize = 8;
 pub const ANCHOR_SLOT: u64 = 100;
 /// How far an update finalizes past the slot it is built on.
 pub const FINALIZED_SLOT_STEP: u64 = 100;
-/// The last slot of sync committee period 0 with the chain's parameters (32 * 256 slots).
+/// Where sync committee period 0 ends with the chain's parameters (32 * 256 slots): the first slot
+/// of period 1. The last slot of period 0 is one before it.
 pub const PERIOD_END_SLOT: u64 = 8192;
 
 const SECONDS_PER_SLOT: u64 = 12;
