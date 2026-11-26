@@ -437,7 +437,7 @@ func (m *Module) flushOnce(ctx context.Context, lister chain.PacketLister) {
 	log.Printf("[%s Relay] packet flush found %d packet(s) the scan did not: %s",
 		m.name, len(unsettled), describeEvents(unsettled))
 	m.beats.record(workerPacketFlush, "relaying "+strconv.Itoa(len(unsettled))+" the scan did not find")
-	m.handleBatchLocked(ctx, unsettled)
+	m.relayLocked(ctx, unsettled, false) // keepAllowed above already filtered them
 }
 
 // dropSettled removes candidates the destination has already delivered. An
@@ -492,19 +492,10 @@ func (m *Module) packetSettled(ctx context.Context, e chain.Event) (bool, error)
 // describeEvents names the packets in a flush line, capped like the waiting log
 // so a large backlog does not produce a log line of hundreds of entries.
 func describeEvents(events []chain.Event) string {
-	shown := events
-	if len(shown) > waitListLimit {
-		shown = shown[:waitListLimit]
-	}
-	parts := make([]string, 0, len(shown))
-	for _, e := range shown {
-		parts = append(parts, fmt.Sprintf("%s seq=%d h=%d", e.Type, e.Sequence, e.Height))
-	}
-	out := strings.Join(parts, ", ")
-	if len(events) > len(shown) {
-		out += fmt.Sprintf(", +%d more", len(events)-len(shown))
-	}
-	return out
+	return joinCapped(len(events), func(i int) string {
+		e := events[i]
+		return fmt.Sprintf("%s seq=%d h=%d", e.Type, e.Sequence, e.Height)
+	})
 }
 
 // nextPeriodicUpdateBackoff advances the exponential failure backoff: the first

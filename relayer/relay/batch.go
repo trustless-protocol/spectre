@@ -41,6 +41,15 @@ func (m *Module) handleBatch(ctx context.Context, events []chain.Event) []int {
 //
 // Callers MUST hold batchMu.
 func (m *Module) handleBatchLocked(ctx context.Context, events []chain.Event) []int {
+	return m.relayLocked(ctx, events, true)
+}
+
+// relayLocked is handleBatchLocked with the packet filter optional: filter is
+// false only for events the caller has already run through it (flushOnce, via
+// keepAllowed), so they are not decoded and checked a second time.
+//
+// Callers MUST hold batchMu.
+func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter bool) []int {
 	if len(events) == 0 {
 		return nil
 	}
@@ -74,7 +83,10 @@ func (m *Module) handleBatchLocked(ctx context.Context, events []chain.Event) []
 	// refuseEvents tracks a refused send only when its source app is one this
 	// relayer serves; a junk send tracked would be timed out later at the
 	// relayer's expense, into the very callback the filter exists to avoid.
-	refused, refusedTrackFailed := m.refuseEvents(events, "batch")
+	var refused, refusedTrackFailed []bool
+	if filter {
+		refused, refusedTrackFailed = m.refuseEvents(events, "batch")
+	}
 	var requeue []int
 	for i, e := range events {
 		if refused != nil && refused[i] {

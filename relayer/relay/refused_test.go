@@ -262,3 +262,40 @@ func TestPacketFilter_Flush(t *testing.T) {
 		}
 	})
 }
+
+// flushOnce filters its candidates before the receipt queries; the batch it
+// then relays must not decode and check them a second time.
+func TestPacketFilter_FlushChecksEachCandidateOnce(t *testing.T) {
+	transfer := chain.Event{Type: chain.SendPacket, Sequence: 2, Height: 40, Raw: []byte("transfer-send")}
+	src := &listerSource{mockSource: mockSource{latest: 100, relayable: 100}, candidate: []chain.Event{transfer}}
+	dst := &mockDest{}
+	calls := 0
+	m := NewModule("eth->cosmos", "client-0", src, dst, &mockBuilder{},
+		WithPacketFilter(func(t chain.EventType, raw []byte) error { calls++; return junkFilter(t, raw) }))
+
+	captureLog(func() { m.flushOnce(context.Background(), src) })
+
+	if len(dst.relayed) != 1 {
+		t.Fatalf("relayed %d, want the transfer send", len(dst.relayed))
+	}
+	if calls != 1 {
+		t.Fatalf("filter ran %d times for one candidate, want once", calls)
+	}
+}
+
+func TestJoinCapped(t *testing.T) {
+	name := func(i int) string { return fmt.Sprintf("p%d", i) }
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{0, ""},
+		{2, "p0, p1"},
+		{waitListLimit, "p0, p1, p2, p3, p4"},
+		{waitListLimit + 2, "p0, p1, p2, p3, p4, +2 more"},
+	} {
+		if got := joinCapped(tc.n, name); got != tc.want {
+			t.Errorf("joinCapped(%d) = %q, want %q", tc.n, got, tc.want)
+		}
+	}
+}

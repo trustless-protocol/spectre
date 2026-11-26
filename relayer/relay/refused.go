@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strings"
 
 	"relayer/chain"
 )
@@ -109,17 +108,8 @@ func (m *Module) keepAllowed(events []chain.Event, where string) []chain.Event {
 
 // describeRefused names the refused packets, capped like describeEvents.
 func describeRefused(list []refusedEvent) string {
-	shown := list
-	if len(shown) > waitListLimit {
-		shown = shown[:waitListLimit]
-	}
-	parts := make([]string, 0, len(shown))
-	for _, r := range shown {
-		parts = append(parts, fmt.Sprintf("%s seq=%d h=%d (%v)", r.event.Type, r.event.Sequence, r.event.Height, r.reason))
-	}
-	out := strings.Join(parts, ", ")
-	if len(list) > len(shown) {
-		out += fmt.Sprintf(", +%d more", len(list)-len(shown))
-	}
-	return out
+	return joinCapped(len(list), func(i int) string {
+		r := list[i]
+		return fmt.Sprintf("%s seq=%d h=%d (%v)", r.event.Type, r.event.Sequence, r.event.Height, r.reason)
+	})
 }
