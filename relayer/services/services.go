@@ -100,6 +100,7 @@ func New(txHandler TransactionHandler, prover Prover, cosmosConfig Config, recov
 		recovery:     recoveryStore,
 	}
 	svc.BatchBuilder.WithOwedAckSettler(svc.ClearAckDue)
+	svc.BatchBuilder.usePorts(cosmosConfig.BatchConfig.AllowedPorts)
 	return svc
 }
 
@@ -136,6 +137,7 @@ func NewWithPendingState(txHandler TransactionHandler, prover Prover, cosmosConf
 		stateDir:     stateDir,
 	}
 	svc.BatchBuilder.WithOwedAckSettler(svc.ClearAckDue)
+	svc.BatchBuilder.usePorts(cosmosConfig.BatchConfig.AllowedPorts)
 	return svc, nil
 }
 

@@ -55,6 +55,11 @@ type IntervalConfig struct {
 type BatchConfig struct {
 	BatchSize    uint8
 	BatchPeriods time.Duration
+	// AllowedPorts decides which packets the relayer handles at all (#611); see
+	// PortAllowlist. It rides on BatchConfig because that is the one value every
+	// relay path already carries from the config file into its Services. The
+	// zero value means DefaultAllowedPorts.
+	AllowedPorts PortAllowlist
 }
 
 type Config struct {
@@ -103,6 +108,7 @@ func DefaultConfig() Config {
 		BatchConfig: BatchConfig{
 			BatchPeriods: time.Second * 3, // default each batch waits for 3 seconds
 			BatchSize:    5,               // default 5 packets per batch (multicall gas budget: ~5×2M wasm verify ≈ 10M, fits prod block limit)
+			AllowedPorts: DefaultPortAllowlist(),
 		},
 		TrustLevel:            "2/3",
 		ProofType:             "groth16",
