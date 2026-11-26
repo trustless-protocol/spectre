@@ -320,7 +320,7 @@ func buildL2ToCosmosModule(logger *zap.Logger, cfg l2ToCosmosConfig, txHandler s
 		WithPendingTracker(trackL2Pending).
 		// And it stops looking up the sends from apps outside allowed_ports,
 		// which stay outstanding for good once nothing relays or times them out.
-		WithPortCheck(sourcePortCheck(timeoutReturn.svc)).
+		WithPortChecks(sourcePortCheck(timeoutReturn.svc), deliveryPortCheck(timeoutReturn.svc)).
 		// Shared with the cosmos->l2 Cosmos source, whose ack leg probes the same
 		// router commitments.
 		WithRefusedSends(timeoutReturn.svc.BatchBuilder.RefusedSends).

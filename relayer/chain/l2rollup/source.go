@@ -128,13 +128,16 @@ type Source struct {
 	// nil means the enumeration backstop cannot register what it skips.
 	track func(packet []byte, height uint64) bool
 
-	// portCheck applies allowed_ports to a send's source port; see
-	// WithPortCheck. nil means every send is looked up on every pass.
-	portCheck func(packet []byte) error
+	// sourceCheck and deliveryCheck apply allowed_ports to a packet's source
+	// port and to both its ports; see WithPortChecks. nil checks nothing.
+	sourceCheck   func(packet []byte) error
+	deliveryCheck func(packet []byte) error
 
-	// refused remembers the sends portCheck refused; see WithRefusedSends.
-	// Set at construction, or on the flush goroutine's first pass.
-	refused *services.RefusedSends
+	// refused remembers the sends sourceCheck refused; see WithRefusedSends.
+	// undeliverable remembers the ones only deliveryCheck refused. Both are set
+	// at construction and lock themselves; a nil set remembers nothing.
+	refused       *services.RefusedSends
+	undeliverable *services.RefusedSends
 
 	// logScanChunk caps the block span of a single eth_getLogs. 0 means "one call
 	// for the whole range", which is what every provider that does not cap the span
@@ -171,6 +174,9 @@ func NewSource(chainType chain.ChainType, eth *ethclient.Client, headKind HeadKi
 		attestor:           attestor,
 		srcChainID:         srcChainID,
 		includeProvisional: includeProvisional,
+		// Private until WithRefusedSends shares the Services' set.
+		refused:       &services.RefusedSends{},
+		undeliverable: &services.RefusedSends{},
 	}
 }
 
@@ -253,14 +259,16 @@ func (s *Source) WithPendingTracker(track func(packet []byte, height uint64) boo
 	return s
 }
 
-// WithPortCheck lets the source recognise a packet from an app outside
-// allowed_ports (#611). The block scan drops such packets before asking Cosmos
-// about them (dropRefusedPorts), and the enumeration backstop, since such a send
-// is never relayed or timed out and its commitment stays on the router,
-// remembers it and stops resolving its log on every pass. check takes the
-// proto-marshaled packet and returns an error when its source port is refused.
-func (s *Source) WithPortCheck(check func(packet []byte) error) *Source {
-	s.portCheck = check
+// WithPortChecks lets the source apply allowed_ports (#611). Both take the
+// proto-marshaled packet. source returns an error when the packet's source app
+// is refused: the block scan drops such a packet before asking Cosmos about it
+// (dropRefusedPorts), and the enumeration backstop, since such a send is never
+// relayed or timed out and its commitment stays on the router, remembers it and
+// stops resolving its log. delivery returns an error when either port is
+// refused: the backstop tracks such a send for its refund and remembers it too,
+// rather than handing it to the module on every pass to be refused again.
+func (s *Source) WithPortChecks(source, delivery func(packet []byte) error) *Source {
+	s.sourceCheck, s.deliveryCheck = source, delivery
 	return s
 }
 
@@ -270,15 +278,6 @@ func (s *Source) WithPortCheck(check func(packet []byte) error) *Source {
 func (s *Source) WithRefusedSends(refused *services.RefusedSends) *Source {
 	s.refused = refused
 	return s
-}
-
-// refusedSends returns the shared set, or a private one when none was given.
-// Called only from the flush goroutine.
-func (s *Source) refusedSends() *services.RefusedSends {
-	if s.refused == nil {
-		s.refused = &services.RefusedSends{}
-	}
-	return s.refused
 }
 
 func (s *Source) WithLogScanChunk(n uint64) *Source {

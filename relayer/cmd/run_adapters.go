@@ -26,28 +26,36 @@ import (
 // A packet that does not decode is refused too, as relay.ErrUndecodable so the
 // module does not offer it to a track hook that could not read it either.
 func portFilter(svc *services.Services) relay.PacketFilterFunc {
+	source, delivery := sourcePortCheck(svc), deliveryPortCheck(svc)
 	return func(t chain.EventType, raw []byte) error {
-		var pkt channeltypesv2.Packet
-		if err := pkt.Unmarshal(raw); err != nil {
-			return fmt.Errorf("%w: %v", relay.ErrUndecodable, err)
-		}
 		if t == chain.SendPacket {
-			return svc.BatchBuilder.CheckPorts(pkt)
+			return delivery(raw)
 		}
-		return svc.BatchBuilder.CheckSourcePorts(pkt)
+		return source(raw)
 	}
 }
 
-// sourcePortCheck applies the Services' allowed_ports to a packet's source
-// port, for a chain source that only needs to know whether a send's app is one
-// this relayer serves (l2rollup.Source.WithPortCheck).
+// sourcePortCheck and deliveryPortCheck are the two allowed_ports questions
+// on a packet's proto-marshaled bytes: may its source app be served
+// (acknowledgement, timeout, tracking), and may it be delivered (both ports).
+// The l2rollup source asks them itself (Source.WithPortChecks).
 func sourcePortCheck(svc *services.Services) func(raw []byte) error {
+	return rawPortCheck(svc.BatchBuilder.CheckSourcePorts)
+}
+
+func deliveryPortCheck(svc *services.Services) func(raw []byte) error {
+	return rawPortCheck(svc.BatchBuilder.CheckPorts)
+}
+
+// rawPortCheck decodes the packet once for check. A packet that does not decode
+// is relay.ErrUndecodable.
+func rawPortCheck(check func(channeltypesv2.Packet) error) func(raw []byte) error {
 	return func(raw []byte) error {
 		var pkt channeltypesv2.Packet
 		if err := pkt.Unmarshal(raw); err != nil {
 			return fmt.Errorf("%w: %v", relay.ErrUndecodable, err)
 		}
-		return svc.BatchBuilder.CheckSourcePorts(pkt)
+		return check(pkt)
 	}
 }
 

@@ -108,6 +108,8 @@ func newFlushSource(t *testing.T, evmNode *rpcmock.EVMNode, cosmosNode *rpcmock.
 		ids:    services.ClientIDs{CosmosOnEVM: flushCosmosOnEVM, EVMOnCosmos: flushEVMOnCosmos},
 		logger: log.New(io.Discard, "", 0),
 		bb:     services.NewBatchBuilder(),
+		// As NewSource builds it.
+		undeliverable: &services.RefusedSends{},
 	}
 	if cosmosNode != nil {
 		s.cosmos = services.CosmosEndpoint{Client: cosmosNode.Client(t)}
@@ -513,7 +515,8 @@ func TestUnrelayedPackets(t *testing.T) {
 // scanner. Such a send is never relayed or timed out, so its commitment stays
 // for good: the flush remembers it and stops resolving its log every pass. A
 // send from the transfer app aimed at a refused port is tracked for its refund
-// and listed for the module, which refuses only its delivery.
+// and remembered too, in its own set, rather than handed to the module every
+// pass only to be refused.
 func TestUnrelayedPackets_SendsOutsideAllowedPorts(t *testing.T) {
 	node := rpcmock.NewEVMNode(t)
 	a := flushABI(t)
@@ -556,13 +559,18 @@ func TestUnrelayedPackets_SendsOutsideAllowedPorts(t *testing.T) {
 	if got := trackedSequences(s.bb.EthPendingTracker); len(got) != 2 || !got[1] || !got[4] {
 		t.Fatalf("tracked sequences = %v, want the transfer app's sends (1, 4)", got)
 	}
-	if len(listed) != 2 || !listed[1] || !listed[4] {
-		t.Fatalf("listed sequences = %v, want the transfer app's live sends (1, 4)", listed)
+	if len(listed) != 1 || !listed[1] {
+		t.Fatalf("listed sequences = %v, want only the deliverable send (1)", listed)
 	}
 
 	_, secondLookups := pass()
-	if firstLookups == 0 || secondLookups*2 != firstLookups {
-		t.Fatalf("log lookups: first pass %d, second %d; want the second to skip the two junk sends (half the first)", firstLookups, secondLookups)
+	if firstLookups == 0 || secondLookups*4 != firstLookups {
+		t.Fatalf("log lookups: first pass %d, second %d; want the second to look up only the deliverable send (a quarter of the first)", firstLookups, secondLookups)
+	}
+	// The aimed-at-refused send is remembered apart from the junk ones: the
+	// Cosmos ack leg must not skip its acknowledgement.
+	if s.bb.RefusedSends.Known(flushCosmosOnEVM, 4, commitmentOf(aimed)) || !s.undeliverable.Known(flushCosmosOnEVM, 4, commitmentOf(aimed)) {
+		t.Fatal("the undeliverable send is in the wrong set")
 	}
 
 	// Someone else times the live junk send out: its commitment goes, and so

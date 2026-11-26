@@ -400,7 +400,8 @@ func TestUnrelayedPackets_RemembersSendsOutsideAllowedPorts(t *testing.T) {
 		return nil
 	}
 	src := (&Source{eth: node.Client(t), router: l2FlushRouter, l2ClientID: l2FlushClient, cosmosWasmClientID: l2FlushWasmName}).
-		WithPortCheck(refuseJunk)
+		WithRefusedSends(&services.RefusedSends{}).
+		WithPortChecks(refuseJunk, refuseJunk)
 
 	pass := func() ([]chain.Event, int) {
 		t.Helper()
@@ -423,7 +424,71 @@ func TestUnrelayedPackets_RemembersSendsOutsideAllowedPorts(t *testing.T) {
 
 	node.SetStorage(l2FlushRouter, services.EthIBCStorageKey(services.EthPath(l2FlushClient, 2, services.EthPathCommitment)), ethcommon.Hash{})
 	pass()
-	if got := src.refusedSends().Len(); got != 0 {
+	if got := src.refused.Len(); got != 0 {
 		t.Fatalf("remembered %d refused send(s) after its commitment was cleared, want 0", got)
+	}
+}
+
+// A send from the transfer app aimed at a refused port: the L2 backstop tracks
+// it for its refund (nothing else would, once it stops being handed to the
+// module), does not list it, and stops looking it up -- in its own set, so the
+// Cosmos ack leg still relays its acknowledgement.
+func TestUnrelayedPackets_TracksAndRemembersUndeliverableSends(t *testing.T) {
+	const junkPort = "0x5fbdb2315678afecb367f032d93f642f64180aa3"
+	node := rpcmock.NewEVMNode(t)
+	a := l2FlushABI(t)
+	node.SetBlockNumber(300)
+	node.SetStorage(l2FlushRouter, services.EthPrevSequenceSendKey(l2FlushClient), ethcommon.BigToHash(big.NewInt(1)))
+	aimed := flushL2Packet(1, l2FlushClient, l2FlushWasmName)
+	aimed.Payloads[0].DestPort = junkPort
+	node.SetStorage(l2FlushRouter, services.EthIBCStorageKey(services.EthPath(l2FlushClient, 1, services.EthPathCommitment)), l2Commitment(aimed))
+	node.AddLog(l2Log(t, a, "SendPacket", l2FlushClient, 11, aimed))
+
+	allow := func([]byte) error { return nil }
+	refuseAimed := func(raw []byte) error {
+		var pkt channeltypesv2.Packet
+		if err := pkt.Unmarshal(raw); err != nil {
+			return err
+		}
+		if pkt.Payloads[0].DestinationPort == junkPort {
+			return errors.New("destination port is not in allowed_ports")
+		}
+		return nil
+	}
+	var tracked []uint64
+	track := func(raw []byte, _ uint64) bool {
+		var pkt channeltypesv2.Packet
+		if err := pkt.Unmarshal(raw); err != nil {
+			t.Errorf("tracked packet does not decode: %v", err)
+			return false
+		}
+		tracked = append(tracked, pkt.Sequence)
+		return true
+	}
+	shared := &services.RefusedSends{}
+	src := (&Source{eth: node.Client(t), router: l2FlushRouter, l2ClientID: l2FlushClient, cosmosWasmClientID: l2FlushWasmName,
+		undeliverable: &services.RefusedSends{}}).
+		WithRefusedSends(shared).
+		WithPortChecks(allow, refuseAimed).
+		WithPendingTracker(track)
+
+	before := node.MethodCalls("eth_getLogs")
+	events, err := src.UnrelayedPackets(context.Background())
+	if err != nil || len(events) != 0 {
+		t.Fatalf("UnrelayedPackets = (%+v, %v), want nothing listed", events, err)
+	}
+	firstLookups := node.MethodCalls("eth_getLogs") - before
+	if len(tracked) != 1 || tracked[0] != 1 {
+		t.Fatalf("tracked %v, want the aimed send for its refund", tracked)
+	}
+	before = node.MethodCalls("eth_getLogs")
+	if _, err := src.UnrelayedPackets(context.Background()); err != nil {
+		t.Fatalf("UnrelayedPackets: %v", err)
+	}
+	if firstLookups == 0 || node.MethodCalls("eth_getLogs") != before {
+		t.Fatalf("second pass looked the aimed send up again (first pass %d lookups)", firstLookups)
+	}
+	if shared.Len() != 0 {
+		t.Fatal("the undeliverable send went into the shared set; the Cosmos ack leg would skip its acknowledgement")
 	}
 }

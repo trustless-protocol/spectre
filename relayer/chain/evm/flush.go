@@ -107,8 +107,10 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 	}
 	// The sends from apps outside allowed_ports are remembered in the
 	// BatchBuilder, shared with the Cosmos source's ack leg (#611).
-	refused := s.bb.RefusedSends
-	refused.Prune(clientID, lo, hi, evmflush.SequencesOf(slots))
+	refused, undeliverable := s.bb.RefusedSends, s.undeliverable
+	outstanding := evmflush.SequencesOf(slots)
+	refused.Prune(clientID, lo, hi, outstanding)
+	undeliverable.Prune(clientID, lo, hi, outstanding)
 	// The cursor moves only once the probe has answered -- a failed probe leaves
 	// the window to the next pass -- and only as far as the lookups got: a pass
 	// that runs out of budget resumes at the first send it did not resolve.
@@ -116,7 +118,7 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 	hold := -1 // a send the pass refused to handle (it could not be tracked), or -1
 	var events []chain.Event
 	for i, slot := range slots {
-		if refused.Known(clientID, slot.Sequence, slot.Value) {
+		if refused.Known(clientID, slot.Sequence, slot.Value) || undeliverable.Known(clientID, slot.Sequence, slot.Value) {
 			continue // refused on an earlier pass, and still the same packet
 		}
 		// The slot's value says WHICH packet this sequence names; SendLog
@@ -162,6 +164,13 @@ func (s *Source) unrelayedSends(ctx context.Context, router evmflush.Router) ([]
 			s.logger.Printf("WARN [eth->cosmos Flush] track send seq=%d from block %d: durable write failed; the next pass resumes there: %v",
 				slot.Sequence, ev.Raw.BlockNumber, s.bb.EthPendingTracker.PersistenceError())
 			break
+		}
+		// From an app this relayer serves but aimed at a refused port: tracked
+		// above for its refund, never delivered. Remember it, so it is not looked
+		// up and handed to the module on every pass until it times out.
+		if s.bb.CheckPorts(pkt) != nil {
+			undeliverable.Remember(clientID, slot.Sequence, slot.Value)
+			continue
 		}
 		// Past its timeout it can never be received; the timeout scanner refunds
 		// it. Same rule the live path applies.

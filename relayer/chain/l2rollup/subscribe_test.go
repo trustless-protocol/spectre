@@ -1697,7 +1697,7 @@ func TestSubscribe_StartupRescanSkipsPacketsOutsideAllowedPorts(t *testing.T) {
 		src := (&Source{
 			eth: node.start(t), headKind: Unsafe, router: router,
 			l2ClientID: idleTestClientID, cosmosWasmClientID: idleTestDestID,
-		}).WithCosmosPacketState(state).WithPortCheck(check)
+		}).WithCosmosPacketState(state).WithPortChecks(check, nil)
 
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()

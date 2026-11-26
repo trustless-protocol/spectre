@@ -72,12 +72,12 @@ func (s cosmosEndpointState) HasPacketCommitment(ctx context.Context, packet cha
 // One line per packet, like the other subscribers: each is an on-chain event
 // someone paid gas to emit.
 func (s *Source) dropRefusedPorts(events []chain.Event) []chain.Event {
-	if s.portCheck == nil {
+	if s.sourceCheck == nil {
 		return events
 	}
 	kept := make([]chain.Event, 0, len(events))
 	for _, e := range events {
-		if err := s.portCheck(e.Raw); err != nil {
+		if err := s.sourceCheck(e.Raw); err != nil {
 			log.Printf("[l2->cosmos Subscribe] %s seq=%d ignored: %v", e.Type, e.Sequence, err)
 			continue
 		}
