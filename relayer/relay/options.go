@@ -7,6 +7,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"relayer/chain"
@@ -56,6 +57,12 @@ type PeriodicUpdateFunc func(ctx context.Context) error
 // acknowledgement or timeout the source app. A non-nil error refuses the event
 // and says why.
 type PacketFilterFunc func(t chain.EventType, packet []byte) error
+
+// ErrUndecodable marks a filter refusal because the packet's bytes do not
+// decode. The module does not offer such a send to the track hook: the hook
+// could not read it either, and its failure would read as a failed durable
+// write and re-queue the packet on every batch.
+var ErrUndecodable = errors.New("packet does not decode")
 
 // Option configures optional Module capabilities (timeout scanning, pending-packet
 // tracking) without breaking the base NewModule contract.

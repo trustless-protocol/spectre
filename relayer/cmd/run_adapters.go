@@ -23,13 +23,13 @@ import (
 // refuse a junk app's sends and the acknowledgements Cosmos wrote for them.
 // A receive needs both ports allowed; an acknowledgement or timeout runs only
 // the source app, so it needs only the source port (services.PortAllowlist).
-// A packet that does not decode is refused too: nothing downstream could relay
-// it anyway.
+// A packet that does not decode is refused too, as relay.ErrUndecodable so the
+// module does not offer it to a track hook that could not read it either.
 func portFilter(svc *services.Services) relay.PacketFilterFunc {
 	return func(t chain.EventType, raw []byte) error {
 		var pkt channeltypesv2.Packet
 		if err := pkt.Unmarshal(raw); err != nil {
-			return fmt.Errorf("decode packet: %w", err)
+			return fmt.Errorf("%w: %v", relay.ErrUndecodable, err)
 		}
 		if t == chain.SendPacket {
 			return svc.BatchBuilder.CheckPorts(pkt)
@@ -45,7 +45,7 @@ func sourcePortCheck(svc *services.Services) func(raw []byte) error {
 	return func(raw []byte) error {
 		var pkt channeltypesv2.Packet
 		if err := pkt.Unmarshal(raw); err != nil {
-			return fmt.Errorf("decode packet: %w", err)
+			return fmt.Errorf("%w: %v", relay.ErrUndecodable, err)
 		}
 		return svc.BatchBuilder.CheckSourcePorts(pkt)
 	}

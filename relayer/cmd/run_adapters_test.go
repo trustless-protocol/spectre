@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"relayer/chain"
+	"relayer/relay"
 	"relayer/services"
 	workergroup "relayer/workers"
 	"strings"
@@ -152,8 +153,8 @@ func TestPortFilter(t *testing.T) {
 			t.Fatalf("filter(%s owed to a permissionless app) = nil, want a refusal", typ)
 		}
 	}
-	if err := filter(chain.SendPacket, []byte{0xff, 0xff}); err == nil || !strings.Contains(err.Error(), "decode packet") {
-		t.Fatalf("filter(garbage) = %v, want a decode refusal", err)
+	if err := filter(chain.SendPacket, []byte{0xff, 0xff}); !errors.Is(err, relay.ErrUndecodable) {
+		t.Fatalf("filter(garbage) = %v, want relay.ErrUndecodable: the module must not offer it to the track hook", err)
 	}
 }
 

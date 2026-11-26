@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -161,6 +162,25 @@ func TestPacketFilter_Batch(t *testing.T) {
 		}
 		if src.relayableCalls != 0 || dst.relayCalls != 0 {
 			t.Fatalf("relayable=%d relay calls=%d, want none for a refused send", src.relayableCalls, dst.relayCalls)
+		}
+	})
+
+	// A packet the filter cannot read is refused, and the track hook -- which
+	// cannot read it either -- is not asked: its failure would look like a failed
+	// durable write and re-queue the packet on every batch, forever.
+	t.Run("an undecodable send is dropped, not re-queued", func(t *testing.T) {
+		batch := []chain.Event{{Type: chain.SendPacket, Sequence: 1, Height: 10, Raw: []byte{0xff}}}
+		undecodable := func(chain.EventType, []byte) error { return fmt.Errorf("%w: bad wire type", ErrUndecodable) }
+		offered := 0
+		m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100, relayable: 100}, &mockDest{}, &mockBuilder{},
+			WithPacketFilter(undecodable),
+			WithPacketTracker(func([]byte, uint64) bool { offered++; return false }, nil))
+
+		var requeue []int
+		captureLog(func() { requeue = m.handleBatch(context.Background(), batch) })
+
+		if len(requeue) != 0 || offered != 0 {
+			t.Fatalf("requeue = %v, track hook asked %d time(s); want neither", requeue, offered)
 		}
 	})
 

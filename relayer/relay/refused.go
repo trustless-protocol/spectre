@@ -5,6 +5,7 @@
 package relay
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -48,7 +49,7 @@ func (m *Module) refuseEvents(events []chain.Event, where string) (refused, trac
 		}
 		refused[i] = true
 		list = append(list, refusedEvent{event: e, reason: err})
-		if !m.trackRefusedSend(e) {
+		if !m.trackRefusedSend(e, err) {
 			if trackFailed == nil {
 				trackFailed = make([]bool, len(events))
 			}
@@ -64,9 +65,10 @@ func (m *Module) refuseEvents(events []chain.Event, where string) (refused, trac
 }
 
 // trackRefusedSend hands a refused send to the track hook, unless a terminal
-// event already settled it. It reports false only when the durable write failed.
-func (m *Module) trackRefusedSend(e chain.Event) bool {
-	if e.Type != chain.SendPacket || m.track == nil {
+// event already settled it or the filter could not read it (ErrUndecodable). It
+// reports false only when the durable write failed.
+func (m *Module) trackRefusedSend(e chain.Event, reason error) bool {
+	if e.Type != chain.SendPacket || m.track == nil || errors.Is(reason, ErrUndecodable) {
 		return true
 	}
 	if m.pendingSettled != nil && m.pendingSettled(e.Raw) {
