@@ -438,9 +438,15 @@ func recoverEthWriteAcknowledgements(
 		cosmosPacket := EthPacketToCosmosPacket(ev.Packet, ev.Sequence)
 		// The mirror of the SendPacket recovery: an acknowledgement runs the
 		// packet's source app, and one outside allowed_ports is never relayed, so
-		// skip the query (#611).
+		// skip the query (#611). The acknowledgement still proves the send was
+		// received, so its timeout record goes, as on the live path: a record
+		// written before allowed_ports was narrowed must not outlive it.
 		if batchBuilder.CheckSourcePorts(cosmosPacket) != nil {
 			markEthEventSeen(seenEvents, key)
+			if err := batchBuilder.PendingTracker.RemovePacketIfCurrent(cosmosPacket); err != nil {
+				ctx.Logger.Printf("ERROR [eth->cosmos Subscribe][ATTENTION] recovery: failed to persist removal after WriteAcknowledgement seq=%d: %v",
+					cosmosPacket.Sequence, err)
+			}
 			stats.skipped++
 			continue
 		}

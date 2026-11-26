@@ -219,3 +219,42 @@ func TestEnqueueCosmosPackets_RecoverySkipsPacketsOutsideAllowedPorts(t *testing
 		t.Fatal("a send from the transfer app aimed at a refused port was skipped; it is owed its timeout")
 	}
 }
+
+// An acknowledgement written on ETH proves the Cosmos send was received, so the
+// live path removes its timeout record whatever its ports. Recovery of the same
+// event must do the same for a refused packet, or a record written before
+// allowed_ports was narrowed outlives the acknowledgement that settled it.
+func TestRecoverEthWriteAcknowledgements_SettlesARefusedPacketLikeTheLivePath(t *testing.T) {
+	router := common.HexToAddress("0x00000000000000000000000000000000000000AA")
+	server := ethRecoveryRPCServer(t, ethRecoveryLog(t, router, "WriteAcknowledgement", junkEthPayloads()))
+	ethClient, err := ethclient.Dial(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ethClient.Close)
+	filterer, err := contractICS26Router.NewContractICS26RouterFilterer(router, ethClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := ethDeps{
+		EVM:    services.EVMEndpoint{Client: ethClient, Contracts: services.EVMContracts{Router: router}},
+		Logger: log.New(io.Discard, "", 0),
+	}
+
+	bb := services.NewBatchBuilder()
+	// The record as an older relayer, or a wider allowed_ports, left it:
+	// straight into the tracker, since trackSend would refuse it now.
+	packet := EthPacketToCosmosPacket(contractICS26Router.IICS26RouterMsgsPacket{
+		SourceClient: "eth-client-0", DestClient: "cosmos-client-0", Payloads: junkEthPayloads(),
+	}, big.NewInt(8))
+	if !bb.PendingTracker.Add(packet, 1) {
+		t.Fatal("could not seed the pending tracker")
+	}
+
+	if _, err := recoverEthWriteAcknowledgements(context.Background(), deps, bb, filterer, 80, 90, nil); err != nil {
+		t.Fatalf("recovery: %v", err)
+	}
+	if got := bb.PendingTracker.Len(); got != 0 {
+		t.Fatalf("pending tracker holds %d record(s) after the acknowledgement was recovered, want 0", got)
+	}
+}
