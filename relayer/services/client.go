@@ -37,15 +37,18 @@ import (
 const ICS26_IBC_STORAGE_SLOT = "0x1260944489272988d9df285149b5aa1b0f48f2136d6f416159f840a3e0747600"
 
 type Worker struct {
-	TxHandler  TransactionHandler
-	Prover     Prover
-	awaitProof func(context.Context, Prover, []proverclient.ValidatorSignature) (proverclient.ProofResult, error)
+	TxHandler TransactionHandler
+	Prover    Prover
+	// awaitProof waits for one proof, always with a bound: relayAwaitProof for the
+	// relay loop, oneShotAwaitProof for operator commands. Set before the worker is
+	// handed to anything that proves; it is not guarded.
+	awaitProof awaitProofFunc
 }
 
 func (w *Worker) generateProof(ctx context.Context, sigs []proverclient.ValidatorSignature) (proverclient.ProofResult, error) {
 	await := w.awaitProof
 	if await == nil {
-		await = submitAndAwaitProof
+		await = relayAwaitProof(ProofTimeouts{})
 	}
 	return await(ctx, w.Prover, sigs)
 }

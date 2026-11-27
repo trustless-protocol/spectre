@@ -214,18 +214,21 @@ func shortenProverDialBudget(t *testing.T) {
 	t.Cleanup(func() { proverDialBudget = previous })
 }
 
-// ---- one-shot proof budget (#594 item 2) -------------------------------------
+// ---- proof budget by bucket (#594 item 2, #606 P1-3) -------------------------
 
-func TestProofTimeout_DefaultsToTenMinutesAndRefusesNoBound(t *testing.T) {
+func TestProofTimeout_DefaultsToTheBucketTableAndRefusesNoBound(t *testing.T) {
 	cases := []struct {
 		args    []string
-		want    time.Duration
+		want    string // the table read back, as ProofTimeouts.String writes it
 		wantErr bool
 	}{
-		{args: nil, want: 10 * time.Minute},
-		{args: []string{"--" + flagProofTimeout, "1h"}, want: time.Hour},
+		{args: nil, want: "4=3m0s,8=4m0s,16=7m0s,15m0s"},
+		{args: []string{"--" + flagProofTimeout, "1h"}, want: "1h0m0s"},
+		{args: []string{"--" + flagProofTimeout, "16=8m"}, want: "4=3m0s,8=4m0s,16=8m0s,15m0s"},
 		{args: []string{"--" + flagProofTimeout, "0"}, wantErr: true},
 		{args: []string{"--" + flagProofTimeout, "-1s"}, wantErr: true},
+		{args: []string{"--" + flagProofTimeout, "16=0s"}, wantErr: true},
+		{args: []string{"--" + flagProofTimeout, "5=1m"}, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -236,27 +239,29 @@ func TestProofTimeout_DefaultsToTenMinutesAndRefusesNoBound(t *testing.T) {
 			}
 			got, err := proofTimeout(cmd)
 			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("accepted %v", tc.args)
+				if err == nil || !strings.Contains(err.Error(), "--"+flagProofTimeout) {
+					t.Fatalf("accepted %v, or refused it without naming the flag: %v", tc.args, err)
 				}
 				return
 			}
-			if err != nil || got != tc.want {
+			if err != nil || got.String() != tc.want {
 				t.Fatalf("got %s, %v; want %s", got, err, tc.want)
 			}
 		})
 	}
 }
 
-func TestOneShotProvingCommandsHaveAProofTimeout(t *testing.T) {
-	for _, cmd := range []*cobra.Command{UpdateClient(zap.NewNop()), SubmitMisbehaviour(zap.NewNop())} {
+// start is in the list since #606 P1-3: its relay loop waited on a proof until
+// shutdown.
+func TestProvingCommandsHaveAProofTimeout(t *testing.T) {
+	for _, cmd := range []*cobra.Command{UpdateClient(zap.NewNop()), SubmitMisbehaviour(zap.NewNop()), Start(zap.NewNop())} {
 		f := cmd.Flags().Lookup(flagProofTimeout)
 		if f == nil {
 			t.Errorf("%s has no --%s", cmd.Name(), flagProofTimeout)
 			continue
 		}
-		if f.DefValue != (10 * time.Minute).String() {
-			t.Errorf("%s --%s default = %s, want 10m0s", cmd.Name(), flagProofTimeout, f.DefValue)
+		if want := services.DefaultProofTimeouts().String(); f.DefValue != want {
+			t.Errorf("%s --%s default = %s, want %s", cmd.Name(), flagProofTimeout, f.DefValue, want)
 		}
 	}
 }

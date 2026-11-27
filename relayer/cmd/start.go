@@ -56,6 +56,10 @@ func Start(logger *zap.Logger) *cobra.Command {
 			if utils.BenchEnabled() {
 				log.Printf("[bench] enabled: detailed gas/timing logs are active")
 			}
+			proofBudgets, err := proofTimeout(cmd)
+			if err != nil {
+				return err
+			}
 
 			if err := validateStartupKeys(); err != nil {
 				return err
@@ -346,6 +350,7 @@ func Start(logger *zap.Logger) *cobra.Command {
 						// directory above, and it arrived after this branch was
 						// cut, so it is kept rather than replaced.
 						relaysEVMToCosmos: true,
+						proofTimeouts:     proofBudgets,
 					},
 				)
 				if err != nil {
@@ -392,7 +397,7 @@ func Start(logger *zap.Logger) *cobra.Command {
 				stateLocks = append(stateLocks, l2Lock)
 				svc, deps, cleanup, err := buildCosmosToL2Dest(
 					logger, d, cfg.BatchConfig, p, txHandler,
-					l2StateDir,
+					l2StateDir, proofBudgets,
 				)
 				if err != nil {
 					stopAndCleanup()
@@ -509,6 +514,7 @@ func Start(logger *zap.Logger) *cobra.Command {
 	}
 	cmd.Flags().String(flagConfigPath, "config.json", "path to JSON config file")
 	registerProverFlag(cmd)
+	registerProofTimeoutFlag(cmd)
 	cmd.Flags().Bool(flagBenchmark, false, "enable detailed benchmark gas/timing logs (or set RELAYER_BENCHMARK=1)")
 	return cmd
 }

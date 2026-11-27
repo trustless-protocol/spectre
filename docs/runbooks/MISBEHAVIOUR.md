@@ -143,9 +143,10 @@ cd relayer
   --dry-run
 ```
 
-Each proof waits at most `--proof-timeout` (default `10m`). Past that the
-command exits non-zero and names the prover address; raise it for a large
-bucket.
+Each proof waits at most its bucket's `--proof-timeout` (default
+`4=3m0s,8=4m0s,16=7m0s,15m0s`: 3m for bucket 4, 15m for 32 and up). Past that
+the command exits non-zero and names the prover address; raise that bucket, for
+example `--proof-timeout 16=10m`.
 
 Dry-run prints JSON containing `to`, full `data`, `value`, `chain_id`, the
 selected router/direct method, client ID, height, and both hashes. Submit that

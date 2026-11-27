@@ -184,6 +184,9 @@ func TestSubmitProof_FollowsAProverRestartedWithFewerBuckets(t *testing.T) {
 	if c.MaxBucket() != 4 {
 		t.Fatalf("MaxBucket = %d after the restart, want 4", c.MaxBucket())
 	}
+	if got := c.BucketFor(6); got != 0 {
+		t.Fatalf("BucketFor(6) = %d after the restart, want 0 (bucket 8 is gone)", got)
+	}
 	if _, err := c.SubmitProof(context.Background(), sigsOf(3)); err != nil {
 		t.Fatalf("a quorum that fits the new set: %v", err)
 	}
