@@ -319,6 +319,53 @@ func TestPreflightKeepsTheReceiptPathErrorClassesForAClientUpdate(t *testing.T) 
 	}
 }
 
+// An update overtaken by another one -- the periodic rotation runs outside the
+// relay module's update lock -- is a race the next pass rebuilds past, not a
+// refusal. The selector is trusted only for an update sent on its own: anything
+// carrying a packet reaches an application callback, which can revert with the
+// same four bytes and would otherwise turn a poison packet into a transient
+// failure that is never isolated.
+func TestPreflightTrustsNonMonotonicHeightOnlyForALoneUpdate(t *testing.T) {
+	overtaken := revertDataHex("NonMonotonicHeightUpdate(uint64,uint64)") + strings.Repeat("00", 31) + "64" + strings.Repeat("00", 31) + "5a"
+
+	t.Run("lone client update", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		node.FailCallWith(3, "execution reverted", overtaken)
+		h, _ := testHandler(t)
+
+		err := h.SendEthTx(testCtx(t), routerManagedEndpoint(t, node), "client-0", clientUpdateMsg(services.ApplicationUpdate))
+		if !errors.Is(err, services.ErrClientAdvanced) || errors.Is(err, services.ErrPermanentRelayFailure) {
+			t.Fatalf("err = %v, want ErrClientAdvanced and not a permanent failure", err)
+		}
+		if sent := node.SentRawTxs(); len(sent) != 0 {
+			t.Fatalf("broadcast %d transaction(s), want 0", len(sent))
+		}
+	})
+
+	t.Run("lone packet", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		node.FailCallWith(3, "execution reverted", overtaken)
+		h, _ := testHandler(t)
+
+		err := h.SendEthTx(testCtx(t), testEndpoint(t, node), "client-0", recvPacketMsg())
+		if !errors.Is(err, services.ErrPermanentRelayFailure) || errors.Is(err, services.ErrClientAdvanced) {
+			t.Fatalf("err = %v, want a permanent failure: a packet's selector is not trusted", err)
+		}
+	})
+
+	t.Run("multicall", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		node.FailCallWith(3, "execution reverted", overtaken)
+		h, _ := testHandler(t)
+
+		err := h.SendEthTxBatch(testCtx(t), routerManagedEndpoint(t, node), "client-0",
+			[]any{clientUpdateMsg(services.ApplicationUpdate), recvPacketMsg()})
+		if !errors.Is(err, services.ErrPermanentRelayFailure) || errors.Is(err, services.ErrClientAdvanced) {
+			t.Fatalf("err = %v, want a permanent failure: a multicall carries packets", err)
+		}
+	})
+}
+
 // A direct light-client call is still not simulated.
 func TestEthCallInputLeavesOutDirectLightClientCalls(t *testing.T) {
 	node := rpcmock.NewEVMNode(t)

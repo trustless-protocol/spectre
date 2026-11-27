@@ -15,6 +15,9 @@
 // holds. Packets stay queued and tracked; the timeout scanner still sees them.
 // Once the hold expires one pass goes through: a refusal re-arms it, and a pass
 // that gets the client to the height it needs lifts it.
+//
+// An update overtaken by another one (services.ErrClientAdvanced) is not a
+// refusal and does not hold: the next pass builds from the client's new height.
 package relay
 
 import (
@@ -72,8 +75,9 @@ func (m *Module) holdIfUpdateRefused(err error, what string) bool {
 	}
 	log.Printf("ERROR [%s Relay][ATTENTION] %s failed, and would fail the same way if sent again: %v. "+
 		"Relaying is held for %s, then tried again on a widening interval. No packet is dropped: queued packets "+
-		"stay queued and tracked, and still time out normally. A proof the verifier rejects means the prover's "+
-		"keys, the deployed verifier and its bucket registration do not match; fix that to clear it.",
+		"stay queued and tracked, and still time out normally. On a Cosmos->EVM path, ProofVerificationFailed() "+
+		"means the prover's keys, the deployed verifier and its bucket registration do not match, or the verifier "+
+		"ran out of gas (raise ETH_GAS_LIMIT); fix the cause to clear it.",
 		m.name, what, err, m.updateBackoff)
 	return true
 }

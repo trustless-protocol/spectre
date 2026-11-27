@@ -29,14 +29,14 @@ func (b *unprovableBuilder) Build(_ context.Context, _ []byte) (chain.ClientUpda
 }
 
 // updateSends counts the client updates a test destination was asked for,
-// alone or folded into a packet transaction.
+// alone or folded into a packet transaction, refused ones included.
 func updateSends(t *testing.T, d chain.Destination) int {
 	t.Helper()
 	switch d := d.(type) {
 	case *foldingMockDest:
-		return len(d.updates) + d.foldCalls
+		return d.updateCalls + d.foldCalls
 	case *mockDest:
-		return len(d.updates)
+		return d.updateCalls
 	}
 	t.Fatalf("unknown destination %T", d)
 	return 0
@@ -129,27 +129,86 @@ func builds(t *testing.T, b chain.Builder) int {
 }
 
 // Only a deterministic refusal holds. A transient failure is retried as before,
-// an abandoned nonce may still execute, and a frozen client has its own hold.
+// an abandoned nonce may still execute, a frozen client has its own hold, and an
+// update another one overtook is rebuilt on the next pass.
 func TestClientUpdateHoldOnlyOnARefusal(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
+		// quiet: the failure is routine, so it must not raise an ATTENTION line.
+		quiet bool
 	}{
-		{"RPC failure", errors.New("connection refused")},
+		{"RPC failure", errors.New("connection refused"), false},
 		{"abandoned nonce", fmt.Errorf("evm: submit client update (height 100): wait timed out: %w",
-			errors.Join(services.ErrUnresolvedEVMNonce, services.ErrPermanentRelayFailure))},
-		{"frozen client", frozenRevert},
+			errors.Join(services.ErrUnresolvedEVMNonce, services.ErrPermanentRelayFailure)), false},
+		{"frozen client", frozenRevert, false},
+		{
+			"client moved past the update",
+			fmt.Errorf("evm: submit client update (height 100): updateApplicationState would revert with "+
+				"NonMonotonicHeightUpdate at block 9: the client moved past this update after it was built; "+
+				"not broadcast: %w", services.ErrClientAdvanced),
+			true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dst := &foldingMockDest{enabled: true, foldErr: chain.Permanent(errors.New("reverted")), mockDest: mockDest{updateErr: tc.err}}
 			m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
-			if rq := m.handleBatch(context.Background(), threePackets()); len(rq) != 3 {
-				t.Fatalf("want all 3 kept, got %v", rq)
+			var rq []int
+			out := captureLog(func() { rq = m.handleBatch(context.Background(), threePackets()) })
+			if len(rq) != 3 || strings.Contains(out, "DROP") {
+				t.Fatalf("want all 3 kept, got %v\n%s", rq, out)
 			}
 			if !m.updateProbeAt.IsZero() || m.updateBackoff != 0 {
 				t.Fatalf("%s must not arm the client-update hold: probeAt=%v backoff=%s", tc.name, m.updateProbeAt, m.updateBackoff)
+			}
+			if tc.quiet && strings.Contains(out, "[ATTENTION]") {
+				t.Fatalf("%s is a race the next pass rebuilds past, not something to page on:\n%s", tc.name, out)
+			}
+		})
+	}
+}
+
+// Every place a pass gets the destination client to the height it needs lifts
+// the hold, so the next refusal starts the ladder again at 1m.
+func TestClientUpdateHoldIsLiftedWhereverTheClientCatchesUp(t *testing.T) {
+	unprovable := map[string]bool{"a": true, "b": true, "c": true}
+	cases := []struct {
+		name    string
+		dst     chain.Destination
+		src     *mockSource
+		builder *mockBuilder
+	}{
+		{"folded transaction lands", &foldingMockDest{enabled: true}, &mockSource{latest: 100}, &mockBuilder{}},
+		{"client already covers the height", &foldingMockDest{enabled: true}, &mockSource{latest: 100}, &mockBuilder{noPayload: true}},
+		{"update lands on a destination that does not fold", &mockDest{}, &mockSource{latest: 100}, &mockBuilder{}},
+		{
+			"update lands alone after the folded transaction failed",
+			&foldingMockDest{enabled: true, foldErr: chain.Permanent(errors.New("a packet reverted"))},
+			&mockSource{latest: 100}, &mockBuilder{},
+		},
+		{
+			"update lands apart after the spending cap refused the folded transaction",
+			&foldingMockDest{enabled: true, foldErr: capRefusal},
+			&mockSource{latest: 100}, &mockBuilder{},
+		},
+		{
+			"update lands with no provable packet",
+			&foldingMockDest{enabled: true},
+			&mockSource{latest: 100, failMembershipOn: unprovable}, &mockBuilder{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewModule("cosmos->eth", "client-0", tc.src, tc.dst, tc.builder)
+			m.updateBackoff = 2 * time.Minute              // refused twice before
+			m.updateProbeAt = time.Now().Add(-time.Second) // and the hold has expired
+
+			out := captureLog(func() { m.handleBatch(context.Background(), threePackets()) })
+			if m.updateBackoff != 0 || !m.updateProbeAt.IsZero() || !strings.Contains(out, "client-update hold lifted") {
+				t.Fatalf("the client caught up, so the hold must be lifted: hold=%s probeAt=%v\n%s",
+					m.updateBackoff, m.updateProbeAt, out)
 			}
 		})
 	}

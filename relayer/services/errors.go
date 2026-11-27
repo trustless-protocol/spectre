@@ -64,6 +64,14 @@ var ErrSpendCapExceeded = errors.New("operator spending cap exceeded")
 // make progress, so it is treated as transient (re-queued), not permanent.
 var ErrValidatorCacheRace = errors.New("validator cache race")
 
+// ErrClientAdvanced marks a client update the destination refuses because its
+// client already moved past the height the update installs: another update
+// landed between the build and the send. On a Cosmos->EVM path the periodic
+// pinned-set rotation does that, because it runs outside the relay module's
+// update lock. Rebuilding from the client's current state makes progress, so it
+// is transient, and the relay neither holds nor raises an alarm on it.
+var ErrClientAdvanced = errors.New("destination client moved past this update")
+
 // ErrForcedRotationNotReady marks a forced pinned-set rotation that could not be
 // built because the on-chain client already sits at the target height.
 // The builder uses the latest trusted height as its proof anchor, so it needs a

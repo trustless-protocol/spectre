@@ -67,6 +67,18 @@ var clientNotActiveErrorSelectors = map[[4]byte]string{
 	errorSelector("FrozenClientState()"): "FrozenClientState",
 }
 
+// clientAdvancedErrorSelectors are the SpectreClient errors that mean the client
+// moved past the height an update installs. They are read only for a client
+// update sent on its own (see preflightEthCall): any contract a packet reaches
+// can revert with the same four bytes.
+var clientAdvancedErrorSelectors = map[[4]byte]string{
+	errorSelector("NonMonotonicHeightUpdate(uint64,uint64)"): "NonMonotonicHeightUpdate",
+}
+
+func clientAdvancedErrorName(callErr error) (string, bool) {
+	return revertErrorName(callErr, clientAdvancedErrorSelectors)
+}
+
 func validatorCacheRaceErrorName(callErr error) (string, bool) {
 	return revertErrorName(callErr, validatorCacheRaceErrorSelectors)
 }
@@ -751,7 +763,8 @@ func (h *Handler) SendEthTx(stdCtx context.Context, endpoint services.EVMEndpoin
 		if err != nil {
 			return err
 		}
-		if err := h.preflightEthCall(stdCtx, endpoint, from, to, input, gasLimit, label); err != nil {
+		_, loneUpdate := msg.(services.CosmosClientUpdateBuildResult)
+		if err := h.preflightEthCall(stdCtx, endpoint, from, to, input, gasLimit, label, loneUpdate); err != nil {
 			return err
 		}
 	}
@@ -993,7 +1006,7 @@ func (h *Handler) SendEthTxBatch(stdCtx context.Context, endpoint services.EVMEn
 	if err != nil {
 		return fmt.Errorf("[SendEthTx] %w", err)
 	}
-	if err := h.preflightEthCall(stdCtx, endpoint, from, *endpoint.RouterContract(), multicallInput, multicallGasLimit, "multicall "+labelStr); err != nil {
+	if err := h.preflightEthCall(stdCtx, endpoint, from, *endpoint.RouterContract(), multicallInput, multicallGasLimit, "multicall "+labelStr, false); err != nil {
 		return fmt.Errorf("multicall labels=%s: %w", labelStr, err)
 	}
 

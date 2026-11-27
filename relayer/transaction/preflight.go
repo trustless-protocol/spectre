@@ -128,6 +128,16 @@ func (h *Handler) minedBlockFloor(client *ethclient.Client) uint64 {
 // (ErrValidatorCacheRace, ErrClientNotActive, ErrPermanentRelayFailure), so every
 // layer above reacts as it already does.
 //
+// loneUpdate says the call is a client update sent on its own. Its execution
+// reaches only SpectreClient, its modules and the verifiers, so its revert
+// selectors are theirs, and one more is read: NonMonotonicHeightUpdate is
+// ErrClientAdvanced, not a refusal. The periodic pinned-set rotation runs
+// outside the relay module's update lock, so it can land a newer height while a
+// packet-driven update is being proven; holding on that would stall the path
+// over a race the next pass rebuilds past. Anything carrying a packet reaches an
+// application's callback, which can revert with the same four bytes, so the
+// selector is not read there.
+//
 // Only a positive revert signal stops the send:
 //   - revert data;
 //   - a bare "execution reverted" that still reverts with more gas. A nested
@@ -153,6 +163,7 @@ func (h *Handler) preflightEthCall(
 	input []byte,
 	gasLimit uint64,
 	label string,
+	loneUpdate bool,
 ) error {
 	callCtx, cancel := context.WithTimeout(stdCtx, ethRevertProbeTimeout)
 	defer cancel()
@@ -197,6 +208,12 @@ func (h *Handler) preflightEthCall(
 	if name, ok := clientNotActiveErrorName(callErr); ok {
 		return fmt.Errorf("%s would revert with %s at block %s; not broadcast: %w",
 			label, name, header.Number, services.ErrClientNotActive)
+	}
+	if loneUpdate {
+		if name, ok := clientAdvancedErrorName(callErr); ok {
+			return fmt.Errorf("%s would revert with %s at block %s: the client moved past this update after it "+
+				"was built; not broadcast: %w", label, name, header.Number, services.ErrClientAdvanced)
+		}
 	}
 	cause := ""
 	if decoded, ok := decodeRevert(callErr); ok {
