@@ -12,8 +12,9 @@ import (
 )
 
 // ProofTimeouts is how long one proof may take, by bucket. A prove grows with the
-// bucket much faster than the constraint count does, so one budget for every bucket is
-// either far too long for the small ones or too short for the large ones.
+// bucket: on the host measured below, N=16 took about 2.7 times as long as N=4, so one
+// budget for every bucket is either far too long for the small ones or too short for
+// the large ones.
 //
 // Each budget covers the whole wait, from submit to result, so it includes the time
 // the job spends queued: proverd runs one prove at a time, and the batch, the expiry
@@ -131,7 +132,7 @@ func ParseProofTimeouts(value string) (ProofTimeouts, error) {
 		}
 		bucket, err := strconv.Atoi(strings.TrimSpace(bucketText))
 		if err != nil || !proverclient.IsPaddingBucket(bucket) {
-			return ProofTimeouts{}, fmt.Errorf("%q: bucket must be one of 4, 8, 16, 32, 64, 128", entry)
+			return ProofTimeouts{}, fmt.Errorf("%q: bucket must be one of %s", entry, bucketFamily())
 		}
 		if _, dup := listed[bucket]; dup {
 			return ProofTimeouts{}, fmt.Errorf("%q: bucket %d given twice", entry, bucket)
@@ -144,4 +145,14 @@ func ParseProofTimeouts(value string) (ProofTimeouts, error) {
 	t := DefaultProofTimeouts()
 	maps.Copy(t.ByBucket, listed)
 	return t, nil
+}
+
+// bucketFamily lists the protocol's buckets for an error: "4, 8, 16, 32, 64, 128".
+func bucketFamily() string {
+	buckets := proverclient.PaddingBuckets()
+	names := make([]string, len(buckets))
+	for i, b := range buckets {
+		names[i] = strconv.Itoa(b)
+	}
+	return strings.Join(names, ", ")
 }

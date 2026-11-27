@@ -47,7 +47,7 @@ func TestParseProofTimeouts(t *testing.T) {
 		{value: "0", wantErr: "greater than 0"},
 		{value: "-1s", wantErr: "greater than 0"},
 		{value: "16=0s", wantErr: "greater than 0"},
-		{value: "5=1m", wantErr: "bucket must be one of"},
+		{value: "5=1m", wantErr: "bucket must be one of 4, 8, 16, 32, 64, 128"},
 		{value: "x=1m", wantErr: "bucket must be one of"},
 		{value: "4=1m,4=2m", wantErr: "given twice"},
 		{value: "1m,2m", wantErr: "only one duration"},

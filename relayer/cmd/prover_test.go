@@ -214,7 +214,7 @@ func shortenProverDialBudget(t *testing.T) {
 	t.Cleanup(func() { proverDialBudget = previous })
 }
 
-// ---- one-shot proof budget (#594 item 2) -------------------------------------
+// ---- proof budget by bucket (#594 item 2, #606 P1-3) -------------------------
 
 func TestProofTimeout_DefaultsToTheBucketTableAndRefusesNoBound(t *testing.T) {
 	cases := []struct {

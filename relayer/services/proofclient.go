@@ -179,10 +179,19 @@ func boundProofWait(budgets ProofTimeouts, await awaitProofFunc) awaitProofFunc 
 		defer cancel()
 		result, err := await(proofCtx, p, sigs)
 		if err != nil && ctx.Err() == nil && errors.Is(proofCtx.Err(), context.DeadlineExceeded) {
-			return proverclient.ProofResult{}, fmt.Errorf("%w (%s, bucket %d): %w", ErrProofTimeout, budget, bucket, err)
+			return proverclient.ProofResult{}, fmt.Errorf("%w (%s, %s): %w", ErrProofTimeout, budget, bucketLabel(bucket), err)
 		}
 		return result, err
 	}
+}
+
+// bucketLabel names bucket in a timeout: "bucket 16", or "bucket unknown" when no
+// served bucket fits the signatures (Prover.BucketFor answered 0).
+func bucketLabel(bucket int) string {
+	if bucket <= 0 {
+		return "bucket unknown"
+	}
+	return fmt.Sprintf("bucket %d", bucket)
 }
 
 func submitProofWithBackoff(ctx context.Context, p Prover, sigs []proverclient.ValidatorSignature) (proverclient.ProofID, error) {

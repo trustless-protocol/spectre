@@ -15,7 +15,7 @@ type proofClientFake struct {
 	submit func(int) (proverclient.ProofID, error)
 	get    func(int, proverclient.ProofID) (proverclient.ProofJob, error)
 	wait   func(context.Context, proverclient.ProofID) (proverclient.ProofResult, error)
-	// bucket is what BucketFor answers; 0 means 4.
+	// bucket is what BucketFor answers; 0 means 4, and -1 means no bucket fits (0).
 	bucket int
 
 	submitCalls int
@@ -33,8 +33,11 @@ func (*proofClientFake) MaxBucket() int { return 4 }
 
 func (f *proofClientFake) BucketFor(signers int) int {
 	f.bucketAsked = signers
-	if f.bucket == 0 {
+	switch {
+	case f.bucket == 0:
 		return 4
+	case f.bucket < 0:
+		return 0
 	}
 	return f.bucket
 }
@@ -448,13 +451,15 @@ func TestEveryRelayWorkerBoundsTheProofWait(t *testing.T) {
 // asked for with the real signer count, so a small bucket is not held to a large
 // bucket's budget or the other way round.
 func TestRelayAwaitProof_TakesTheBudgetOfTheProofsBucket(t *testing.T) {
-	budgets := ProofTimeouts{ByBucket: map[int]time.Duration{4: 20 * time.Millisecond, 16: 60 * time.Millisecond}, Other: time.Minute}
+	budgets := ProofTimeouts{ByBucket: map[int]time.Duration{4: 20 * time.Millisecond, 16: 60 * time.Millisecond}, Other: 40 * time.Millisecond}
 	for _, tc := range []struct {
 		bucket int
 		want   string
 	}{
 		{4, "20ms, bucket 4"},
 		{16, "60ms, bucket 16"},
+		// No served bucket fits: Other, and the timeout says so instead of "bucket 0".
+		{-1, "40ms, bucket unknown"},
 	} {
 		t.Run(fmt.Sprint(tc.bucket), func(t *testing.T) {
 			p := stuckJobProver(proverclient.StatusProving)
