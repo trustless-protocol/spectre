@@ -12,7 +12,6 @@ import (
 	"relayer/chain"
 	"relayer/services"
 	workergroup "relayer/workers"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -416,7 +415,7 @@ func (m *Module) flushOnce(ctx context.Context, lister chain.PacketLister) {
 		m.beats.record(workerPacketFlush, strconv.Itoa(len(candidates))+" outstanding, "+strconv.Itoa(held)+" held after a permanent failure")
 		return
 	}
-	m.flushBatches(ctx, len(candidates), unsettled)
+	m.flushBatches(ctx, len(candidates), held, unsettled)
 }
 
 // flushBatches relays what a flush pass found, flushBatchSize packets at a time.
@@ -433,26 +432,30 @@ func (m *Module) flushOnce(ctx context.Context, lister chain.PacketLister) {
 // Each batch takes batchMu on its own, so the live path gets in between batches
 // of a long pass instead of after all of them.
 //
-// Batches go out lowest source height first, and a batch whose packets all come
-// back re-queued ends the pass. Re-queued means a hold, a failed client update,
-// a failed submission, or packets the source cannot prove yet; with the backlog
-// sorted by height, the batches after an unprovable one sit higher still.
-// Pressing on would repeat the outcome once per batch -- after a failed
-// submission, each time with a client update and proofs of its own. The next
-// pass finds the rest.
+// A batch that stalls ends the pass (relayLocked says when): a hold, the source
+// frontier or the client update failing, or a transaction the destination did
+// not take. The next batch would meet the same thing, after a failed submission
+// with a client update and proofs of its own. The next pass finds the rest.
+//
+// Nothing about one packet stops the pass. A packet that keeps failing to prove
+// is re-queued every pass -- an acknowledgement whose proof never comes, for
+// good -- and stopping on a batch made only of such packets held back every
+// packet behind it for as long as they stayed stuck. Found in review.
 //
 // The cost of the split: each batch may build its own client update, because
 // relayLocked targets the source's relayable height at the moment it runs, and
 // the source moves on between batches. The live batch builder already pays the
 // same for a backlog it queued.
-func (m *Module) flushBatches(ctx context.Context, outstanding int, unsettled []chain.Event) {
+//
+// held is what flushOnce already left out for the drop ledger, so the pass's
+// heartbeat still says so when nothing else was relayed.
+func (m *Module) flushBatches(ctx context.Context, outstanding, held int, unsettled []chain.Event) {
 	size := m.flushBatchSize
 	if size <= 0 {
 		size = services.DefaultBatchSize
 	}
-	sort.SliceStable(unsettled, func(i, j int) bool { return unsettled[i].Height < unsettled[j].Height })
 	total := (len(unsettled) + size - 1) / size
-	offered, held := 0, 0
+	offered := 0
 	for n, start := 1, 0; start < len(unsettled); n, start = n+1, start+size {
 		// Before the receipt checks: on a cancelled context each one fails and
 		// logs that its packet is relayed anyway, once per packet left.
@@ -460,14 +463,14 @@ func (m *Module) flushBatches(ctx context.Context, outstanding int, unsettled []
 			return
 		}
 		batch := unsettled[start:min(start+size, len(unsettled))]
-		sent, heldLate, moved := m.flushBatch(ctx, batch, n, total)
+		sent, heldLate, stalled := m.flushBatch(ctx, batch, n, total)
 		offered += sent
 		held += heldLate
-		if sent > 0 && !moved {
+		if stalled {
 			if rest := len(unsettled) - start - len(batch); rest > 0 {
-				log.Printf("[%s Relay] packet flush: batch %d of %d relayed none of its %d packet(s); leaving the other %d for the next pass",
-					m.name, n, total, sent, rest)
-				m.beats.record(workerPacketFlush, fmt.Sprintf("batch %d of %d relayed nothing; %d left for the next pass", n, total, rest))
+				log.Printf("[%s Relay] packet flush: batch %d of %d stalled; leaving the other %d packet(s) for the next pass",
+					m.name, n, total, rest)
+				m.beats.record(workerPacketFlush, fmt.Sprintf("batch %d of %d stalled; %d left for the next pass", n, total, rest))
 			}
 			return
 		}
@@ -484,9 +487,8 @@ func (m *Module) flushBatches(ctx context.Context, outstanding int, unsettled []
 
 // flushBatch relays one batch of a flush pass under batchMu. It reports how many
 // packets it handed to relayLocked, how many the drop ledger held back, and
-// whether any handed packet moved: relayed, dropped, or found settled --
-// anything but re-queued.
-func (m *Module) flushBatch(ctx context.Context, batch []chain.Event, n, total int) (sent, held int, moved bool) {
+// whether the batch stalled (see relayLocked).
+func (m *Module) flushBatch(ctx context.Context, batch []chain.Event, n, total int) (sent, held int, stalled bool) {
 	m.batchMu.Lock()
 	defer m.batchMu.Unlock()
 	// Re-check under the lock. The filter in flushOnce is an optimisation and
@@ -516,8 +518,10 @@ func (m *Module) flushBatch(ctx context.Context, batch []chain.Event, n, total i
 	log.Printf("[%s Relay] packet flush found %d packet(s) the scan did not%s: %s",
 		m.name, len(batch), of, describeEvents(batch))
 	m.beats.record(workerPacketFlush, "relaying "+strconv.Itoa(len(batch))+" the scan did not find"+of)
-	requeue := m.relayLocked(ctx, batch, false) // keepAllowed in flushOnce already filtered them
-	return len(batch), held, len(requeue) < len(batch)
+	// The re-queue list is discarded, as flushOnce explains: the next pass lists
+	// whatever is still outstanding.
+	_, stalled = m.relayLocked(ctx, batch, false) // keepAllowed in flushOnce already filtered them
+	return len(batch), held, stalled
 }
 
 // dropSettled removes candidates the destination has already delivered. An

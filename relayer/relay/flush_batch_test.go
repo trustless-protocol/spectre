@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"relayer/chain"
 	"relayer/services"
@@ -133,6 +134,11 @@ func TestFlushOnce_SendsTheBacklogInBatches(t *testing.T) {
 	// of those calls is a moment the live path could have taken it. The flush
 	// used to hold it from the first batch to the last, so every Err call after
 	// the submission found it held.
+	//
+	// The between-batches ctx check is this test's only observation point. If it
+	// goes, every remaining Err call runs under the lock and this test fails with
+	// the message below although the lock may be free: read that failure as "no
+	// Err call between batches" first.
 	t.Run("batchMu is free between batches", func(t *testing.T) {
 		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 100}, candidate: backlog(1, 15, 40)}
 		dst := &batchRecordingDest{}
@@ -159,10 +165,10 @@ func TestFlushOnce_SendsTheBacklogInBatches(t *testing.T) {
 		}
 	})
 
-	// Every packet of the batch came back re-queued: a failed submission here.
-	// The next batch would build a client update and proofs of its own to fail
-	// the same way, and so would every one after it.
-	t.Run("a batch that relays none of its packets ends the pass", func(t *testing.T) {
+	// The destination did not take the batch's transaction. The next batch would
+	// build a client update and proofs of its own to fail the same way, and so
+	// would every one after it.
+	t.Run("a batch the destination did not take ends the pass", func(t *testing.T) {
 		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 100}, candidate: backlog(1, 15, 40)}
 		dst := &batchRecordingDest{}
 		dst.relayErr = errors.New("rpc down") // transient: every packet re-queued
@@ -171,18 +177,67 @@ func TestFlushOnce_SendsTheBacklogInBatches(t *testing.T) {
 		out := captureLog(func() { m.flushOnce(context.Background(), src) })
 
 		if !slices.Equal(dst.sizes, []int{5}) {
-			t.Fatalf("submissions of %v packets, want [5]: the pass must stop after a batch that moved nothing", dst.sizes)
+			t.Fatalf("submissions of %v packets, want [5]: the pass must stop after a batch that stalled", dst.sizes)
 		}
-		if !strings.Contains(out, "batch 1 of 3 relayed none of its 5 packet(s); leaving the other 10 for the next pass") {
+		if !strings.Contains(out, "batch 1 of 3 stalled; leaving the other 10 packet(s) for the next pass") {
 			t.Fatalf("stopping early must say how much was left:\n%s", out)
+		}
+		if note, _ := beatNote(m, workerPacketFlush); !strings.Contains(note, "batch 1 of 3 stalled; 10 left for the next pass") {
+			t.Fatalf("flush heartbeat = %q, want it to say the pass stopped and what is left", note)
 		}
 	})
 
-	// The stop rule is only sound because batches go out lowest height first: a
-	// batch the source cannot prove yet then means nothing after it can be proven
-	// either. Listed in enumeration order instead, the unprovable packets came
-	// first and the provable ones behind them were never reached.
-	t.Run("packets the source cannot prove yet do not hold back older ones", func(t *testing.T) {
+	// A held direction refuses every batch the same way, so the pass stops at the
+	// first one rather than walking the rest through receipt queries for nothing.
+	t.Run("a held direction ends the pass at the first batch", func(t *testing.T) {
+		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 100}, candidate: backlog(1, 15, 40)}
+		dst := &batchRecordingDest{}
+		m := NewModule("cosmos->eth", "client-0", src, dst, &mockBuilder{}, WithPacketFlush(0, 5))
+		m.clientInactive = true
+		m.clientProbeAt = time.Now().Add(time.Hour)
+
+		out := captureLog(func() { m.flushOnce(context.Background(), src) })
+
+		if len(dst.sizes) != 0 {
+			t.Fatalf("submissions of %v packets, want none: the destination client is held", dst.sizes)
+		}
+		if !strings.Contains(out, "batch 1 of 3 stalled") {
+			t.Fatalf("the hold must end the pass at the first batch:\n%s", out)
+		}
+	})
+
+	// Found in review of the first version, which ended the pass on any batch
+	// whose packets all came back re-queued. An acknowledgement whose proof keeps
+	// failing is re-queued every pass and has no other exit; five of them at the
+	// lowest heights made up the first batch, so every pass stopped there and the
+	// packets behind them were never relayed. One packet's failure says nothing
+	// about the next batch.
+	t.Run("packets that keep failing to prove do not hold back the ones behind them", func(t *testing.T) {
+		stuck := make([]chain.Event, 5)
+		failing := map[string]bool{}
+		for i := range stuck {
+			raw := fmt.Appendf(nil, "stuck-ack-%d", i+1)
+			stuck[i] = chain.Event{Type: chain.AckPacket, Sequence: uint64(i + 1), Height: 10, Raw: raw, AckBytes: [][]byte{[]byte("ok")}}
+			failing[string(raw)] = true
+		}
+		src := &listerSource{
+			mockSource: mockSource{latest: 100, relayable: 100, failMembershipOn: failing},
+			candidate:  append(stuck, backlog(100, 5, 40)...),
+		}
+		dst := &batchRecordingDest{}
+		m := NewModule("cosmos->eth", "client-0", src, dst, &mockBuilder{}, WithPacketFlush(0, 5))
+
+		captureLog(func() { m.flushOnce(context.Background(), src) })
+
+		if got := relayedSequences(dst.relayed); !slices.Equal(got, []uint64{100, 101, 102, 103, 104}) {
+			t.Fatalf("relayed sequences %v, want [100 101 102 103 104]: five stuck acknowledgements in the first batch held back the second", got)
+		}
+	})
+
+	// The same for packets above the source's provable height. They cost no
+	// client update (relayLocked returns before one), and a later batch may hold
+	// packets that are provable.
+	t.Run("packets the source cannot prove yet do not hold back the ones behind them", func(t *testing.T) {
 		candidates := append(backlog(1, 5, 150), backlog(6, 3, 40)...) // relayable is 100
 		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 100}, candidate: candidates}
 		dst := &batchRecordingDest{}
@@ -192,6 +247,29 @@ func TestFlushOnce_SendsTheBacklogInBatches(t *testing.T) {
 
 		if got := relayedSequences(dst.relayed); !slices.Equal(got, []uint64{6, 7, 8}) {
 			t.Fatalf("relayed sequences %v, want [6 7 8]: the three provable packets sit behind five that are not", got)
+		}
+	})
+
+	// flushOnce leaves held packets out before the batches are cut, so the count
+	// has to reach the pass's last heartbeat: with the rest delivered underneath
+	// the pass, "settled while this pass ran" alone hid that one packet is held.
+	t.Run("the heartbeat names packets held before the batches were cut", func(t *testing.T) {
+		held := chain.Event{Type: chain.SendPacket, Sequence: 1, Height: 40, Raw: []byte("held-packet")}
+		late := chain.Event{Type: chain.SendPacket, Sequence: 2, Height: 40, Raw: []byte("late-packet")}
+		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 100}, candidate: []chain.Event{held, late}}
+		// Both outstanding at the first check; late is delivered by the time its
+		// batch holds the lock.
+		dst := &batchRecordingDest{mockDest: mockDest{receiptAnswers: []bool{false, false, true}}}
+		m, _ := newLedgerModule(t, src, dst, &mockBuilder{})
+		captureLog(func() { m.recordDrop(held.Type, held.Sequence, held.Raw, errors.New("reverted")) })
+
+		captureLog(func() { m.flushOnce(context.Background(), src) })
+
+		if len(dst.sizes) != 0 {
+			t.Fatalf("submissions of %v packets, want none", dst.sizes)
+		}
+		if note, _ := beatNote(m, workerPacketFlush); note != "2 outstanding, 1 held after a permanent failure" {
+			t.Fatalf("flush heartbeat = %q, want the held packet named", note)
 		}
 	})
 

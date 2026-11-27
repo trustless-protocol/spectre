@@ -35,29 +35,38 @@ func (m *Module) handleBatch(ctx context.Context, events []chain.Event) []int {
 }
 
 // handleBatchLocked is handleBatch's body, for callers that must do something
-// else under the same lock. flushOnce is the one: its receipt check has to be
-// serialized with submission, or a live batch can relay the packet in between
-// and the flush submits a duplicate receive.
+// else under the same lock. The flush is the one (flushBatch): its receipt
+// check has to be serialized with submission, or a live batch can relay the
+// packet in between and the flush submits a duplicate receive.
 //
 // Callers MUST hold batchMu.
 func (m *Module) handleBatchLocked(ctx context.Context, events []chain.Event) []int {
-	return m.relayLocked(ctx, events, true)
+	requeue, _ := m.relayLocked(ctx, events, true)
+	return requeue
 }
 
 // relayLocked is handleBatchLocked with the packet filter optional: filter is
 // false only for events the caller has already run through it (flushOnce, via
 // keepAllowed), so they are not decoded and checked a second time.
 //
+// It returns the indices to re-queue, and stalled. stalled reports that the
+// batch stopped on something that is not about its packets: shutdown, a hold, the source frontier or the client update failing, a
+// transaction the destination did not take, or an EVM nonce left in doubt. The
+// next batch would meet the same thing, which is what the flush stops on. A
+// packet that failed to prove, waits for its height, or was dropped, settled or
+// delivered does not stall the batch: those are answers about that packet
+// alone, and one stuck packet must not hold back the ones behind it.
+//
 // Callers MUST hold batchMu.
-func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter bool) []int {
+func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter bool) ([]int, bool) {
 	if len(events) == 0 {
-		return nil
+		return nil, false
 	}
 	// Honor shutdown: if the context is already cancelled, re-queue everything
 	// untouched rather than starting expensive proof/tx work that would run past
 	// cancellation. The source re-queues these indices (nothing was relayed).
 	if ctx.Err() != nil {
-		return allIndices(len(events))
+		return allIndices(len(events)), true
 	}
 
 	// Record every recv-relayed packet for timeout recovery BEFORE attempting the
@@ -143,7 +152,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		}
 	}
 	if allRefused(refused) {
-		return requeue // nothing to relay: not even the source frontier query below
+		return requeue, false // nothing to relay: not even the source frontier query below
 	}
 
 	// Cheap precondition: the highest source height provable right now. A packet
@@ -161,15 +170,15 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 	// does the spending-cap hold (spend_hold.go).
 	if m.clientHeldOff(ctx, time.Now()) {
 		m.lastWait = waitLogState{}
-		return nonSettledIndices(skippedSettled)
+		return nonSettledIndices(skippedSettled), true
 	}
 	if m.sourceHeldOff(time.Now()) {
 		m.lastWait = waitLogState{}
-		return nonSettledIndices(skippedSettled)
+		return nonSettledIndices(skippedSettled), true
 	}
 	if m.spendHeldOff(time.Now()) {
 		m.lastWait = waitLogState{}
-		return nonSettledIndices(skippedSettled)
+		return nonSettledIndices(skippedSettled), true
 	}
 	relayable, err := m.src.RelayableHeight(ctx)
 	if err != nil {
@@ -178,7 +187,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		// wait that resumes identically afterwards is news again rather than a
 		// repeat, and the error lines in between do not leave a silent gap.
 		m.lastWait = waitLogState{}
-		return nonSettledIndices(skippedSettled)
+		return nonSettledIndices(skippedSettled), true
 	}
 	m.noteSourceHealthy()
 
@@ -230,13 +239,13 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		m.lastWait = waitLogState{} // next wait reports itself, even if identical to the last one
 	}
 	if len(provable) == 0 {
-		return requeue // nothing relayable this flush — skip the client update entirely
+		return requeue, false // nothing relayable this flush — skip the client update entirely
 	}
 
 	// Bail before the expensive client update / proof / submit if we are shutting
 	// down; re-queue the provable packets so nothing is lost.
 	if ctx.Err() != nil {
-		return append(requeue, provableIdx...)
+		return append(requeue, provableIdx...), true
 	}
 
 	// Prepare the client state that packet proofs will target. A folding destination
@@ -246,13 +255,13 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 	foldPlan, proofHeight, err := m.prepareBatchUpdate(ctx, relayable)
 	if err != nil {
 		if m.holdIfSpendCapped(err, fmt.Sprintf("update client to height %d", relayable)) {
-			return append(requeue, provableIdx...)
+			return append(requeue, provableIdx...), true
 		}
 		if m.holdIfClientInactive(ctx, err) {
-			return append(requeue, provableIdx...)
+			return append(requeue, provableIdx...), true
 		}
 		m.noteSourceFailure(err, fmt.Sprintf("update client to height %d", relayable))
-		return append(requeue, provableIdx...)
+		return append(requeue, provableIdx...), true
 	}
 	if foldPlan != nil {
 		defer foldPlan.release()
@@ -385,13 +394,13 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if foldPlan != nil {
 			m.submitFoldedUpdateAlone(ctx, foldPlan)
 		}
-		return requeue
+		return requeue, false
 	}
 
 	// Last cancellation check before the tx: on shutdown, re-queue the proven
 	// packets rather than broadcasting during teardown.
 	if ctx.Err() != nil {
-		return append(requeue, relayedIdx...)
+		return append(requeue, relayedIdx...), true
 	}
 
 	// Re-check the durable settlement tombstone one more time, immediately before
@@ -417,7 +426,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 			if foldPlan != nil {
 				m.submitFoldedUpdateAlone(ctx, foldPlan)
 			}
-			return requeue
+			return requeue, false
 		}
 	}
 
@@ -434,7 +443,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 			foldPlan.release()
 		} else if errors.Is(err, services.ErrSpendCapExceeded) {
 			if !m.sendUpdateApart(ctx, foldPlan, len(packets)) {
-				return append(requeue, relayedIdx...)
+				return append(requeue, relayedIdx...), true
 			}
 			// The client now covers the height the proofs were built at, so what
 			// follows is an ordinary packets-only send.
@@ -448,7 +457,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		m.noteClientActive("")
 		m.noteSpendAllowed()
 		m.settleDelivered(packets)
-		return requeue
+		return requeue, false
 	}
 	// A destination that stopped part way has delivered packets[:committed]. Both
 	// endings below are wrong for those: re-queueing submits them a second time,
@@ -471,7 +480,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 			if foldPlan != nil {
 				foldPlan.release()
 			}
-			return requeue // the whole batch landed; the error is about nothing left to retry
+			return requeue, false // the whole batch landed; the error is about nothing left to retry
 		}
 	}
 
@@ -482,7 +491,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if foldPlan != nil {
 			foldPlan.release()
 		}
-		return append(requeue, relayedIdx...)
+		return append(requeue, relayedIdx...), true
 	}
 	// The client refused, not the packets: hold the direction and keep them all.
 	// Checked before the permanent/transient split, because neither ending is
@@ -496,7 +505,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 			foldPlan.release()
 		}
 		m.noteClientInactive(clientStatus, err)
-		return append(requeue, relayedIdx...)
+		return append(requeue, relayedIdx...), true
 	}
 	if !chain.IsPermanent(err) {
 		// Not permanent is not the same as transient. A Cosmos Simulate rejection
@@ -506,11 +515,11 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 			foldPlan.release()
 		}
 		if m.holdIfClientInactive(ctx, err) {
-			return append(requeue, relayedIdx...)
+			return append(requeue, relayedIdx...), true
 		}
 		// Transient (RPC, nonce, broadcast) → re-queue the whole batch for retry.
 		log.Printf("WARN [%s Relay] relay %d packet(s) at height %d: %v", m.name, len(packets), proofHeight, err)
-		return append(requeue, relayedIdx...)
+		return append(requeue, relayedIdx...), true
 	}
 	// An UNRESOLVED abandoned nonce is permanent, but it is not a revert, and the
 	// two endings below are both wrong for it.
@@ -535,7 +544,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if foldPlan != nil {
 			foldPlan.release() // folding is L2-only, so this is nil here; keep the lock discipline anyway
 		}
-		return requeue
+		return requeue, true
 	}
 	// Last check before anything below can drop a packet: a deterministic revert
 	// whose cause did not survive to the relayer (no revert data, an unrecognised
@@ -546,7 +555,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 			foldPlan.release()
 		}
 		m.noteClientInactive(status, err)
-		return append(requeue, relayedIdx...)
+		return append(requeue, relayedIdx...), true
 	}
 	// A folded transaction carried the client update AND the packets, so a
 	// deterministic rejection of it does not say which of the two the chain
@@ -570,15 +579,15 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 			// next flush rebuild against whatever the client then trusts.
 			foldPlan.release()
 			if m.holdIfSpendCapped(updateErr, fmt.Sprintf("client update at height %d, sent alone", foldPlan.update.Height)) {
-				return append(requeue, relayedIdx...)
+				return append(requeue, relayedIdx...), true
 			}
 			if m.holdIfClientInactive(ctx, updateErr) {
-				return append(requeue, relayedIdx...)
+				return append(requeue, relayedIdx...), true
 			}
 			log.Printf("ERROR [%s Relay][ATTENTION] the folded client update at height %d was refused on its own (%v); "+
 				"holding %d packet(s) rather than attributing that to them (folded failure: %v)",
 				m.name, foldPlan.update.Height, updateErr, len(packets), err)
-			return append(requeue, relayedIdx...)
+			return append(requeue, relayedIdx...), true
 		}
 		// The update lands alone. That clears the update, and nothing more: the
 		// folded transaction was one atomic unit, and a unit can be refused for
@@ -596,7 +605,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		foldPlan.release()
 		log.Printf("WARN [%s Relay] folded transaction at height %d failed (%v) but its client update landed alone; relaying %d packet(s) on their own",
 			m.name, proofHeight, err, len(packets))
-		return append(requeue, m.relayIsolated(ctx, packets, relayedIdx)...)
+		return append(requeue, m.relayIsolated(ctx, packets, relayedIdx)...), false
 	}
 	// Permanent (deterministic on-chain revert) of a transaction that carried
 	// packets and nothing else. A single packet is the poison — DROP it (the
@@ -611,10 +620,10 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		log.Printf(dropToken(packets[0].Type)+"[%s Relay] DROP packet (%s seq=%d) at height %d (permanent): %v%s",
 			m.name, packets[0].Type, packets[0].Sequence, proofHeight, err,
 			m.recordDrop(packets[0].Type, packets[0].Sequence, packets[0].Packet, err))
-		return requeue
+		return requeue, false
 	}
 	log.Printf("WARN [%s Relay] permanent batch failure at height %d (%v); isolating %d packet(s) individually", m.name, proofHeight, err, len(packets))
-	return append(requeue, m.relayIsolated(ctx, packets, relayedIdx)...)
+	return append(requeue, m.relayIsolated(ctx, packets, relayedIdx)...), false
 }
 
 // dropToken is the level of a DROP line. A dropped SendPacket still has an exit:
