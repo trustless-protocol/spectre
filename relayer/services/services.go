@@ -58,6 +58,9 @@ type Prover interface {
 	// relayer (the client re-reads Info before every submit), so read it per
 	// selection, never cache it.
 	MaxBucket() int
+	// BucketFor is the bucket the prover will pad signers signatures to, from its
+	// last Info (0 when none fits); the proof wait takes that bucket's budget.
+	BucketFor(signers int) int
 	GetProof(ctx context.Context, id proverclient.ProofID) (proverclient.ProofJob, error)
 	WaitProof(ctx context.Context, id proverclient.ProofID) (proverclient.ProofResult, error)
 }
@@ -105,20 +108,20 @@ func New(txHandler TransactionHandler, prover Prover, cosmosConfig Config, recov
 }
 
 // NewOneShot builds Services for operator commands. Proof jobs use WaitProof,
-// each bounded by proofTimeout (see oneShotAwaitProof); long-running relay
-// services use New and poll GetProof on their own cadence.
-func NewOneShot(txHandler TransactionHandler, prover Prover, cosmosConfig Config, proofTimeout time.Duration) *Services {
+// each bounded by its bucket's budget in proofTimeouts (see oneShotAwaitProof);
+// long-running relay services use New and poll GetProof on their own cadence.
+func NewOneShot(txHandler TransactionHandler, prover Prover, cosmosConfig Config, proofTimeouts ProofTimeouts) *Services {
 	svc := New(txHandler, prover, cosmosConfig)
-	svc.worker.awaitProof = oneShotAwaitProof(proofTimeout)
+	svc.worker.awaitProof = oneShotAwaitProof(proofTimeouts)
 	return svc
 }
 
-// SetRelayProofTimeout gives each proof the relay loop waits for at most budget
-// (start --proof-timeout); a budget <= 0 keeps DefaultProofTimeout. Call it before
-// the services reach a relay loop: the worker it changes is not guarded. Not for
-// NewOneShot services, which wait through WaitProof.
-func (s *Services) SetRelayProofTimeout(budget time.Duration) {
-	s.worker.awaitProof = relayAwaitProof(budget)
+// SetRelayProofTimeouts gives each proof the relay loop waits for at most its
+// bucket's budget (start --proof-timeout); the zero value keeps the default table.
+// Call it before the services reach a relay loop: the worker it changes is not
+// guarded. Not for NewOneShot services, which wait through WaitProof.
+func (s *Services) SetRelayProofTimeouts(budgets ProofTimeouts) {
+	s.worker.awaitProof = relayAwaitProof(budgets)
 }
 
 // RecoveryState returns the durable recovery store wired for this source. It is
@@ -272,23 +275,23 @@ type evmTimeoutScanOptions struct {
 }
 
 // NewWorker is the relay-loop worker: it polls GetProof on the relay cadence and
-// gives each proof at most DefaultProofTimeout (see relayAwaitProof). start changes
-// the budget through Services.SetRelayProofTimeout.
+// gives each proof at most its bucket's default budget (see relayAwaitProof). start
+// changes the budgets through Services.SetRelayProofTimeouts.
 func NewWorker(txHandler TransactionHandler, prover Prover) *Worker {
 	return &Worker{
 		TxHandler:  txHandler,
 		Prover:     prover,
-		awaitProof: relayAwaitProof(defaultProofBudget),
+		awaitProof: relayAwaitProof(ProofTimeouts{}),
 	}
 }
 
 // NewOneShotWorker is the operator-command variant: it blocks through
 // WaitProof rather than inheriting the relay loop's polling cadence, and gives
-// each proof at most proofTimeout (see oneShotAwaitProof).
-func NewOneShotWorker(txHandler TransactionHandler, prover Prover, proofTimeout time.Duration) *Worker {
+// each proof at most its bucket's budget in proofTimeouts (see oneShotAwaitProof).
+func NewOneShotWorker(txHandler TransactionHandler, prover Prover, proofTimeouts ProofTimeouts) *Worker {
 	return &Worker{
 		TxHandler:  txHandler,
 		Prover:     prover,
-		awaitProof: oneShotAwaitProof(proofTimeout),
+		awaitProof: oneShotAwaitProof(proofTimeouts),
 	}
 }

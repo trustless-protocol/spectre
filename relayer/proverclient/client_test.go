@@ -111,6 +111,18 @@ func TestNew_MaxBucketIsTheLargestReportedBucket(t *testing.T) {
 	}
 }
 
+// BucketFor applies the prover's padding rule to the buckets it serves, whatever order
+// Info lists them in, so the relay picks the budget of the bucket that will be proved.
+// A gap in the served set (no 8 here) sends 5..16 signers to 16.
+func TestBucketFor_IsTheSmallestServedBucketThatFits(t *testing.T) {
+	c := newClient(t, &fakeProver{info: infoWith(16, 4, 32)})
+	for signers, want := range map[int]int{0: 4, 1: 4, 4: 4, 5: 16, 16: 16, 17: 32, 32: 32, 33: 0} {
+		if got := c.BucketFor(signers); got != want {
+			t.Errorf("BucketFor(%d) = %d, want %d", signers, got, want)
+		}
+	}
+}
+
 func TestNew_WaitsForAProverThatIsNotUpYet(t *testing.T) {
 	f := &fakeProver{info: func(n int) (*proverpb.InfoResponse, error) {
 		if n < 3 {

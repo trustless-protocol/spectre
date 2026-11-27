@@ -15,10 +15,13 @@ type proofClientFake struct {
 	submit func(int) (proverclient.ProofID, error)
 	get    func(int, proverclient.ProofID) (proverclient.ProofJob, error)
 	wait   func(context.Context, proverclient.ProofID) (proverclient.ProofResult, error)
+	// bucket is what BucketFor answers; 0 means 4.
+	bucket int
 
 	submitCalls int
 	getCalls    int
 	waitCalls   int
+	bucketAsked int // the signer count of the last BucketFor
 }
 
 func (f *proofClientFake) SubmitProof(context.Context, []proverclient.ValidatorSignature) (proverclient.ProofID, error) {
@@ -27,6 +30,14 @@ func (f *proofClientFake) SubmitProof(context.Context, []proverclient.ValidatorS
 }
 
 func (*proofClientFake) MaxBucket() int { return 4 }
+
+func (f *proofClientFake) BucketFor(signers int) int {
+	f.bucketAsked = signers
+	if f.bucket == 0 {
+		return 4
+	}
+	return f.bucket
+}
 
 func (f *proofClientFake) GetProof(_ context.Context, id proverclient.ProofID) (proverclient.ProofJob, error) {
 	f.getCalls++
@@ -201,7 +212,7 @@ func TestNewOneShotWorker_UsesWaitProof(t *testing.T) {
 			return proverclient.ProofResult{Bucket: 4}, nil
 		},
 	}
-	worker := NewOneShotWorker(nil, fake, time.Minute)
+	worker := NewOneShotWorker(nil, fake, ProofTimeouts{Other: time.Minute})
 	result, err := worker.generateProof(context.Background(), nil)
 	if err != nil || result.Bucket != 4 {
 		t.Fatalf("result=%+v err=%v", result, err)
@@ -278,7 +289,7 @@ func TestOneShotAwaitProof_GivesUpAfterTheBudget(t *testing.T) {
 		},
 	}
 	start := time.Now()
-	_, err := oneShotAwaitProof(100*time.Millisecond)(context.Background(), p, nil)
+	_, err := oneShotAwaitProof(ProofTimeouts{Other: 100 * time.Millisecond})(context.Background(), p, nil)
 	if !errors.Is(err, ErrProofTimeout) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want ErrProofTimeout wrapping context.DeadlineExceeded", err)
 	}
@@ -301,7 +312,7 @@ func TestOneShotAwaitProof_ACancelledCommandIsNotATimeout(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(50*time.Millisecond, cancel)
-	_, err := oneShotAwaitProof(time.Minute)(ctx, p, nil)
+	_, err := oneShotAwaitProof(ProofTimeouts{Other: time.Minute})(ctx, p, nil)
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrProofTimeout) {
 		t.Fatalf("err = %v, want context.Canceled and not ErrProofTimeout", err)
 	}
@@ -314,7 +325,7 @@ func TestOneShotAwaitProof_AProofWithinTheBudgetIsReturned(t *testing.T) {
 			return proverclient.ProofResult{Bucket: 4}, nil
 		},
 	}
-	result, err := oneShotAwaitProof(time.Minute)(context.Background(), p, nil)
+	result, err := oneShotAwaitProof(ProofTimeouts{Other: time.Minute})(context.Background(), p, nil)
 	if err != nil || result.Bucket != 4 {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -355,7 +366,7 @@ func TestRelayAwaitProof_GivesUpOnAStuckJob(t *testing.T) {
 		t.Run(string(status), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), proofBackstop)
 			defer cancel()
-			_, err := relayAwaitProof(50*time.Millisecond)(ctx, stuckJobProver(status), nil)
+			_, err := relayAwaitProof(ProofTimeouts{Other: 50 * time.Millisecond})(ctx, stuckJobProver(status), nil)
 			if !errors.Is(err, ErrProofTimeout) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("err = %v, want ErrProofTimeout wrapping context.DeadlineExceeded", err)
 			}
@@ -375,7 +386,7 @@ func TestRelayAwaitProof_GivesUpOnAStuckJob(t *testing.T) {
 func TestRelayAwaitProof_ShutdownIsNotATimeout(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(50*time.Millisecond, cancel)
-	_, err := relayAwaitProof(time.Minute)(ctx, stuckJobProver(proverclient.StatusProving), nil)
+	_, err := relayAwaitProof(ProofTimeouts{Other: time.Minute})(ctx, stuckJobProver(proverclient.StatusProving), nil)
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrProofTimeout) {
 		t.Fatalf("err = %v, want context.Canceled and not ErrProofTimeout", err)
 	}
@@ -388,7 +399,7 @@ func TestRelayAwaitProof_AProofWithinTheBudgetIsReturned(t *testing.T) {
 			return proverclient.ProofJob{Status: proverclient.StatusDone, Result: &proverclient.ProofResult{Bucket: 4}}, nil
 		},
 	}
-	result, err := relayAwaitProof(time.Minute)(context.Background(), p, nil)
+	result, err := relayAwaitProof(ProofTimeouts{Other: time.Minute})(context.Background(), p, nil)
 	if err != nil || result.Bucket != 4 {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -398,9 +409,9 @@ func TestRelayAwaitProof_AProofWithinTheBudgetIsReturned(t *testing.T) {
 // constructor added later, or a caller that forgets the setter, cannot bring the
 // unbounded wait back.
 func TestEveryRelayWorkerBoundsTheProofWait(t *testing.T) {
-	saved := defaultProofBudget
-	defaultProofBudget = 50 * time.Millisecond
-	t.Cleanup(func() { defaultProofBudget = saved })
+	saved := defaultProofTimeouts
+	defaultProofTimeouts = ProofTimeouts{Other: 50 * time.Millisecond}
+	t.Cleanup(func() { defaultProofTimeouts = saved })
 
 	p := stuckJobProver(proverclient.StatusProving)
 	pending, err := NewWithPendingState(nil, p, DefaultConfig(), t.TempDir())
@@ -408,9 +419,9 @@ func TestEveryRelayWorkerBoundsTheProofWait(t *testing.T) {
 		t.Fatalf("NewWithPendingState: %v", err)
 	}
 	unset := New(nil, p, DefaultConfig())
-	unset.SetRelayProofTimeout(0)
+	unset.SetRelayProofTimeouts(ProofTimeouts{})
 	set := New(nil, p, DefaultConfig())
-	set.SetRelayProofTimeout(30 * time.Millisecond)
+	set.SetRelayProofTimeouts(ProofTimeouts{Other: 30 * time.Millisecond})
 
 	for _, tc := range []struct {
 		name   string
@@ -421,13 +432,41 @@ func TestEveryRelayWorkerBoundsTheProofWait(t *testing.T) {
 		{"zero Worker", &Worker{Prover: p}, "50ms"},
 		{"New", New(nil, p, DefaultConfig()).worker, "50ms"},
 		{"NewWithPendingState", pending.worker, "50ms"},
-		{"SetRelayProofTimeout(0) keeps the default", unset.worker, "50ms"},
-		{"SetRelayProofTimeout", set.worker, "30ms"},
+		{"SetRelayProofTimeouts(zero) keeps the default", unset.worker, "50ms"},
+		{"SetRelayProofTimeouts", set.worker, "30ms"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := generateProofWithBackstop(t, tc.worker)
 			if !errors.Is(err, ErrProofTimeout) || !strings.Contains(err.Error(), tc.budget) {
 				t.Fatalf("err = %v, want ErrProofTimeout after %s", err, tc.budget)
+			}
+		})
+	}
+}
+
+// The wait takes the budget of the bucket the prover will pad these signatures to,
+// asked for with the real signer count, so a small bucket is not held to a large
+// bucket's budget or the other way round.
+func TestRelayAwaitProof_TakesTheBudgetOfTheProofsBucket(t *testing.T) {
+	budgets := ProofTimeouts{ByBucket: map[int]time.Duration{4: 20 * time.Millisecond, 16: 60 * time.Millisecond}, Other: time.Minute}
+	for _, tc := range []struct {
+		bucket int
+		want   string
+	}{
+		{4, "20ms, bucket 4"},
+		{16, "60ms, bucket 16"},
+	} {
+		t.Run(fmt.Sprint(tc.bucket), func(t *testing.T) {
+			p := stuckJobProver(proverclient.StatusProving)
+			p.bucket = tc.bucket
+			ctx, cancel := context.WithTimeout(context.Background(), proofBackstop)
+			defer cancel()
+			_, err := relayAwaitProof(budgets)(ctx, p, make([]proverclient.ValidatorSignature, 3))
+			if !errors.Is(err, ErrProofTimeout) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want ErrProofTimeout after %s", err, tc.want)
+			}
+			if p.bucketAsked != 3 {
+				t.Errorf("BucketFor asked for %d signers, want 3", p.bucketAsked)
 			}
 		})
 	}

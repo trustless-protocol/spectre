@@ -573,7 +573,7 @@ func TestBuildCosmosToEthSource(t *testing.T) {
 
 		t.Run("cosmos_to_l2", func(t *testing.T) {
 			_, _, cleanup, err := buildCosmosToL2Dest(
-				zap.NewNop(), c2e, services.BatchConfig{}, nil, nil, t.TempDir(), 0,
+				zap.NewNop(), c2e, services.BatchConfig{}, nil, nil, t.TempDir(), services.ProofTimeouts{},
 			)
 			requireFetchTimeoutRefusal(t, err, cleanup)
 		})

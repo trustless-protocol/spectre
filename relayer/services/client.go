@@ -48,7 +48,7 @@ type Worker struct {
 func (w *Worker) generateProof(ctx context.Context, sigs []proverclient.ValidatorSignature) (proverclient.ProofResult, error) {
 	await := w.awaitProof
 	if await == nil {
-		await = relayAwaitProof(defaultProofBudget)
+		await = relayAwaitProof(ProofTimeouts{})
 	}
 	return await(ctx, w.Prover, sigs)
 }
