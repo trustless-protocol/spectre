@@ -58,6 +58,15 @@ var ErrUnresolvedEVMNonce = errors.New("the outcome of an abandoned EVM nonce is
 // re-queued, never dropped.
 var ErrSpendCapExceeded = errors.New("operator spending cap exceeded")
 
+// ErrAtomicBatchOverBlockGas marks an atomic Cosmos batch -- a client update
+// and the packets proven against it -- that was NOT signed because its
+// simulated gas is more than a block holds, though within COSMOS_MAX_GAS.
+//
+// The same batch never fits, and its halves may: the update alone, and each
+// packet alone. Re-queued as transient, the batch was rebuilt and refused on
+// every flush (#606 P1-4); relay/batch.go attributes it instead.
+var ErrAtomicBatchOverBlockGas = errors.New("atomic batch needs more gas than a block holds")
+
 // ErrValidatorCacheRace marks an updateClient revert caused by the validator
 // cache changing after the relayer built a cached/delta update. Rebuilding the
 // update from fresh on-chain state, or retrying with the full validator set, can

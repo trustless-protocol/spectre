@@ -475,17 +475,16 @@ func TestClientHoldOnSimulationRejection(t *testing.T) {
 		}
 	})
 
-	// A Simulate rejection on an ACTIVE client is a real message failure: it keeps
-	// the transient re-queue it had, after one status query.
-	t.Run("active client keeps the transient re-queue", func(t *testing.T) {
+	// A Simulate rejection on an ACTIVE client is a message failure, not the
+	// client's: no hold. Where it goes from there is
+	// TestFoldedRefusalIsAttributed.
+	t.Run("active client is not held", func(t *testing.T) {
 		dst := &foldingStatusDest{foldingMockDest: foldingMockDest{enabled: true, foldErr: sdkSimulationRejection}, active: true, status: "Active"}
 		m := NewModule("eth->cosmos", "08-wasm-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
-		if rq := m.handleBatch(context.Background(), threePackets()); len(rq) != 3 {
-			t.Fatalf("want all 3 re-queued, got %v", rq)
-		}
-		if m.clientHold.Load() != nil || dst.statusCalls != 1 {
-			t.Fatalf("want no hold after exactly one status query, got held=%v statusCalls=%d",
+		m.handleBatch(context.Background(), threePackets())
+		if m.clientHold.Load() != nil || dst.statusCalls == 0 {
+			t.Fatalf("want no hold after a status query, got held=%v statusCalls=%d",
 				m.clientHold.Load() != nil, dst.statusCalls)
 		}
 	})
@@ -500,6 +499,158 @@ func TestClientHoldOnSimulationRejection(t *testing.T) {
 			t.Fatalf("a transport failure must not query or hold: statusCalls=%d", dst.statusCalls)
 		}
 	})
+}
+
+// poisonSimulationRejection is a folded Cosmos batch refused by Simulate because
+// one of its packets names a destination port the chain has no route for. Any
+// app can send such a packet through the real client (#606 P1-4). The SDK
+// reports it as sdk/6 like every Simulate refusal, so it names no message.
+var poisonSimulationRejection = fmt.Errorf("[SendCosmosTx] simulation failed; refusing to split atomic batch: %w",
+	&services.CosmosTxFailure{
+		Stage: services.CosmosStageSimulation, Code: 6, Codespace: "sdk",
+		Log: "rpc error: code = Unknown desc = recovered: no route for not-a-port: panic: unknown request",
+	})
+
+// transientPoisonFoldingDest is foldingStatusDest whose poison packets are
+// refused with a transient error when sent alone, the way a Cosmos CheckTx
+// refusal was classified before #606 P1-4.
+type transientPoisonFoldingDest struct {
+	foldingStatusDest
+	transientPoison map[string]bool
+}
+
+func (d *transientPoisonFoldingDest) RelayPackets(ctx context.Context, packets []chain.RelayPacket) (int, error) {
+	for _, p := range packets {
+		if d.transientPoison[string(p.Packet)] {
+			d.relayCalls++
+			return 0, &services.CosmosTxFailure{Stage: "CheckTx", Code: 3, Codespace: "channelv2", Log: "payload version cannot be empty"}
+		}
+	}
+	return d.foldingStatusDest.RelayPackets(ctx, packets)
+}
+
+// A folded Cosmos batch that Simulate refuses on an Active client used to be
+// re-queued whole: the same batch was refused again every flush, so one packet
+// held its batch-mates and the client update until it timed out (#606 P1-4). It
+// now goes to the attribution the permanent path already had: the update alone,
+// then every packet alone, and only a packet's own failure counts against it.
+// A folded batch whose simulated gas no block holds goes the same way.
+func TestFoldedRefusalIsAttributed(t *testing.T) {
+	activeFolding := func() foldingStatusDest {
+		return foldingStatusDest{
+			foldingMockDest: foldingMockDest{enabled: true, foldErr: poisonSimulationRejection},
+			active:          true, status: "Active",
+		}
+	}
+
+	t.Run("the update lands alone, the batch-mates are delivered, the poison drops", func(t *testing.T) {
+		dst := &foldingStatusDest{}
+		*dst = activeFolding()
+		dst.poison = map[string]bool{"b": true}
+		m, _ := newLedgerModule(t, &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		var rq []int
+		out := captureLog(func() { rq = m.handleBatch(context.Background(), threePackets()) })
+
+		if len(rq) != 0 {
+			t.Fatalf("nothing should be re-queued, got %v\n%s", rq, out)
+		}
+		if dst.foldCalls != 1 || len(dst.updates) != 1 {
+			t.Fatalf("want one folded attempt then the update alone, got foldCalls=%d updates=%d", dst.foldCalls, len(dst.updates))
+		}
+		if got := relayedSeqs(dst.relayed); got != "1,3" {
+			t.Fatalf("the batch-mates must be delivered, relayed %q", got)
+		}
+		drops := m.dropped.Snapshot()
+		if len(drops) != 1 || drops[0].Sequence != 2 {
+			t.Fatalf("only the poison may be dropped, ledger %+v", drops)
+		}
+		if m.clientHold.Load() != nil {
+			t.Fatal("an Active client must not be held")
+		}
+	})
+
+	// The halves of a batch no block holds may each fit: the update alone, then
+	// every packet alone, and nothing is dropped.
+	t.Run("a folded batch over the block gas limit is sent in parts", func(t *testing.T) {
+		dst := &foldingStatusDest{}
+		*dst = activeFolding()
+		dst.foldErr = fmt.Errorf("[SendCosmosTx] simulated gas 30000000 exceeds max block gas 20000000; refusing to split atomic batch: %w",
+			services.ErrAtomicBatchOverBlockGas)
+		m, _ := newLedgerModule(t, &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		rq := m.handleBatch(context.Background(), threePackets())
+
+		if len(rq) != 0 || len(dst.updates) != 1 {
+			t.Fatalf("want nothing re-queued after the update alone, got rq=%v updates=%d", rq, len(dst.updates))
+		}
+		if got := relayedSeqs(dst.relayed); got != "1,2,3" {
+			t.Fatalf("every packet must be delivered on its own, relayed %q", got)
+		}
+		if len(m.dropped.Snapshot()) != 0 {
+			t.Fatal("nothing may be dropped")
+		}
+	})
+
+	// The poison's own failure decides what happens to it, and to nothing else:
+	// a transient one keeps it queued, alone.
+	t.Run("a poison refused transiently stays queued alone", func(t *testing.T) {
+		dst := &transientPoisonFoldingDest{foldingStatusDest: activeFolding(), transientPoison: map[string]bool{"b": true}}
+		m, _ := newLedgerModule(t, &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		rq := m.handleBatch(context.Background(), threePackets())
+
+		if len(rq) != 1 || rq[0] != 1 {
+			t.Fatalf("want only the poison (index 1) re-queued, got %v", rq)
+		}
+		if got := relayedSeqs(dst.relayed); got != "1,3" {
+			t.Fatalf("the batch-mates must be delivered, relayed %q", got)
+		}
+		if len(m.dropped.Snapshot()) != 0 {
+			t.Fatal("a transient failure must not drop")
+		}
+	})
+
+	// The refusal named nothing, so an update that fails alone proves nothing
+	// about any packet: all kept, none dropped.
+	t.Run("an update refused alone keeps every packet", func(t *testing.T) {
+		dst := &foldingStatusDest{}
+		*dst = activeFolding()
+		dst.updateErr = errors.New("update refused")
+		m, _ := newLedgerModule(t, &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		rq := m.handleBatch(context.Background(), threePackets())
+
+		if len(rq) != 3 {
+			t.Fatalf("want all 3 kept, got %v", rq)
+		}
+		if dst.relayCalls != 0 || len(m.dropped.Snapshot()) != 0 {
+			t.Fatalf("no packet may be sent or dropped on the update's failure: relayCalls=%d drops=%d",
+				dst.relayCalls, len(m.dropped.Snapshot()))
+		}
+	})
+
+	// A packets-only send never returns a Simulate refusal: the transaction
+	// handler splits a refused batch itself. The rule is for folded sends only.
+	t.Run("no folded update, no attribution", func(t *testing.T) {
+		dst := &statusDest{mockDest: mockDest{relayErr: poisonSimulationRejection}, active: true, status: "Active"}
+		m := NewModule("eth->cosmos", "08-wasm-0", &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		if rq := m.handleBatch(context.Background(), threePackets()); len(rq) != 3 {
+			t.Fatalf("want all 3 re-queued, got %v", rq)
+		}
+		if dst.relayCalls != 1 {
+			t.Fatalf("an unfolded refusal must not be isolated: %d RelayPackets calls", dst.relayCalls)
+		}
+	})
+}
+
+func relayedSeqs(packets []chain.RelayPacket) string {
+	seqs := make([]string, 0, len(packets))
+	for _, p := range packets {
+		seqs = append(seqs, fmt.Sprint(p.Sequence))
+	}
+	return strings.Join(seqs, ",")
 }
 
 // forgedFrozenRevert is what the EVM pre-flight returns when a message reverts

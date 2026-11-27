@@ -243,3 +243,32 @@ func TestClientUpdateHoldIsProbedAndLifted(t *testing.T) {
 		t.Fatalf("an accepted update must lift the hold: hold=%s probeAt=%v\n%s", m.updateBackoff, m.updateProbeAt, out)
 	}
 }
+
+// A client-update hold refuses every batch the same way, so the packet flush
+// stops at the first one, as it does for the other holds (#606 P1-5).
+func TestClientUpdateHoldEndsTheFlushPass(t *testing.T) {
+	t.Run("already held", func(t *testing.T) {
+		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 100}, candidate: backlog(1, 15, 40)}
+		dst := &batchRecordingDest{}
+		m := NewModule("cosmos->eth", "client-0", src, dst, &mockBuilder{}, WithPacketFlush(0, 5))
+		m.updateBackoff = time.Minute
+		m.updateProbeAt = time.Now().Add(time.Hour)
+
+		out := captureLog(func() { m.flushOnce(context.Background(), src) })
+		if len(dst.sizes) != 0 || !strings.Contains(out, "batch 1 of 3 stalled") {
+			t.Fatalf("a held direction must end the pass at the first batch: submissions %v\n%s", dst.sizes, out)
+		}
+	})
+
+	t.Run("refused during the pass", func(t *testing.T) {
+		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 100}, candidate: backlog(1, 15, 40)}
+		dst := &batchRecordingDest{mockDest: mockDest{updateErr: updateRefusal}}
+		m := NewModule("cosmos->eth", "client-0", src, dst, &mockBuilder{}, WithPacketFlush(0, 5))
+
+		out := captureLog(func() { m.flushOnce(context.Background(), src) })
+		if dst.updateCalls != 1 || len(dst.sizes) != 0 || !strings.Contains(out, "batch 1 of 3 stalled") {
+			t.Fatalf("a refused update must end the pass at the first batch: %d update(s), submissions %v\n%s",
+				dst.updateCalls, dst.sizes, out)
+		}
+	})
+}
