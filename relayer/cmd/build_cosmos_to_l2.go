@@ -217,7 +217,7 @@ func runCosmosToL2Engine(ctx context.Context, svc *services.Services, deps servi
 		// sends and the acknowledgements it wrote for L2 sends; it was wired on
 		// the cosmos->eth leg alone, and this leg is the same source pointed at
 		// the L2.
-		relay.WithPacketFlush(0),
+		relay.WithPacketFlush(0, int(deps.Config.BatchConfig.BatchSize)),
 	}
 	if timeoutRecovery != nil {
 		recovery := *timeoutRecovery

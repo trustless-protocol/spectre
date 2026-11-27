@@ -211,11 +211,18 @@ func WithDropLedger(ledger *services.DropLedger) Option {
 // interval <= 0 falls back to defaultFlushInterval. It is minutes, not seconds:
 // every pass is real queries against both chains, and because it finds packets
 // at any age there is nothing to gain from running it often.
-func WithPacketFlush(interval time.Duration) Option {
+//
+// batchSize is how many packets one flush transaction carries: the config's
+// `batch.batch_size`, the size the live batch builder already sends. A pass can
+// list hundreds of packets after an outage, and handing them all to one
+// submission built one multicall the size of the backlog (#606 P1-5). <= 0 falls
+// back to services.DefaultBatchSize.
+func WithPacketFlush(interval time.Duration, batchSize int) Option {
 	return func(m *Module) {
 		if interval <= 0 {
 			interval = defaultFlushInterval
 		}
 		m.flushInterval = interval
+		m.flushBatchSize = batchSize
 	}
 }

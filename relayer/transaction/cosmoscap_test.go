@@ -395,6 +395,11 @@ func TestCosmosAtomicBatch_BlockGasCeiling(t *testing.T) {
 		if err == nil || errors.Is(err, services.ErrSpendCapExceeded) {
 			t.Fatalf("err = %v, want a refusal that is not a spending cap", err)
 		}
+		// The relay module attributes it by this sentinel; untyped, the batch was
+		// re-queued whole every flush (#606 P1-4).
+		if !errors.Is(err, services.ErrAtomicBatchOverBlockGas) {
+			t.Fatalf("err = %v, want ErrAtomicBatchOverBlockGas", err)
+		}
 		if mock.broadcasts != 0 {
 			t.Fatalf("broadcast %d transaction(s), want 0: no block can hold it", mock.broadcasts)
 		}
