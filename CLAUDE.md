@@ -41,7 +41,7 @@ forge test --match-contract EncodeTest -vvv  # Encoding cross-validation
 ./scripts/local/run_eth_node.sh            # 1. Ethereum testnet via Kurtosis (node only)
 ./scripts/local/deploy_eth_contracts.sh    # 2. Deploy the contracts + patch relayer/config.json (after the beacon finalizes)
 ./scripts/local/run_cosmos_node.sh         # 3. Local Cosmos node
-./scripts/local/wasm.sh                    # 4. Submit ETH light client WASM via governance
+./scripts/local/wasm.sh                    # 4. Submit the ETH light client WASM built by `just build-cw-ics08-wasm-eth` via governance
 ```
 
 **Prerequisites**: `bun` (never npm/yarn), `just`, Foundry, Go (the version in `relayer/go.mod`), and a spectre-prover checkout for the prover artifacts and `proverd`. E2E also needs Docker + Kurtosis.
