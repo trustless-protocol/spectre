@@ -158,6 +158,13 @@ type Module struct {
 	spendProbeAt time.Time
 	spendBackoff time.Duration
 
+	// updateProbeAt is when a client update may be built again after the
+	// destination refused one deterministically, and updateBackoff is the
+	// interval that produced it. Both zero while updates land. Guarded by
+	// batchMu. See update_hold.go.
+	updateProbeAt time.Time
+	updateBackoff time.Duration
+
 	// clientInactive is set while the destination's light client refuses every
 	// message (frozen, or on Cosmos otherwise not Active); clientProbeAt and
 	// clientBackoff space the re-checks the same way the source hold does. All

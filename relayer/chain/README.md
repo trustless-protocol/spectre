@@ -163,9 +163,10 @@ The generic module provides these reliability properties:
   doubling, cap 6 h; cleared on delivery or settlement; listed by `relayer status`.
   The timeout scanner refunds a dropped send if it expires. Because a multicall is atomic, a
   permanent BATCH failure retries each packet individually (`relayIsolated`), so a
-  poison packet drops alone while its valid siblings still relay. Two cases are
+  poison packet drops alone while its valid siblings still relay. Three cases are
   never dropped: a destination client that is not active holds the direction and
-  keeps the packets queued, and an unresolved EVM nonce leaves them in the pending
+  keeps the packets queued, a refused client update holds it the same way
+  (`relay/update_hold.go`), and an unresolved EVM nonce leaves them in the pending
   tracker to settle on their acknowledgement or time out.
 - **Timeout submission has a retry budget and a dead-letter set**
   (`services/pending.go`, `services/timeout_retry.go`). Only a deterministic revert is

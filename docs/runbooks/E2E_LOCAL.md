@@ -1016,7 +1016,9 @@ devnet values; set your own for a public chain.
   delivery or settlement; a send also once its source commitment is gone (timeout
   refund). `relayer status` lists held packets under `ATTENTION`.
 - **Pre-flight.** Every EVM packet tx (`recvPacket`, `ackPacket`, `timeoutPacket`,
-  multicall) runs as an `eth_call` first; a revert there spends no gas.
+  multicall) and client update (`updateApplicationState`, `updateConsensusState`)
+  runs as an `eth_call` first; a revert there spends no gas. A refused client update
+  holds the path: 1 min, doubling to 15 min; lifted when an update lands.
 - **Chain id.** An EVM endpoint is held to the chain id it first reported, and under
   `start` to a chain the process locked. Another answer: nothing signed.
 - **L2 frontier.** `RelayableHeight` is the threshold-th highest attestor answer,
@@ -1090,7 +1092,7 @@ profile). See the `ProofVerificationFailed()` row in the L2 [Failure modes](#fai
 | `not signed: operator spending cap exceeded` | Fee or gas above a [spending cap](#spending-caps). `WARN ... atomic batch`: an update + packets tx, resent apart; nothing to do. `ERROR`: raise the cap, or wait for fees to fall; packets stay queued, path retried after 1 min, doubling to 15 min. |
 | `failed to reach prover: prover at <addr> did not answer` at startup | Nothing serves the prover API at `PROVER_ADDR`: start `./scripts/local/run_prover.sh`, or fix the address (`host:port`, no `http://`). |
 | `malformed proof: commitments has 2 elements, want 4` | The prover predates the two-commitment circuit. Update spectre-prover, regenerate the artifacts, and redeploy the verifier. |
-| `would revert ... not broadcast, no gas spent` | The pre-flight `eth_call` reverts. The packet is held after the drop; `relayer status` lists it. |
+| `would revert ... not broadcast, no gas spent` | The pre-flight `eth_call` reverts. A packet is held after the drop; `relayer status` lists it. A client update holds the path; with `ProofVerificationFailed()`, the prover's keys do not match the deployed verifier. |
 | `endpoint reported chain id X but this process signs for Y` | The EVM RPC now answers another chain. Fix the RPC; nothing is signed meanwhile. |
 | `signer lock: ... is owned by uid N` / `has mode` / `is a symlink` | Someone else created or opened `/tmp/spectre-relayer-<uid>`. Remove it (as its owner or root). |
 | `beacon api unavailable at ...:59717` | The `eth-to-cosmos` module still has the example's beacon URL. Point `eth_beacon_api_url` at this run's `ETH_BEACON_API` (from `attestor.env`). |

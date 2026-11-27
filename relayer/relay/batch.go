@@ -158,7 +158,8 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 	//
 	// The destination-client hold works the same way: a frozen client rejects
 	// everything, so nothing is proven or submitted until it is active again. So
-	// does the spending-cap hold (spend_hold.go).
+	// do the spending-cap hold (spend_hold.go) and the client-update hold
+	// (update_hold.go).
 	if m.clientHeldOff(ctx, time.Now()) {
 		m.lastWait = waitLogState{}
 		return nonSettledIndices(skippedSettled)
@@ -168,6 +169,10 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		return nonSettledIndices(skippedSettled)
 	}
 	if m.spendHeldOff(time.Now()) {
+		m.lastWait = waitLogState{}
+		return nonSettledIndices(skippedSettled)
+	}
+	if m.updateHeldOff(time.Now()) {
 		m.lastWait = waitLogState{}
 		return nonSettledIndices(skippedSettled)
 	}
@@ -251,11 +256,16 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if m.holdIfClientInactive(ctx, err) {
 			return append(requeue, provableIdx...)
 		}
+		if m.holdIfUpdateRefused(err, fmt.Sprintf("client update to height %d", relayable)) {
+			return append(requeue, provableIdx...)
+		}
 		m.noteSourceFailure(err, fmt.Sprintf("update client to height %d", relayable))
 		return append(requeue, provableIdx...)
 	}
 	if foldPlan != nil {
 		defer foldPlan.release()
+	} else {
+		m.noteUpdateAccepted() // the client already covers proofHeight
 	}
 
 	// Build proofs per packet. A proof-build failure is transient and per-packet:
@@ -432,6 +442,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 			m.lastHeight = foldPlan.update.Height // foldPlan still holds m.mu
 			m.recordClientUpdate(foldPlan.update)
 			foldPlan.release()
+			m.noteUpdateAccepted()
 		} else if errors.Is(err, services.ErrSpendCapExceeded) {
 			if !m.sendUpdateApart(ctx, foldPlan, len(packets)) {
 				return append(requeue, relayedIdx...)
@@ -575,6 +586,10 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 			if m.holdIfClientInactive(ctx, updateErr) {
 				return append(requeue, relayedIdx...)
 			}
+			if m.holdIfUpdateRefused(updateErr, fmt.Sprintf("the folded client update at height %d (sent on its own after "+
+				"the folded transaction failed: %v)", foldPlan.update.Height, err)) {
+				return append(requeue, relayedIdx...)
+			}
 			log.Printf("ERROR [%s Relay][ATTENTION] the folded client update at height %d was refused on its own (%v); "+
 				"holding %d packet(s) rather than attributing that to them (folded failure: %v)",
 				m.name, foldPlan.update.Height, updateErr, len(packets), err)
@@ -594,6 +609,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		m.lastHeight = foldPlan.update.Height
 		m.recordClientUpdate(foldPlan.update)
 		foldPlan.release()
+		m.noteUpdateAccepted()
 		log.Printf("WARN [%s Relay] folded transaction at height %d failed (%v) but its client update landed alone; relaying %d packet(s) on their own",
 			m.name, proofHeight, err, len(packets))
 		return append(requeue, m.relayIsolated(ctx, packets, relayedIdx)...)
@@ -647,11 +663,15 @@ func (m *Module) submitFoldedUpdateAlone(ctx context.Context, foldPlan *foldedUp
 		if m.holdIfClientInactive(ctx, err) {
 			return
 		}
+		if m.holdIfUpdateRefused(err, fmt.Sprintf("client update (no relayable packets) to height %d", foldPlan.update.Height)) {
+			return
+		}
 		log.Printf("WARN [%s Relay] client update (no relayable packets) to height %d: %v",
 			m.name, foldPlan.update.Height, err)
 		return
 	}
 	m.noteSpendAllowed()
+	m.noteUpdateAccepted()
 	m.lastHeight = foldPlan.update.Height // foldPlan still holds m.mu
 	m.recordClientUpdate(foldPlan.update)
 	foldPlan.release()
@@ -675,7 +695,7 @@ func (m *Module) sendUpdateApart(ctx context.Context, foldPlan *foldedUpdatePlan
 	if err != nil {
 		foldPlan.release()
 		what := fmt.Sprintf("client update at height %d, sent apart from %d packet(s)", foldPlan.update.Height, packets)
-		if !m.holdIfSpendCapped(err, what) && !m.holdIfClientInactive(ctx, err) {
+		if !m.holdIfSpendCapped(err, what) && !m.holdIfClientInactive(ctx, err) && !m.holdIfUpdateRefused(err, what) {
 			log.Printf("WARN [%s Relay] %s: %v; re-queued", m.name, what, err)
 		}
 		return false
@@ -683,6 +703,7 @@ func (m *Module) sendUpdateApart(ctx context.Context, foldPlan *foldedUpdatePlan
 	m.lastHeight = foldPlan.update.Height // foldPlan still holds m.mu
 	m.recordClientUpdate(foldPlan.update)
 	foldPlan.release()
+	m.noteUpdateAccepted()
 	log.Printf("[%s Relay] the spending cap refused update + %d packet(s) as one transaction; the update landed alone at height %d, sending the packets",
 		m.name, packets, foldPlan.update.Height)
 	return true
