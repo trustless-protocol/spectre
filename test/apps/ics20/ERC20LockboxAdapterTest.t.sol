@@ -70,6 +70,12 @@ contract BoundEscrow {
 }
 
 contract ERC20LockboxAdapterTest is Test {
+    enum Settlement {
+        SuccessAck,
+        ErrorAck,
+        Timeout
+    }
+
     ICS20Transfer public ics20Transfer;
     ERC20LockboxAdapter public adapter;
     FixedSupplyERC20 public underlying;
@@ -626,12 +632,16 @@ contract ERC20LockboxAdapterTest is Test {
         assertEq(underlying.balanceOf(receiver), 100e6 * SCALE, "receiver should be paid up to the limit");
     }
 
-    function test_success_errorAckRestoresExactRateLimitCredit() public {
-        _assertRefundRestoresRateLimitCredit(false);
+    function test_success_errorAckRestoresNoRateLimitUsage() public {
+        _assertRateLimitUsageAfterSettlement(Settlement.ErrorAck);
     }
 
-    function test_success_timeoutRestoresExactRateLimitCredit() public {
-        _assertRefundRestoresRateLimitCredit(true);
+    function test_success_timeoutRestoresNoRateLimitUsage() public {
+        _assertRateLimitUsageAfterSettlement(Settlement.Timeout);
+    }
+
+    function test_success_successAckCreditsRateLimitUsage() public {
+        _assertRateLimitUsageAfterSettlement(Settlement.SuccessAck);
     }
 
     // ==================== helpers ====================
@@ -690,11 +700,17 @@ contract ERC20LockboxAdapterTest is Test {
         adapter.addEscrow(newEscrow);
     }
 
-    function _assertRefundRestoresRateLimitCredit(bool timeout) private {
+    /// @notice A send back to Cosmos frees rate-limit capacity only on a success acknowledgement; a refund restores
+    /// nothing, because the deposit never reduced usage.
+    function _assertRateLimitUsageAfterSettlement(Settlement settlement) private {
         uint256 receivedAmount = 500e6;
         uint256 sentAmount = 200e6;
         uint64 sequence = 11;
-        address user = makeAddr(timeout ? "timeoutRateUser" : "ackRateUser");
+        address user = makeAddr(
+            settlement == Settlement.Timeout
+                ? "timeoutRateUser"
+                : settlement == Settlement.ErrorAck ? "ackRateUser" : "successRateUser"
+        );
 
         accessManager.grantRole(IBCRolesLib.RATE_LIMITER_ROLE, address(this), 0);
         Escrow(escrow).setRateLimit(address(adapter), 1000e6);
@@ -705,10 +721,10 @@ contract ERC20LockboxAdapterTest is Test {
 
         _sendVia(user, sentAmount, CLIENT, sequence);
         assertEq(
-            Escrow(escrow).getDailyUsage(address(adapter)), receivedAmount - sentAmount, "send must remove exact usage"
+            Escrow(escrow).getDailyUsage(address(adapter)), receivedAmount, "a pending send must not free capacity"
         );
 
-        if (timeout) {
+        if (settlement == Settlement.Timeout) {
             vm.prank(ics26);
             ics20Transfer.onTimeoutPacket(
                 IIBCAppCallbacks.OnTimeoutPacketCallback({
@@ -727,15 +743,27 @@ contract ERC20LockboxAdapterTest is Test {
                     destinationClient: COUNTERPARTY,
                     sequence: sequence,
                     payload: _sendPayload(user, sentAmount),
-                    acknowledgement: ICS24Host.UNIVERSAL_ERROR_ACK,
+                    acknowledgement: settlement == Settlement.SuccessAck
+                        ? ICS20Lib.SUCCESSFUL_ACKNOWLEDGEMENT_JSON
+                        : ICS24Host.UNIVERSAL_ERROR_ACK,
                     relayer: makeAddr("ackRateRelayer")
                 })
             );
         }
 
-        assertEq(Escrow(escrow).getDailyUsage(address(adapter)), receivedAmount, "refund usage mismatch");
-        assertEq(underlying.balanceOf(user), receivedAmount * SCALE, "refund underlying mismatch");
-        assertEq(adapter.reserve(), INITIAL_RESERVE - receivedAmount * SCALE, "refund reserve mismatch");
+        if (settlement == Settlement.SuccessAck) {
+            assertEq(
+                Escrow(escrow).getDailyUsage(address(adapter)),
+                receivedAmount - sentAmount,
+                "a success ack must credit the delivered amount"
+            );
+            assertEq(underlying.balanceOf(user), (receivedAmount - sentAmount) * SCALE, "sender underlying mismatch");
+            assertEq(adapter.reserve(), INITIAL_RESERVE - (receivedAmount - sentAmount) * SCALE, "reserve mismatch");
+        } else {
+            assertEq(Escrow(escrow).getDailyUsage(address(adapter)), receivedAmount, "a refund must not change usage");
+            assertEq(underlying.balanceOf(user), receivedAmount * SCALE, "refund underlying mismatch");
+            assertEq(adapter.reserve(), INITIAL_RESERVE - receivedAmount * SCALE, "refund reserve mismatch");
+        }
     }
 
     /// @notice The payload ICS20Transfer produces when the adapter denom leaves Ethereum.

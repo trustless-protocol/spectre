@@ -60,7 +60,8 @@ contract ICS20Transfer is
     /// @param _permit2 The permit2 contract. Immutable.
     /// @param _requirePrecreatedEscrows Whether packet processing may create a new escrow.
     /// @param _activeEscrows Whether a pre-created escrow may process packets after the launch gate is enabled.
-    /// @param _refundRateLimitCredits The rate-limit usage removed by each pending outgoing packet.
+    /// @param _refundRateLimitCredits The rate-limit usage removed at send by each outgoing packet sent before usage
+    /// was credited on a success acknowledgement instead. No longer written: it drains as those packets settle.
     /// @custom:storage-location erc7201:ibc.storage.ICS20Transfer
     struct ICS20TransferStorage {
         mapping(string clientId => IEscrow escrow) _escrows;
@@ -226,9 +227,8 @@ contract ICS20Transfer is
         // transfer the tokens to us (requires the allowance to be set)
         IEscrow escrow = _getOrCreateEscrow(msg_.sourceClient);
         _transferFrom(_msgSender(), address(escrow), msg_.denom, msg_.amount);
-        uint256 usageRemoved = escrow.recvCallback(msg_.denom, _msgSender(), msg_.amount);
 
-        return _sendTransferFromEscrowWithSender(msg_, address(escrow), _msgSender(), usageRemoved);
+        return _sendTransferFromEscrowWithSender(msg_, address(escrow), _msgSender());
     }
 
     /// @inheritdoc IICS20Transfer
@@ -265,9 +265,8 @@ contract ICS20Transfer is
             endingBalance > startingBalance && endingBalance == expectedBalance,
             ICS20UnexpectedERC20Balance(expectedBalance, endingBalance)
         );
-        uint256 usageRemoved = escrow.recvCallback(msg_.denom, _msgSender(), msg_.amount);
 
-        return _sendTransferFromEscrowWithSender(msg_, address(escrow), _msgSender(), usageRemoved);
+        return _sendTransferFromEscrowWithSender(msg_, address(escrow), _msgSender());
     }
 
     /// @inheritdoc IICS20TransferAccessControlled
@@ -290,9 +289,8 @@ contract ICS20Transfer is
         // transfer the tokens to us (requires the allowance to be set)
         IEscrow escrow = _getOrCreateEscrow(msg_.sourceClient);
         _transferFrom(_msgSender(), address(escrow), msg_.denom, msg_.amount);
-        uint256 usageRemoved = escrow.recvCallback(msg_.denom, _msgSender(), msg_.amount);
 
-        return _sendTransferFromEscrowWithSender(msg_, address(escrow), sender, usageRemoved);
+        return _sendTransferFromEscrowWithSender(msg_, address(escrow), sender);
     }
 
     /// @notice Send a transfer after the funds have been transferred to escrow
@@ -300,13 +298,14 @@ contract ICS20Transfer is
     /// @param escrow The address of the escrow contract
     /// @param sender The address of the sender, used to refund the tokens if the packet fails
     /// @return sequence The sequence number of the packet created
+    /// @dev The deposit does not reduce the escrow's rate-limit usage here: a refund could still hand it back after
+    /// the freed capacity paid out a receive. `_creditDeliveredTransfer` credits it once the deposit is final.
     // NOTE: We disable reentrancy for public functions.
     // slither-disable-next-line reentrancy-no-eth
     function _sendTransferFromEscrowWithSender(
         IICS20TransferMsgs.SendTransferMsg calldata msg_,
         address escrow,
-        address sender,
-        uint256 usageRemoved
+        address sender
     )
         private
         returns (uint64)
@@ -335,7 +334,7 @@ contract ICS20Transfer is
             memo: msg_.memo
         });
 
-        uint64 sequence = _getICS26Router()
+        return _getICS26Router()
             .sendPacket(
                 IICS26RouterMsgs.MsgSendPacket({
                     sourceClient: msg_.sourceClient,
@@ -349,9 +348,6 @@ contract ICS20Transfer is
                     })
                 })
             );
-
-        _getICS20TransferStorage()._refundRateLimitCredits[msg_.sourceClient][sequence] = usageRemoved;
-        return sequence;
     }
 
     /// @inheritdoc IICS20TransferAccessControlled
@@ -491,8 +487,8 @@ contract ICS20Transfer is
             (, address sender) = _refundTokens(msg_.payload.sourcePort, msg_.sourceClient, msg_.sequence, packetData);
             IBCSenderCallbacksLib.ackPacketCallback(sender, false, msg_);
         } else {
-            _consumeRefundRateLimitCredit(msg_.sourceClient, msg_.sequence);
             address sender = ICS20Lib.mustHexStringToAddress(packetData.sender);
+            _creditDeliveredTransfer(msg_.payload.sourcePort, msg_.sourceClient, msg_.sequence, packetData, sender);
             IBCSenderCallbacksLib.ackPacketCallback(sender, true, msg_);
         }
     }
@@ -525,32 +521,79 @@ contract ICS20Transfer is
         require(address(escrow) != address(0), IICS20Errors.ICS20EscrowNotFound(sourceClient));
 
         address refundee = ICS20Lib.mustHexStringToAddress(packetData.sender);
-        address erc20Address;
-
-        // if the denom is prefixed by the port and channel on which we are sending
-        // the token, then we must be returning the token back to the chain they originated from
-        bytes memory prefix = ICS20Lib.getDenomPrefix(sourcePort, sourceClient);
-        bool isDestSource = ICS20Lib.hasDenomPrefix(bytes(packetData.denom), prefix);
-        if (isDestSource) {
-            // receiving chain is source of the token, so we've received and mapped this token before
-            erc20Address = address($._ibcERC20Contracts[packetData.denom]);
-            require(erc20Address != address(0), ICS20DenomNotFound(packetData.denom));
-            // if the token was returning to source, it was burned on send, so we mint it back now
+        (address erc20Address, bool burnedOnSend) = _sentToken(sourcePort, sourceClient, packetData.denom);
+        if (burnedOnSend) {
+            // the token was returning to source, so it was burned on send: mint it back now
             IMintableAndBurnable(erc20Address).mint(address(escrow), packetData.amount);
-        } else {
-            // the receiving chain is not the source of the token, so the token is either a native token
-            // or we are a middle chain and the token was minted (and mapped) here.
-            erc20Address = address($._ibcERC20Contracts[packetData.denom]);
-            if (erc20Address == address(0)) {
-                // the token is not mapped, so the token must be native
-                erc20Address = ICS20Lib.mustHexStringToAddress(packetData.denom);
-                require(erc20Address != address(0), ICS20DenomNotFound(packetData.denom));
-            }
         }
 
+        // Non-zero only for a packet sent before deposits were credited on a success acknowledgement. Any other
+        // deposit never reduced usage, so its refund restores none.
         uint256 usageRemoved = _consumeRefundRateLimitCredit(sourceClient, sequence);
         escrow.sendRefund(IERC20(erc20Address), refundee, packetData.amount, usageRemoved);
         return (erc20Address, refundee);
+    }
+
+    /// @notice Credits a delivered transfer to its escrow's rate limit, so the deposit offsets receives
+    /// @dev A success acknowledgement is the first point where the deposit is final: until then a refund can hand it
+    /// back. Crediting it at send let the freed capacity pay out a receive before that refund, which repeated drains
+    /// the escrow past its limit. A packet sent before this rule already reduced usage at send and still holds that
+    /// credit: consuming it is all that is left to do.
+    /// @param sourcePort The source port of the packet
+    /// @param sourceClient The source client of the packet
+    /// @param sequence The sequence of the packet
+    /// @param packetData The packet data
+    /// @param sender The sender of the packet
+    function _creditDeliveredTransfer(
+        string calldata sourcePort,
+        string calldata sourceClient,
+        uint64 sequence,
+        IICS20TransferMsgs.FungibleTokenPacketData memory packetData,
+        address sender
+    )
+        private
+    {
+        if (_consumeRefundRateLimitCredit(sourceClient, sequence) != 0) {
+            return;
+        }
+
+        IEscrow escrow = _getICS20TransferStorage()._escrows[sourceClient];
+        // Every send goes through the client's escrow, so it exists. Skipping a credit only tightens the limit,
+        // whereas a revert would leave the acknowledgement undeliverable over bookkeeping.
+        if (address(escrow) == address(0)) {
+            return;
+        }
+        (address erc20Address,) = _sentToken(sourcePort, sourceClient, packetData.denom);
+        // slither-disable-next-line unused-return
+        escrow.recvCallback(erc20Address, sender, packetData.amount);
+    }
+
+    /// @notice Resolves the token an outgoing packet carried
+    /// @param sourcePort The source port of the packet
+    /// @param sourceClient The source client of the packet
+    /// @param denom The denom of the packet data
+    /// @return erc20Address The token that left the sender
+    /// @return burnedOnSend Whether the token was returning to its source, and was therefore burned on send
+    function _sentToken(
+        string calldata sourcePort,
+        string calldata sourceClient,
+        string memory denom
+    )
+        private
+        view
+        returns (address erc20Address, bool burnedOnSend)
+    {
+        // if the denom is prefixed by the port and channel on which we are sending
+        // the token, then we must be returning the token back to the chain they originated from
+        burnedOnSend = ICS20Lib.hasDenomPrefix(bytes(denom), ICS20Lib.getDenomPrefix(sourcePort, sourceClient));
+        // if the receiving chain is the source, we've received and mapped this token before. Otherwise the token is
+        // either a native token or we are a middle chain and the token was minted (and mapped) here.
+        erc20Address = address(_getICS20TransferStorage()._ibcERC20Contracts[denom]);
+        if (erc20Address == address(0) && !burnedOnSend) {
+            // the token is not mapped, so the token must be native
+            erc20Address = ICS20Lib.mustHexStringToAddress(denom);
+        }
+        require(erc20Address != address(0), ICS20DenomNotFound(denom));
     }
 
     /// @notice Consumes the rate-limit credit associated with a packet.

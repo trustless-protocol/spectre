@@ -353,7 +353,7 @@ forge test --match-contract ERC20LockboxAdapterTest -vvv
 ```
 
 Tests cover both directions, decimal scaling, refunds on error-ack and timeout, reserve
-exhaustion, exact underlying transfers, launch-gate configuration, rate-limit refund credits,
+exhaustion, exact underlying transfers, launch-gate configuration, rate-limit credit on settlement,
 multi-hop forwarding, direct reserve funding, amount-scaling overflow, absence of the legacy
 operator API, Permit2 rejection, and access control. The suite drives the real `ICS20Transfer` with
 a mocked `ICS26Router` caller, so the call sequences above are exercised as the router would produce
