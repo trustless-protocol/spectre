@@ -487,12 +487,15 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 	// The client refused, not the packets: hold the direction and keep them all.
 	// Checked before the permanent/transient split, because neither ending is
 	// right -- a drop loses the packets, and a plain re-queue retries every flush
-	// against a client that will refuse again.
+	// against a client that will refuse again. A refusal whose client reads Active
+	// comes back permanent instead, and is isolated below (#606 P1-1).
+	var clientStatus string
+	clientStatus, err = m.attributeClientRefusal(ctx, err)
 	if isClientNotActive(err) {
 		if foldPlan != nil {
 			foldPlan.release()
 		}
-		m.noteClientInactive("", err)
+		m.noteClientInactive(clientStatus, err)
 		return append(requeue, relayedIdx...)
 	}
 	if !chain.IsPermanent(err) {
@@ -813,9 +816,13 @@ func (m *Module) relayIsolated(ctx context.Context, packets []chain.RelayPacket,
 		// One packet has no prefix to report: a nil error means it landed.
 		if _, err := m.dst.RelayPackets(ctx, single); err != nil {
 			// The client stopped accepting anything mid-isolation: this packet and
-			// every one after it are fine, so hold them all rather than drop.
+			// every one after it are fine, so hold them all rather than drop. If
+			// the client reads Active, the refusal is this packet's own and it
+			// drops below like any other permanent failure (#606 P1-1).
+			var clientStatus string
+			clientStatus, err = m.attributeClientRefusal(ctx, err)
 			if isClientNotActive(err) {
-				m.noteClientInactive("", err)
+				m.noteClientInactive(clientStatus, err)
 				requeue = append(requeue, relayedIdx[j:]...)
 				break
 			}
