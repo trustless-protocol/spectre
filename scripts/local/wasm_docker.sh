@@ -2,18 +2,23 @@
 
 set -euxo pipefail
 
-# The sed snippet below pulls lines from the sibling wasm.sh — anchor cwd so the
-# script works regardless of where it's invoked from.
+# Stores the same artifact as the sibling wasm.sh: the wasm `just build-cw-ics08-wasm-eth`
+# built from this checkout. Paths are anchored so the script works from anywhere.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ARTIFACT="$SCRIPT_DIR/../../artifacts/cw_ics08_wasm_eth.wasm"
 
 CONTAINER_NAME="ibc-wasm-simd"
 
-# Generate proposal.json locally by pulling the JSON body out of wasm.sh.
-# In wasm.sh, `echo '{` is at line 11, the body fills lines 12-22, and `}'…`
-# closes at line 23 — re-anchor this sed range if you edit those lines.
-echo '{' > /tmp/proposal.json
-sed -n '12,22p' "$SCRIPT_DIR/wasm.sh" >> /tmp/proposal.json
-echo '}' >> /tmp/proposal.json
+if [ ! -f "$ARTIFACT" ]; then
+  echo "missing optimized artifact: $ARTIFACT" >&2
+  echo "run just build-cw-ics08-wasm-eth first" >&2
+  exit 1
+fi
+
+. "$SCRIPT_DIR/wasm_checksum.sh"
+
+# Generate proposal.json locally
+write_store_code_proposal "$ARTIFACT" eth-light-client "cw-ics08-wasm ethereum light client" /tmp/proposal.json
 
 # Copy proposal.json into container
 docker cp /tmp/proposal.json $CONTAINER_NAME:/root/proposal.json
@@ -33,8 +38,15 @@ docker exec $CONTAINER_NAME simd tx gov vote 1 yes \
 echo "Waiting 35s for proposal to pass..."
 sleep 35
 
-# Get the checksum
-CHECKSUM=$(docker exec $CONTAINER_NAME simd q ibc-wasm checksums -o json | grep -o '"[a-f0-9]\{64\}"' | head -1 | tr -d '"')
+# The checksum of the wasm just proposed, not the first entry of the chain's list: that list is
+# sorted by checksum, so its first entry can be another wasm (see wasm_checksum.sh).
+CHECKSUM=$(wasm_checksum_from_proposal /tmp/proposal.json)
+if ! docker exec $CONTAINER_NAME simd q ibc-wasm checksums -o json \
+  | jq -e --arg checksum "$CHECKSUM" '(.checksums // []) | index($checksum) != null' >/dev/null; then
+  echo "ERROR: computed wasm checksum $CHECKSUM was not stored on-chain" >&2
+  echo "       Check the proposal status in $CONTAINER_NAME before using this checksum." >&2
+  exit 1
+fi
 
 echo ""
 echo "=== Wasm code stored successfully ==="

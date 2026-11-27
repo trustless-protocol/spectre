@@ -47,6 +47,44 @@ else:
 PY
 }
 
+# Writes the governance proposal that stores an optimizer-built wasm:
+#   write_store_code_proposal <optimized.wasm> <title> <summary> <out.json>
+#
+# GNU base64 spells this `-w 0`, whereas macOS/BSD base64 uses `-b`.  Remove
+# wrapping explicitly so the proposal payload is portable across both hosts.
+#
+# The payload goes to jq through a file (--rawfile), never through --arg. The gzipped, base64 wasm is
+# about 300 KB, and Linux caps a single command-line argument at 128 KiB (MAX_ARG_STRLEN), so
+# `jq --arg` fails with "Argument list too long" there even though it happens to work on macOS.
+write_store_code_proposal() {
+    store_code_wasm=$1
+    store_code_title=$2
+    store_code_summary=$3
+    store_code_out=$4
+
+    store_code_payload="$(mktemp)"
+    gzip -n -c "$store_code_wasm" | base64 | tr -d '\n' > "$store_code_payload"
+    store_code_status=0
+    jq -n \
+        --arg signer "cosmos10d07y265gmmuvt4z0w9aw880jnsr700j6zn9kn" \
+        --rawfile wasm_byte_code "$store_code_payload" \
+        --arg title "$store_code_title" \
+        --arg summary "$store_code_summary" \
+        '{
+          messages: [{
+            "@type": "/ibc.lightclients.wasm.v1.MsgStoreCode",
+            signer: $signer,
+            wasm_byte_code: $wasm_byte_code
+          }],
+          title: $title,
+          deposit: "10000000stake",
+          summary: $summary,
+          expedited: false
+        }' > "$store_code_out" || store_code_status=$?
+    rm -f "$store_code_payload"
+    return "$store_code_status"
+}
+
 wasm_checksum_is_stored() {
     checksum=$1
     shift
