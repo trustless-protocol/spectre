@@ -467,6 +467,11 @@ func (m *Module) flushBatches(ctx context.Context, outstanding, held int, unsett
 		offered += sent
 		held += heldLate
 		if stalled {
+			// A shutdown that landed inside the batch stalls it too, but there is
+			// no next pass in this process to leave anything for.
+			if ctx.Err() != nil {
+				return
+			}
 			if rest := len(unsettled) - start - len(batch); rest > 0 {
 				log.Printf("[%s Relay] packet flush: batch %d of %d stalled; leaving the other %d packet(s) for the next pass",
 					m.name, n, total, rest)

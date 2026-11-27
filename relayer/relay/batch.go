@@ -34,10 +34,11 @@ func (m *Module) handleBatch(ctx context.Context, events []chain.Event) []int {
 	return m.handleBatchLocked(ctx, events)
 }
 
-// handleBatchLocked is handleBatch's body, for callers that must do something
-// else under the same lock. The flush is the one (flushBatch): its receipt
-// check has to be serialized with submission, or a live batch can relay the
-// packet in between and the flush submits a duplicate receive.
+// handleBatchLocked is handleBatch's body; handleBatch is its only caller. The
+// flush does its own work under the same lock and calls relayLocked directly
+// (flushBatch): its receipt check has to be serialized with submission, or a
+// live batch can relay the packet in between and the flush submits a duplicate
+// receive.
 //
 // Callers MUST hold batchMu.
 func (m *Module) handleBatchLocked(ctx context.Context, events []chain.Event) []int {
@@ -50,12 +51,13 @@ func (m *Module) handleBatchLocked(ctx context.Context, events []chain.Event) []
 // keepAllowed), so they are not decoded and checked a second time.
 //
 // It returns the indices to re-queue, and stalled. stalled reports that the
-// batch stopped on something that is not about its packets: shutdown, a hold, the source frontier or the client update failing, a
-// transaction the destination did not take, or an EVM nonce left in doubt. The
-// next batch would meet the same thing, which is what the flush stops on. A
-// packet that failed to prove, waits for its height, or was dropped, settled or
-// delivered does not stall the batch: those are answers about that packet
-// alone, and one stuck packet must not hold back the ones behind it.
+// batch stopped on something that is not about its packets: shutdown, a hold,
+// the source frontier or the client update failing, a transaction the
+// destination did not take, or an EVM nonce left in doubt. The next batch would
+// meet the same thing, which is what the flush stops on. A packet that failed
+// to prove, waits for its height, or was dropped, settled or delivered does not
+// stall the batch: those are answers about that packet alone, and one stuck
+// packet must not hold back the ones behind it.
 //
 // Callers MUST hold batchMu.
 func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter bool) ([]int, bool) {

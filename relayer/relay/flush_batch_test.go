@@ -14,12 +14,14 @@ import (
 )
 
 // batchRecordingDest records the size of every packet submission and can act in
-// the middle of one: onRelay runs inside RelayPackets, with batchMu held.
+// the middle of one: onRelay runs inside RelayPackets, with batchMu held, and
+// onReceipt inside HasPacketReceipt.
 type batchRecordingDest struct {
 	mockDest
-	sizes    []int
-	receipts int // HasPacketReceipt calls
-	onRelay  func(call int)
+	sizes     []int
+	receipts  int // HasPacketReceipt calls
+	onRelay   func(call int)
+	onReceipt func(call int)
 }
 
 func (d *batchRecordingDest) RelayPackets(ctx context.Context, packets []chain.RelayPacket) (int, error) {
@@ -32,6 +34,9 @@ func (d *batchRecordingDest) RelayPackets(ctx context.Context, packets []chain.R
 
 func (d *batchRecordingDest) HasPacketReceipt(ctx context.Context, raw []byte) (bool, error) {
 	d.receipts++
+	if d.onReceipt != nil {
+		d.onReceipt(d.receipts)
+	}
 	return d.mockDest.HasPacketReceipt(ctx, raw)
 }
 
@@ -297,6 +302,35 @@ func TestFlushOnce_SendsTheBacklogInBatches(t *testing.T) {
 		}
 		if dst.receipts != atCancel {
 			t.Fatalf("%d receipt queries after shutdown, want none", dst.receipts-atCancel)
+		}
+	})
+
+	// A shutdown that lands inside a batch -- here during its receipt re-check
+	// under the lock -- reaches relayLocked's own ctx check, which reports the
+	// batch stalled. The pass still stops, but "leaving the rest for the next
+	// pass" is false at shutdown, so it must not be logged or recorded.
+	t.Run("a shutdown inside a batch ends the pass without a stall line", func(t *testing.T) {
+		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 100}, candidate: backlog(1, 15, 40)}
+		dst := &batchRecordingDest{}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		dst.onReceipt = func(call int) {
+			if call == 16 { // 15 before the batches are cut, then the first batch's re-check
+				cancel()
+			}
+		}
+		m := NewModule("cosmos->eth", "client-0", src, dst, &mockBuilder{}, WithPacketFlush(0, 5))
+
+		out := captureLog(func() { m.flushOnce(ctx, src) })
+
+		if len(dst.sizes) != 0 {
+			t.Fatalf("submissions of %v packets, want none after shutdown", dst.sizes)
+		}
+		if strings.Contains(out, "stalled") {
+			t.Fatalf("a shutdown is not a stall:\n%s", out)
+		}
+		if note, _ := beatNote(m, workerPacketFlush); strings.Contains(note, "stalled") {
+			t.Fatalf("flush heartbeat = %q, want no stall recorded at shutdown", note)
 		}
 	})
 }
