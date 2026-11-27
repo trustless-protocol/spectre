@@ -129,8 +129,10 @@ func (h *Handler) minedBlockFloor(client *ethclient.Client) uint64 {
 // layer above reacts as it already does.
 //
 // loneUpdate says the call is a client update sent on its own. Its execution
-// reaches only SpectreClient, its modules and the verifiers, so its revert
-// selectors are theirs, and one more is read: NonMonotonicHeightUpdate is
+// reaches only the router's client registry (when the router submits proofs),
+// which forwards it to the client registered for the id, and that client:
+// SpectreClient, its modules and the verifiers. Its revert selectors are
+// theirs, and one more is read: NonMonotonicHeightUpdate is
 // ErrClientAdvanced, not a refusal. The periodic pinned-set rotation runs
 // outside the relay module's update lock, so it can land a newer height while a
 // packet-driven update is being proven; holding on that would stall the path
