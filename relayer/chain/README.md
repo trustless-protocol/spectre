@@ -157,8 +157,8 @@ It is an operational requirement that operators must meet themselves.
 The generic module provides these reliability properties:
 
 - **Requeue transient / drop permanent**: see the error table above. A packet whose
-  own transaction deterministically reverts (pre-flight `eth_call` or mined) is
-  dropped (logged as `DROP packet … (permanent)`) and held by the drop ledger
+  own transaction deterministically reverts (pre-flight `eth_call`, mined, or refused
+  at Cosmos CheckTx for what it carries) is dropped (logged as `DROP packet … (permanent)`) and held by the drop ledger
   (`services/dropledger.go`): skipped before any client update, retried after 10 min,
   doubling, cap 6 h; cleared on delivery or settlement; listed by `relayer status`.
   The timeout scanner refunds a dropped send if it expires. Because a multicall is atomic, a
