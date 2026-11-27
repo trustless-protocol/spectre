@@ -1,10 +1,18 @@
-// Pre-flight simulation of an EVM packet transaction.
+// Pre-flight simulation of an EVM packet or client-update transaction.
 //
 // The Cosmos half Simulates before it broadcasts (sendCosmosTxBatchAtHeadroom).
 // The EVM half did not: a packet transaction that reverts was only discovered
 // from its receipt, after its gas was paid, and the flush backstop then offered
 // the same packet again on every pass (#575 M2). This file is the EVM mirror of
 // that simulation.
+//
+// A client update sent on its own was left out of it, and was the one EVM
+// transaction broadcast unsimulated (#606 P1-2). A proof the chain rejects -- a
+// prover loaded with keys from another setup, a verifier the bucket registry
+// does not match, a hostile prover -- then cost a paid revert, and the relay
+// sent the update alone again on every flush. The eth_call runs the same
+// on-chain verifier, so it is also the relayer's only check of a proof before
+// it is sent.
 package transaction
 
 import (
@@ -16,6 +24,8 @@ import (
 	"strings"
 
 	contractICS26Router "relayer/bindings/ICS26Router"
+	spectreContract "relayer/bindings/SpectreClient"
+	relayerclient "relayer/client"
 	services "relayer/services"
 
 	"github.com/ethereum/go-ethereum"
@@ -23,30 +33,69 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
-// packetCallInput ABI-encodes a single packet message as the ICS26Router call
-// SendEthTx is about to make. ok is false for anything that is not a packet
-// (a client update, a direct light-client call): those are not simulated.
-func packetCallInput(msg any) (input []byte, label string, ok bool, err error) {
-	var method string
+// ethCallInput ABI-encodes msg as the call SendEthTx is about to make, and
+// returns the contract it goes to. ok is false for a direct light-client call
+// (verifyMembership, verifyNonMembership): those are not simulated.
+//
+// A client update goes to ICS26Router when the router submits proofs, and to
+// SpectreClient itself otherwise, exactly as SendEthTx sends it.
+func ethCallInput(endpoint services.EVMEndpoint, cosmosClientID string, msg any) (to common.Address, input []byte, label string, ok bool, err error) {
+	var (
+		method string
+		args   []any
+	)
+	contract := contractICS26Router.ContractICS26RouterMetaData
+	to = *endpoint.RouterContract()
 	switch m := msg.(type) {
 	case contractICS26Router.IICS26RouterMsgsMsgRecvPacket:
-		method, label = "recvPacket", fmt.Sprintf("recvPacket seq=%d", m.Packet.Sequence)
+		method, label, args = "recvPacket", fmt.Sprintf("recvPacket seq=%d", m.Packet.Sequence), []any{m}
 	case contractICS26Router.IICS26RouterMsgsMsgAckPacket:
-		method, label = "ackPacket", fmt.Sprintf("ackPacket seq=%d", m.Packet.Sequence)
+		method, label, args = "ackPacket", fmt.Sprintf("ackPacket seq=%d", m.Packet.Sequence), []any{m}
 	case contractICS26Router.IICS26RouterMsgsMsgTimeoutPacket:
-		method, label = "timeoutPacket", fmt.Sprintf("timeoutPacket seq=%d", m.Packet.Sequence)
+		method, label, args = "timeoutPacket", fmt.Sprintf("timeoutPacket seq=%d", m.Packet.Sequence), []any{m}
+	case services.CosmosClientUpdateBuildResult:
+		var data []byte
+		method, data, err = encodeClientUpdate(m)
+		if err != nil {
+			return common.Address{}, nil, "", false, err
+		}
+		label = method
+		if endpoint.RouterManagesProofSubmission() {
+			args = []any{cosmosClientID, data}
+		} else {
+			contract = spectreContract.ContractSpectreClientMetaData
+			to = *endpoint.SpectreClientContract()
+			args = []any{data}
+		}
 	default:
-		return nil, "", false, nil
+		return common.Address{}, nil, "", false, nil
 	}
-	parsedABI, err := contractICS26Router.ContractICS26RouterMetaData.GetAbi()
+	parsedABI, err := contract.GetAbi()
 	if err != nil {
-		return nil, "", false, fmt.Errorf("[SendEthTx] failed to load ICS26Router ABI: %w", err)
+		return common.Address{}, nil, "", false, fmt.Errorf("[SendEthTx] failed to load ABI for %s: %w", label, err)
 	}
-	input, err = parsedABI.Pack(method, msg)
+	input, err = parsedABI.Pack(method, args...)
 	if err != nil {
-		return nil, "", false, fmt.Errorf("[SendEthTx] pack %s: %w", label, err)
+		return common.Address{}, nil, "", false, fmt.Errorf("[SendEthTx] pack %s: %w", label, err)
 	}
-	return input, label, true, nil
+	return to, input, label, true, nil
+}
+
+// encodeClientUpdate returns the light-client method a client update calls and
+// its encoded message, the bytes SendEthTx passes to that method.
+func encodeClientUpdate(msg services.CosmosClientUpdateBuildResult) (method string, data []byte, err error) {
+	if msg.Kind == services.ConsensusUpdate {
+		data, err = relayerclient.EncodeUpdateConsensusStateMsg(msg.AppMsg, msg.NewValSet)
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to encode updateConsensusState msg: %w", err)
+		}
+		return "updateConsensusState", data, nil
+	}
+	data, err = relayerclient.EncodeUpdateApplicationStateMsg(msg.AppMsg)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to encode updateApplicationState msg: %w", err)
+	}
+	return "updateApplicationState", data, nil
 }
 
 // noteMinedBlock records the highest block one of this process's transactions was
@@ -71,13 +120,25 @@ func (h *Handler) minedBlockFloor(client *ethclient.Client) uint64 {
 	return h.minedBlocks[client]
 }
 
-// preflightEthCall executes a packet transaction as an eth_call at the node's
-// head and returns an error when it would revert, so the caller does not
-// broadcast it. No gas is spent and no nonce is taken.
+// preflightEthCall executes a packet or client-update transaction as an
+// eth_call at the node's head and returns an error when it would revert, so the
+// caller does not broadcast it. No gas is spent and no nonce is taken.
 //
 // It returns the same error classes the receipt path returns for a mined revert
 // (ErrValidatorCacheRace, ErrClientNotActive, ErrPermanentRelayFailure), so every
 // layer above reacts as it already does.
+//
+// loneUpdate says the call is a client update sent on its own. Its execution
+// reaches only the router's client registry (when the router submits proofs),
+// which forwards it to the client registered for the id, and that client:
+// SpectreClient, its modules and the verifiers. Its revert selectors are
+// theirs, and one more is read: NonMonotonicHeightUpdate is
+// ErrClientAdvanced, not a refusal. The periodic pinned-set rotation runs
+// outside the relay module's update lock, so it can land a newer height while a
+// packet-driven update is being proven; holding on that would stall the path
+// over a race the next pass rebuilds past. Anything carrying a packet reaches an
+// application's callback, which can revert with the same four bytes, so the
+// selector is not read there.
 //
 // Only a positive revert signal stops the send:
 //   - revert data;
@@ -91,10 +152,12 @@ func (h *Handler) minedBlockFloor(client *ethclient.Client) uint64 {
 // replica would report the client update that just landed as missing).
 //
 // The call runs at the head block's timestamp, which is older than the block the
-// transaction would mine in. SpectreClient only rejects a consensus state ahead
-// of block.timestamp + clockDrift (30 s by default), so the gap matters only for
-// a client created with a clock drift near the chain's block time; a refusal
-// there is retried by the flush backstop.
+// transaction would mine in. That only makes it more lenient about time.
+// SpectreClient checks a client update's own time -- the head timestamp the
+// relayer read when it built the update -- against block.timestamp within
+// clockDrift (30 s by default), and the header's time against the update's time,
+// so an update refused here on time is refused when mined too. The exception is
+// a node lagging the one the update's time came from by more than clockDrift.
 func (h *Handler) preflightEthCall(
 	stdCtx context.Context,
 	endpoint services.EVMEndpoint,
@@ -102,6 +165,7 @@ func (h *Handler) preflightEthCall(
 	input []byte,
 	gasLimit uint64,
 	label string,
+	loneUpdate bool,
 ) error {
 	callCtx, cancel := context.WithTimeout(stdCtx, ethRevertProbeTimeout)
 	defer cancel()
@@ -146,6 +210,12 @@ func (h *Handler) preflightEthCall(
 	if name, ok := clientNotActiveErrorName(callErr); ok {
 		return fmt.Errorf("%s would revert with %s at block %s; not broadcast: %w",
 			label, name, header.Number, services.ErrClientNotActive)
+	}
+	if loneUpdate {
+		if name, ok := clientAdvancedErrorName(callErr); ok {
+			return fmt.Errorf("%s would revert with %s at block %s: the client moved past this update after it "+
+				"was built; not broadcast: %w", label, name, header.Number, services.ErrClientAdvanced)
+		}
 	}
 	cause := ""
 	if decoded, ok := decodeRevert(callErr); ok {

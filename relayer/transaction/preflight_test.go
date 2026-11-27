@@ -1,14 +1,17 @@
 package transaction
 
 import (
+	"bytes"
 	"errors"
 	"math/big"
 	"strings"
 	"testing"
 
+	spectreContract "relayer/bindings/SpectreClient"
 	"relayer/rpcmock"
 	services "relayer/services"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 )
@@ -181,15 +184,200 @@ func TestPreflightRefusesABareRevertThatMoreGasDoesNotFix(t *testing.T) {
 	}
 }
 
-// A client update is not simulated: it is not what M2 is about, and its failure
-// is already held by the module rather than retried every pass.
-func TestPacketCallInputOnlyCoversPackets(t *testing.T) {
-	if _, _, ok, err := packetCallInput(services.CosmosClientUpdateBuildResult{}); ok || err != nil {
-		t.Fatalf("client update: ok=%v err=%v, want it left out of the simulation", ok, err)
+// clientUpdateMsg is a client update of the given kind. Its content is not what
+// these tests are about: the stub node answers the simulation as it is told to.
+func clientUpdateMsg(kind services.ClientUpdateKind) services.CosmosClientUpdateBuildResult {
+	msg := services.CosmosClientUpdateBuildResult{Kind: kind, HasMsg: true}
+	msg.AppMsg.Time = big.NewInt(1_700_000_000)
+	msg.AppMsg.TrustedConsensusState.Timestamp = big.NewInt(1_699_999_000)
+	msg.AppMsg.ProposedHeader.SignedHeader.Header.Height = 42
+	msg.AppMsg.ProposedHeader.SignedHeader.Header.Time = big.NewInt(1_700_000_000)
+	proof := &msg.AppMsg.Proof
+	for i := range proof.Proof {
+		proof.Proof[i] = big.NewInt(int64(i + 1))
 	}
-	input, label, ok, err := packetCallInput(recvPacketMsg())
+	for i := range proof.Commitments {
+		proof.Commitments[i] = big.NewInt(int64(i + 11))
+	}
+	for i := range proof.CommitmentPok {
+		proof.CommitmentPok[i] = big.NewInt(int64(i + 21))
+	}
+	return msg
+}
+
+// routerManagedEndpoint is testEndpoint with ICS26Router as the proof
+// submitter, the deployment where a client update is a router call.
+func routerManagedEndpoint(t *testing.T, node *rpcmock.EVMNode) services.EVMEndpoint {
+	t.Helper()
+	endpoint := testEndpoint(t, node)
+	endpoint.Contracts.RoleManager = endpoint.Contracts.Router
+	return endpoint
+}
+
+// clientUpdateCases is every shape a client update is sent in: both kinds, to
+// the router or straight to SpectreClient.
+func clientUpdateCases(t *testing.T) []struct {
+	name     string
+	msg      services.CosmosClientUpdateBuildResult
+	endpoint func(*testing.T, *rpcmock.EVMNode) services.EVMEndpoint
+} {
+	t.Helper()
+	return []struct {
+		name     string
+		msg      services.CosmosClientUpdateBuildResult
+		endpoint func(*testing.T, *rpcmock.EVMNode) services.EVMEndpoint
+	}{
+		{"updateApplicationState via the router", clientUpdateMsg(services.ApplicationUpdate), routerManagedEndpoint},
+		{"updateConsensusState via the router", clientUpdateMsg(services.ConsensusUpdate), routerManagedEndpoint},
+		{"updateApplicationState to SpectreClient", clientUpdateMsg(services.ApplicationUpdate), testEndpoint},
+		{"updateConsensusState to SpectreClient", clientUpdateMsg(services.ConsensusUpdate), testEndpoint},
+	}
+}
+
+// #606 P1-2: a client update was the one EVM transaction never simulated. A
+// proof the chain rejects -- keys from another setup, a wrong verifier, a
+// hostile prover -- was broadcast and paid for, and the relay sent the update
+// alone again on every flush.
+func TestPreflightRefusesARevertingClientUpdate(t *testing.T) {
+	for _, tc := range clientUpdateCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			node := rpcmock.NewEVMNode(t)
+			node.MineEverything(rpcmock.RawReceipt{Status: 0, GasUsed: 900_000, BlockNumber: 100})
+			node.FailCallWith(3, "execution reverted", revertDataHex("ProofVerificationFailed()"))
+			h, _ := testHandler(t)
+
+			err := h.SendEthTx(testCtx(t), tc.endpoint(t, node), "client-0", tc.msg)
+			if !errors.Is(err, services.ErrPermanentRelayFailure) {
+				t.Fatalf("err = %v, want a permanent relay failure", err)
+			}
+			if !strings.Contains(err.Error(), "ProofVerificationFailed") || !strings.Contains(err.Error(), "no gas spent") {
+				t.Fatalf("err = %v, want it to name the revert and say nothing was spent", err)
+			}
+			if sent := node.SentRawTxs(); len(sent) != 0 {
+				t.Fatalf("broadcast %d transaction(s) for an update the simulation showed reverting, want 0", len(sent))
+			}
+		})
+	}
+}
+
+// What is simulated must be what is sent: the same contract and the same
+// calldata, or the simulation answers for a different transaction.
+func TestPreflightSimulatesTheClientUpdateItSends(t *testing.T) {
+	for _, tc := range clientUpdateCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			node := rpcmock.NewEVMNode(t)
+			node.MineEverything(rpcmock.RawReceipt{Status: 1, GasUsed: 900_000, BlockNumber: 100})
+			h, _ := testHandler(t)
+
+			if err := h.SendEthTx(testCtx(t), tc.endpoint(t, node), "client-0", tc.msg); err != nil {
+				t.Fatalf("send: %v", err)
+			}
+			sent := node.SentRawTxs()
+			calls := node.EthCalls()
+			if len(sent) != 1 || len(calls) != 1 {
+				t.Fatalf("want one simulation then one broadcast, got %d eth_call(s) and %d transaction(s)", len(calls), len(sent))
+			}
+			var tx types.Transaction
+			if err := tx.UnmarshalBinary(common.FromHex(sent[0])); err != nil {
+				t.Fatalf("decode the broadcast transaction: %v", err)
+			}
+			if tx.To() == nil || *tx.To() != calls[0].To {
+				t.Fatalf("simulated a call to %s, sent one to %v", calls[0].To, tx.To())
+			}
+			if !bytes.Equal(tx.Data(), calls[0].Data) {
+				t.Fatalf("simulated calldata differs from the calldata sent:\n simulated %x\n sent      %x", calls[0].Data, tx.Data())
+			}
+		})
+	}
+}
+
+// A frozen client and a validator-cache race keep their own classes for an
+// update too: neither is the update's fault.
+func TestPreflightKeepsTheReceiptPathErrorClassesForAClientUpdate(t *testing.T) {
+	cases := []struct {
+		name string
+		data string
+		want error
+	}{
+		{"validator cache race", revertDataHex("ValidatorSetCacheMiss(bytes32)") + strings.Repeat("00", 32), services.ErrValidatorCacheRace},
+		{"frozen client", revertDataHex("FrozenClientState()"), services.ErrClientNotActive},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			node := rpcmock.NewEVMNode(t)
+			node.FailCallWith(3, "execution reverted", tc.data)
+			h, _ := testHandler(t)
+
+			err := h.SendEthTx(testCtx(t), routerManagedEndpoint(t, node), "client-0", clientUpdateMsg(services.ApplicationUpdate))
+			if !errors.Is(err, tc.want) || errors.Is(err, services.ErrPermanentRelayFailure) {
+				t.Fatalf("err = %v, want %v and not a permanent failure", err, tc.want)
+			}
+			if sent := node.SentRawTxs(); len(sent) != 0 {
+				t.Fatalf("broadcast %d transaction(s), want 0", len(sent))
+			}
+		})
+	}
+}
+
+// An update overtaken by another one -- the periodic rotation runs outside the
+// relay module's update lock -- is a race the next pass rebuilds past, not a
+// refusal. The selector is trusted only for an update sent on its own: anything
+// carrying a packet reaches an application callback, which can revert with the
+// same four bytes and would otherwise turn a poison packet into a transient
+// failure that is never isolated.
+func TestPreflightTrustsNonMonotonicHeightOnlyForALoneUpdate(t *testing.T) {
+	overtaken := revertDataHex("NonMonotonicHeightUpdate(uint64,uint64)") + strings.Repeat("00", 31) + "64" + strings.Repeat("00", 31) + "5a"
+
+	t.Run("lone client update", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		node.FailCallWith(3, "execution reverted", overtaken)
+		h, _ := testHandler(t)
+
+		err := h.SendEthTx(testCtx(t), routerManagedEndpoint(t, node), "client-0", clientUpdateMsg(services.ApplicationUpdate))
+		if !errors.Is(err, services.ErrClientAdvanced) || errors.Is(err, services.ErrPermanentRelayFailure) {
+			t.Fatalf("err = %v, want ErrClientAdvanced and not a permanent failure", err)
+		}
+		if sent := node.SentRawTxs(); len(sent) != 0 {
+			t.Fatalf("broadcast %d transaction(s), want 0", len(sent))
+		}
+	})
+
+	t.Run("lone packet", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		node.FailCallWith(3, "execution reverted", overtaken)
+		h, _ := testHandler(t)
+
+		err := h.SendEthTx(testCtx(t), testEndpoint(t, node), "client-0", recvPacketMsg())
+		if !errors.Is(err, services.ErrPermanentRelayFailure) || errors.Is(err, services.ErrClientAdvanced) {
+			t.Fatalf("err = %v, want a permanent failure: a packet's selector is not trusted", err)
+		}
+	})
+
+	t.Run("multicall", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		node.FailCallWith(3, "execution reverted", overtaken)
+		h, _ := testHandler(t)
+
+		err := h.SendEthTxBatch(testCtx(t), routerManagedEndpoint(t, node), "client-0",
+			[]any{clientUpdateMsg(services.ApplicationUpdate), recvPacketMsg()})
+		if !errors.Is(err, services.ErrPermanentRelayFailure) || errors.Is(err, services.ErrClientAdvanced) {
+			t.Fatalf("err = %v, want a permanent failure: a multicall carries packets", err)
+		}
+	})
+}
+
+// A direct light-client call is still not simulated.
+func TestEthCallInputLeavesOutDirectLightClientCalls(t *testing.T) {
+	node := rpcmock.NewEVMNode(t)
+	if _, _, _, ok, err := ethCallInput(testEndpoint(t, node), "client-0", spectreContract.ILightClientMsgsMsgVerifyMembership{}); ok || err != nil {
+		t.Fatalf("verifyMembership: ok=%v err=%v, want it left out of the simulation", ok, err)
+	}
+	to, input, label, ok, err := ethCallInput(testEndpoint(t, node), "client-0", recvPacketMsg())
 	if err != nil || !ok {
 		t.Fatalf("recvPacket: ok=%v err=%v", ok, err)
+	}
+	if to != *testEndpoint(t, node).RouterContract() {
+		t.Fatalf("recvPacket simulated against %s, want the router", to)
 	}
 	if !strings.HasPrefix(hexutil.Encode(input), "0x"+routerSelector(t, "recvPacket")) {
 		t.Fatalf("input does not start with the recvPacket selector: %x", input[:4])

@@ -78,11 +78,12 @@ func (m *mockSource) NonMembershipProof(_ context.Context, _ []byte, height uint
 }
 
 type mockDest struct {
-	updates    []chain.ClientUpdate // recorded UpdateClient calls
-	updateErr  error                // if set, UpdateClient returns it
-	relayed    []chain.RelayPacket  // recorded RelayPackets calls
-	relayCalls int                  // number of RelayPackets invocations (multicall folding check)
-	relayErr   error                // if set, RelayPackets returns it (transient)
+	updates     []chain.ClientUpdate // recorded UpdateClient calls
+	updateErr   error                // if set, UpdateClient returns it
+	updateCalls int                  // every UpdateClient call, refused ones included
+	relayed     []chain.RelayPacket  // recorded RelayPackets calls
+	relayCalls  int                  // number of RelayPackets invocations (multicall folding check)
+	relayErr    error                // if set, RelayPackets returns it (transient)
 	// relayCommit is how many packets a FAILING RelayPackets reports as already on
 	// chain, so a partial commit can be driven. Read only when relayErr is set.
 	relayCommit int
@@ -109,6 +110,7 @@ type mockDest struct {
 func (m *mockDest) Chain() chain.ChainType { return chain.Ethereum }
 
 func (m *mockDest) UpdateClient(_ context.Context, _ string, u chain.ClientUpdate) error {
+	m.updateCalls++
 	if m.updateErr != nil {
 		return m.updateErr
 	}
