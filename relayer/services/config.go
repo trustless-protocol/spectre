@@ -98,6 +98,12 @@ func NewConfig(KeyPath string, params IntervalConfig, intervalType IntervalType)
 	}
 }
 
+// DefaultBatchSize is how many packets one relay transaction carries when the
+// config file sets no `batch.batch_size`. The live batch builder and the relay
+// module's packet flush both chunk by it, so a backlog the flush finds goes out
+// in the same transactions the live path would send.
+const DefaultBatchSize = 5
+
 func DefaultConfig() Config {
 	return Config{
 		IntervalParams: IntervalConfig{
@@ -106,8 +112,8 @@ func DefaultConfig() Config {
 		},
 		IntervalType: timestamp,
 		BatchConfig: BatchConfig{
-			BatchPeriods: time.Second * 3, // default each batch waits for 3 seconds
-			BatchSize:    5,               // default 5 packets per batch (multicall gas budget: ~5×2M wasm verify ≈ 10M, fits prod block limit)
+			BatchPeriods: time.Second * 3,  // default each batch waits for 3 seconds
+			BatchSize:    DefaultBatchSize, // default 5 packets per batch (multicall gas budget: ~5×2M wasm verify ≈ 10M, fits prod block limit)
 			AllowedPorts: DefaultPortAllowlist(),
 		},
 		TrustLevel:            "2/3",

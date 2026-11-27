@@ -12,6 +12,7 @@ import (
 	"relayer/chain"
 	"relayer/services"
 	workergroup "relayer/workers"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -99,6 +100,7 @@ type Module struct {
 	ackWatchInterval    time.Duration
 	ackOverdueAfter     time.Duration
 	flushInterval       time.Duration
+	flushBatchSize      int // packets per flush batch, <= 0 = services.DefaultBatchSize; see flushBatches
 	track               TrackFunc
 	untrack             UntrackFunc
 	pendingSettled      PendingSettledFunc
@@ -404,26 +406,103 @@ func (m *Module) flushOnce(ctx context.Context, lister chain.PacketLister) {
 		m.beats.record(workerPacketFlush, strconv.Itoa(len(candidates))+" outstanding, all already settled")
 		return
 	}
-
-	m.batchMu.Lock()
-	defer m.batchMu.Unlock()
-	// Re-check under the lock, over the few that survived. The filter above is an
-	// optimisation and carries no guarantee: a live subscription batch can relay
-	// any of these between that check and this point, and the flush would then
-	// submit a duplicate receive -- an on-chain revert and wasted gas, and one
-	// that can poison a batch carrying other packets with it.
-	unsettled = m.dropSettled(ctx, unsettled)
-	if len(unsettled) == 0 {
-		m.beats.record(workerPacketFlush, strconv.Itoa(len(candidates))+" outstanding, settled while this pass ran")
-		return
-	}
 	// A packet dropped after a permanent failure is still outstanding, so the
 	// enumeration returns it on every pass. Leave it out until its backoff
-	// expires, or this pass re-proves and re-submits what already failed.
+	// expires, or this pass re-proves and re-submits what already failed. Here,
+	// before the batches are cut, so a held packet does not take a batch's slot;
+	// each batch asks the ledger again under the lock.
 	unsettled, held := m.dropHeld(unsettled)
 	if len(unsettled) == 0 {
 		m.beats.record(workerPacketFlush, strconv.Itoa(len(candidates))+" outstanding, "+strconv.Itoa(held)+" held after a permanent failure")
 		return
+	}
+	m.flushBatches(ctx, len(candidates), unsettled)
+}
+
+// flushBatches relays what a flush pass found, flushBatchSize packets at a time.
+//
+// One submission for the whole pass was #606 P1-5. After an outage a pass lists
+// up to 200 sends and 200 acknowledgements, and relayLocked turns whatever it is
+// handed into ONE destination transaction: on an EVM destination a multicall the
+// size of the backlog, at a gas limit that does not grow with it
+// (ETH_MULTICALL_GAS_LIMIT), with every proof built while batchMu kept the live
+// path waiting. The live batch builder never sends more than batch_size packets
+// at once (services/batch.go), so the flush now sends the transactions the live
+// path would have sent.
+//
+// Each batch takes batchMu on its own, so the live path gets in between batches
+// of a long pass instead of after all of them.
+//
+// Batches go out lowest source height first, and a batch whose packets all come
+// back re-queued ends the pass. Re-queued means a hold, a failed client update,
+// a failed submission, or packets the source cannot prove yet; with the backlog
+// sorted by height, the batches after an unprovable one sit higher still.
+// Pressing on would repeat the outcome once per batch -- after a failed
+// submission, each time with a client update and proofs of its own. The next
+// pass finds the rest.
+//
+// The cost of the split: each batch may build its own client update, because
+// relayLocked targets the source's relayable height at the moment it runs, and
+// the source moves on between batches. The live batch builder already pays the
+// same for a backlog it queued.
+func (m *Module) flushBatches(ctx context.Context, outstanding int, unsettled []chain.Event) {
+	size := m.flushBatchSize
+	if size <= 0 {
+		size = services.DefaultBatchSize
+	}
+	sort.SliceStable(unsettled, func(i, j int) bool { return unsettled[i].Height < unsettled[j].Height })
+	total := (len(unsettled) + size - 1) / size
+	offered, held := 0, 0
+	for n, start := 1, 0; start < len(unsettled); n, start = n+1, start+size {
+		// Before the receipt checks: on a cancelled context each one fails and
+		// logs that its packet is relayed anyway, once per packet left.
+		if ctx.Err() != nil {
+			return
+		}
+		batch := unsettled[start:min(start+size, len(unsettled))]
+		sent, heldLate, moved := m.flushBatch(ctx, batch, n, total)
+		offered += sent
+		held += heldLate
+		if sent > 0 && !moved {
+			if rest := len(unsettled) - start - len(batch); rest > 0 {
+				log.Printf("[%s Relay] packet flush: batch %d of %d relayed none of its %d packet(s); leaving the other %d for the next pass",
+					m.name, n, total, sent, rest)
+				m.beats.record(workerPacketFlush, fmt.Sprintf("batch %d of %d relayed nothing; %d left for the next pass", n, total, rest))
+			}
+			return
+		}
+	}
+	if offered > 0 {
+		return
+	}
+	if held > 0 {
+		m.beats.record(workerPacketFlush, strconv.Itoa(outstanding)+" outstanding, "+strconv.Itoa(held)+" held after a permanent failure")
+		return
+	}
+	m.beats.record(workerPacketFlush, strconv.Itoa(outstanding)+" outstanding, settled while this pass ran")
+}
+
+// flushBatch relays one batch of a flush pass under batchMu. It reports how many
+// packets it handed to relayLocked, how many the drop ledger held back, and
+// whether any handed packet moved: relayed, dropped, or found settled --
+// anything but re-queued.
+func (m *Module) flushBatch(ctx context.Context, batch []chain.Event, n, total int) (sent, held int, moved bool) {
+	m.batchMu.Lock()
+	defer m.batchMu.Unlock()
+	// Re-check under the lock. The filter in flushOnce is an optimisation and
+	// carries no guarantee: a live subscription batch can relay any of these
+	// between that check and this point, and the flush would then submit a
+	// duplicate receive -- an on-chain revert and wasted gas, and one that can
+	// poison a batch carrying other packets with it. The drop ledger is asked
+	// again for the same reason: the live path may have dropped one since.
+	batch = m.dropSettled(ctx, batch)
+	batch, held = m.dropHeld(batch)
+	if len(batch) == 0 {
+		return 0, held, false
+	}
+	of := ""
+	if total > 1 {
+		of = fmt.Sprintf(" (batch %d of %d)", n, total)
 	}
 	// Worth a line every time. A flush that finds work means the block scan
 	// missed it, which is the condition an operator wants to know about even
@@ -434,10 +513,11 @@ func (m *Module) flushOnce(ctx context.Context, lister chain.PacketLister) {
 	// source to become provable. On an Ethereum source that wait outlasts the flush
 	// interval, so this fires on an ordinary transfer -- seen in the local devnet
 	// run, three packets the subscriber had logged a minute earlier.
-	log.Printf("[%s Relay] packet flush found %d packet(s) the scan did not: %s",
-		m.name, len(unsettled), describeEvents(unsettled))
-	m.beats.record(workerPacketFlush, "relaying "+strconv.Itoa(len(unsettled))+" the scan did not find")
-	m.relayLocked(ctx, unsettled, false) // keepAllowed above already filtered them
+	log.Printf("[%s Relay] packet flush found %d packet(s) the scan did not%s: %s",
+		m.name, len(batch), of, describeEvents(batch))
+	m.beats.record(workerPacketFlush, "relaying "+strconv.Itoa(len(batch))+" the scan did not find"+of)
+	requeue := m.relayLocked(ctx, batch, false) // keepAllowed in flushOnce already filtered them
+	return len(batch), held, len(requeue) < len(batch)
 }
 
 // dropSettled removes candidates the destination has already delivered. An

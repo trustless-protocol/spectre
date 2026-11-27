@@ -366,7 +366,7 @@ func buildL2ToCosmosModule(logger *zap.Logger, cfg l2ToCosmosConfig, txHandler s
 		// commitment for, and acknowledgements it wrote for Cosmos sends that
 		// Cosmos still holds a commitment for. The L2 scan window is the
 		// shortest of the four paths (#308), so this is the leg that needs it most.
-		relay.WithPacketFlush(0),
+		relay.WithPacketFlush(0, int(timeoutReturn.deps.Config.BatchConfig.BatchSize)),
 		relay.WithDropLedger(drops),
 	)
 	logger.Sugar().Infof("l2->cosmos source: %s (attestors=%d threshold=%d src_chain=%s wasm_client=%s head=%s)",
