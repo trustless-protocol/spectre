@@ -102,10 +102,13 @@ type cosmosOOGRPC struct {
 	// blockMaxGas, when non-zero, is the block gas limit consensus_params reports;
 	// zero keeps the failing query, which reads as no block limit.
 	blockMaxGas int64
-	broadcasts  int
-	txQueries   int
-	gasLimits   []uint64
-	feeAmounts  []int64
+	// checkTx, when set, is CheckTx's answer to every broadcast that is not
+	// already refused for gas by checkTxOOG.
+	checkTx    *coretypes.ResultBroadcastTx
+	broadcasts int
+	txQueries  int
+	gasLimits  []uint64
+	feeAmounts []int64
 }
 
 type cosmosRPCRequest struct {
@@ -162,6 +165,10 @@ func (m *cosmosOOGRPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				Codespace: errortypes.ErrOutOfGas.Codespace(),
 				Log:       "out of gas in CheckTx",
 			})
+			return
+		}
+		if m.checkTx != nil {
+			m.writeResult(w, req.ID, m.checkTx)
 			return
 		}
 		m.writeResult(w, req.ID, &coretypes.ResultBroadcastTx{

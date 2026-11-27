@@ -479,6 +479,64 @@ func classifyCosmosFailure(codespace string, code uint32, fallback error) error 
 	return fallback
 }
 
+// isCosmosPacketRejection matches ibc-go refusing a packet message for what the
+// packet itself carries -- not the client, the signer, the fee or the mempool --
+// so sending the same packet again can only be refused again:
+//
+//	codespace "channelv2", code 2 = ErrInvalidPacket (packet ValidateBasic, or a
+//	  packet that does not match its commitment)
+//	codespace "channelv2", code 3 = ErrInvalidPayload (an empty version,
+//	  encoding or value)
+//	codespace "channelv2", code 5 = ErrInvalidAcknowledgement
+//	codespace "channelv2", code 9 = ErrTimeoutElapsed (the packet expired; the
+//	  timeout scanner refunds it)
+//	codespace "host",      code 2 = ErrInvalidID (a malformed port identifier)
+//	codespace "undefined", code 111222 = ErrPanic -- ibc-go's router panics on a
+//	  destination port it has no route for, and CheckTx reaches the router
+//	  because RedundantRelayDecorator runs the receive there
+//
+// The source chain's apps choose their packets' ports, version and payload, and
+// ICS26Router.sendPacket checks none of them (#606 P1-4).
+func isCosmosPacketRejection(codespace string, code uint32) bool {
+	switch codespace {
+	case "channelv2":
+		return code == 2 || code == 3 || code == 5 || code == 9
+	case "host":
+		return code == 2
+	case "undefined":
+		return code == 111222
+	}
+	return false
+}
+
+// carriesPacketMessage reports whether a transaction holds a packet message,
+// the only kind isCosmosPacketRejection can be about. A client update sent
+// alone keeps its own classification.
+func carriesPacketMessage(msgs []sdk.Msg) bool {
+	for _, msg := range msgs {
+		switch msg.(type) {
+		case *channeltypesv2.MsgRecvPacket, *channeltypesv2.MsgAcknowledgement, *channeltypesv2.MsgTimeout:
+			return true
+		}
+	}
+	return false
+}
+
+// newCosmosCheckTxFailure is newCosmosPreDeliverFailure for a CheckTx refusal,
+// with one more deterministic case: a packet message refused for what it
+// carries. Transient, that refusal re-queued the packet every flush and never
+// dropped it, and a packet sent alone after its Simulate failed meets it here
+// (#606 P1-4). Permanent, the relay module drops that packet alone, into the
+// drop ledger, which offers it again on a backoff.
+func newCosmosCheckTxFailure(msgs []sdk.Msg, code uint32, codespace, failureLog string, data []byte) error {
+	err := newCosmosPreDeliverFailure("CheckTx", code, codespace, failureLog, data)
+	var failure *services.CosmosTxFailure
+	if errors.As(err, &failure) && isCosmosPacketRejection(codespace, code) && carriesPacketMessage(msgs) {
+		failure.Err = services.ErrPermanentRelayFailure
+	}
+	return err
+}
+
 // duplicateDropIsSafe reports whether a duplicate response establishes that
 // the entire submitted batch is already complete. A Cosmos transaction is
 // atomic, so this is only true for a single-message batch.
@@ -736,8 +794,8 @@ func (h *Handler) sendCosmosTxBatchAtHeadroom(stdCtx context.Context, svcCtx ser
 					// Within the cap but over the block's limit: no block can hold
 					// the batch. A single message keeps its old clamp.
 					if len(sdkMsgs) > 1 && simulatedGas > gasCeiling {
-						return sequence, 0, fmt.Errorf("[SendCosmosTx] simulated gas %d exceeds max block gas %d; refusing to split atomic batch",
-							simulatedGas, gasCeiling)
+						return sequence, 0, fmt.Errorf("[SendCosmosTx] simulated gas %d exceeds max block gas %d; refusing to split atomic batch: %w",
+							simulatedGas, gasCeiling, services.ErrAtomicBatchOverBlockGas)
 					}
 					// The ceiling still covers the simulated gas; send it there.
 					finalGasLimit = gasCeiling
@@ -973,8 +1031,8 @@ func (h *Handler) sendCosmosTxBatchAtHeadroom(stdCtx context.Context, svcCtx ser
 				return h.splitCosmosBatchAfterDuplicate(stdCtx, svcCtx, sdkMsgs, accountNumber, sequence)
 			}
 		}
-		return sequence, 0, newCosmosPreDeliverFailure(
-			"CheckTx", syncResult.Code, syncResult.Codespace, syncResult.Log, syncResult.Data,
+		return sequence, 0, newCosmosCheckTxFailure(
+			sdkMsgs, syncResult.Code, syncResult.Codespace, syncResult.Log, syncResult.Data,
 		)
 	}
 
