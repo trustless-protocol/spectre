@@ -38,8 +38,15 @@ docker exec $CONTAINER_NAME simd tx gov vote 1 yes \
 echo "Waiting 35s for proposal to pass..."
 sleep 35
 
-# Get the checksum
-CHECKSUM=$(docker exec $CONTAINER_NAME simd q ibc-wasm checksums -o json | grep -o '"[a-f0-9]\{64\}"' | head -1 | tr -d '"')
+# The checksum of the wasm just proposed, not the first entry of the chain's list: that list is
+# sorted by checksum, so its first entry can be another wasm (see wasm_checksum.sh).
+CHECKSUM=$(wasm_checksum_from_proposal /tmp/proposal.json)
+if ! docker exec $CONTAINER_NAME simd q ibc-wasm checksums -o json \
+  | jq -e --arg checksum "$CHECKSUM" '(.checksums // []) | index($checksum) != null' >/dev/null; then
+  echo "ERROR: computed wasm checksum $CHECKSUM was not stored on-chain" >&2
+  echo "       Check the proposal status in $CONTAINER_NAME before using this checksum." >&2
+  exit 1
+fi
 
 echo ""
 echo "=== Wasm code stored successfully ==="
