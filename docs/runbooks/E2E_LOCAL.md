@@ -178,8 +178,9 @@ ships; on any other network set `ETH_DEPLOYER_ADDRESS` + `ETH_DEPLOYER_PRIVATE_K
 **Step 4.** Then start Cosmos and submit the Ethereum LC WASM via governance
 
 ```bash
+just build-cw-ics08-wasm-eth         # optimizer build -> artifacts/cw_ics08_wasm_eth.wasm (also rewrites the tracked e2e/interchaintestv8/wasm copy)
 ./scripts/local/run_cosmos_node.sh   # local Cosmos chain with funded test accounts
-./scripts/local/wasm.sh              # submit + vote-pass the Ethereum LC WASM proposal
+./scripts/local/wasm.sh              # submit + vote-pass the Ethereum LC WASM proposal for that artifact
 ```
 
 Multi-validator alternative: spin up N nodes (180 default) with a Cosmos-Hub-like staked-power
@@ -188,7 +189,7 @@ node's RPC is striped from :31000.
 
 ```bash
 NUM_NODES=20 ./scripts/local/run_cosmos_node_n.sh
-NUM_NODES=20 ./scripts/local/wasm_n.sh
+NUM_NODES=20 ./scripts/local/wasm_n.sh          # stores the same artifact as wasm.sh: build it first
 ```
 
 After multi-node bring-up, point `relayer/config.json` and any `gaiad` `--node` / `--home` flags
