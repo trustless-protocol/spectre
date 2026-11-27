@@ -503,10 +503,13 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 	// again every flush. Re-queued, one packet any app can send (a destination
 	// port with no route, an empty version) held its batch-mates and the client
 	// update until it timed out (#606 P1-4). The refusal is sdk/6 whatever the
-	// cause, so it names neither the update nor a packet: treat it as permanent,
-	// which sends it to the client-status check and then the attribution below,
-	// and that drops nothing on this error.
-	if foldPlan != nil && services.IsCosmosSimulationRejection(err) {
+	// cause, so it names neither the update nor a packet. A folded transaction
+	// whose simulated gas no block holds is refused the same way every flush,
+	// though its halves may each fit. Treat both as permanent, which sends them
+	// to the client-status check and then the attribution below, and that drops
+	// nothing on this error.
+	if foldPlan != nil &&
+		(services.IsCosmosSimulationRejection(err) || errors.Is(err, services.ErrAtomicBatchOverBlockGas)) {
 		err = chain.Permanent(err)
 	}
 	if !chain.IsPermanent(err) {

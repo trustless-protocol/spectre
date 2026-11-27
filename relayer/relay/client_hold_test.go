@@ -477,7 +477,7 @@ func TestClientHoldOnSimulationRejection(t *testing.T) {
 
 	// A Simulate rejection on an ACTIVE client is a message failure, not the
 	// client's: no hold. Where it goes from there is
-	// TestFoldedSimulationRejectionIsAttributed.
+	// TestFoldedRefusalIsAttributed.
 	t.Run("active client is not held", func(t *testing.T) {
 		dst := &foldingStatusDest{foldingMockDest: foldingMockDest{enabled: true, foldErr: sdkSimulationRejection}, active: true, status: "Active"}
 		m := NewModule("eth->cosmos", "08-wasm-0", &mockSource{latest: 100}, dst, &mockBuilder{})
@@ -534,7 +534,8 @@ func (d *transientPoisonFoldingDest) RelayPackets(ctx context.Context, packets [
 // held its batch-mates and the client update until it timed out (#606 P1-4). It
 // now goes to the attribution the permanent path already had: the update alone,
 // then every packet alone, and only a packet's own failure counts against it.
-func TestFoldedSimulationRejectionIsAttributed(t *testing.T) {
+// A folded batch whose simulated gas no block holds goes the same way.
+func TestFoldedRefusalIsAttributed(t *testing.T) {
 	activeFolding := func() foldingStatusDest {
 		return foldingStatusDest{
 			foldingMockDest: foldingMockDest{enabled: true, foldErr: poisonSimulationRejection},
@@ -566,6 +567,28 @@ func TestFoldedSimulationRejectionIsAttributed(t *testing.T) {
 		}
 		if m.clientHold.Load() != nil {
 			t.Fatal("an Active client must not be held")
+		}
+	})
+
+	// The halves of a batch no block holds may each fit: the update alone, then
+	// every packet alone, and nothing is dropped.
+	t.Run("a folded batch over the block gas limit is sent in parts", func(t *testing.T) {
+		dst := &foldingStatusDest{}
+		*dst = activeFolding()
+		dst.foldErr = fmt.Errorf("[SendCosmosTx] simulated gas 30000000 exceeds max block gas 20000000; refusing to split atomic batch: %w",
+			services.ErrAtomicBatchOverBlockGas)
+		m, _ := newLedgerModule(t, &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		rq := m.handleBatch(context.Background(), threePackets())
+
+		if len(rq) != 0 || len(dst.updates) != 1 {
+			t.Fatalf("want nothing re-queued after the update alone, got rq=%v updates=%d", rq, len(dst.updates))
+		}
+		if got := relayedSeqs(dst.relayed); got != "1,2,3" {
+			t.Fatalf("every packet must be delivered on its own, relayed %q", got)
+		}
+		if len(m.dropped.Snapshot()) != 0 {
+			t.Fatal("nothing may be dropped")
 		}
 	})
 

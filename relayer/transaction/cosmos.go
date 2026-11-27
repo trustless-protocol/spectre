@@ -794,8 +794,8 @@ func (h *Handler) sendCosmosTxBatchAtHeadroom(stdCtx context.Context, svcCtx ser
 					// Within the cap but over the block's limit: no block can hold
 					// the batch. A single message keeps its old clamp.
 					if len(sdkMsgs) > 1 && simulatedGas > gasCeiling {
-						return sequence, 0, fmt.Errorf("[SendCosmosTx] simulated gas %d exceeds max block gas %d; refusing to split atomic batch",
-							simulatedGas, gasCeiling)
+						return sequence, 0, fmt.Errorf("[SendCosmosTx] simulated gas %d exceeds max block gas %d; refusing to split atomic batch: %w",
+							simulatedGas, gasCeiling, services.ErrAtomicBatchOverBlockGas)
 					}
 					// The ceiling still covers the simulated gas; send it there.
 					finalGasLimit = gasCeiling
