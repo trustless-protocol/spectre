@@ -84,6 +84,9 @@ type EVMNode struct {
 	// shape of "the probe failed but the reads around it did not": the relayer
 	// batches its storage probes and sends everything else one call at a time.
 	batchErr error
+	// ethCalls records every eth_call asked, answered or failed, so a test can
+	// check what a simulation ran and against which contract.
+	ethCalls []EthCall
 }
 
 // RawLog is one event log the stub serves. Topics[0] is the event signature
@@ -310,6 +313,41 @@ func (n *EVMNode) SentRawTxs() []string {
 	return append([]string(nil), n.sentRawTxs...)
 }
 
+// EthCall is one eth_call the stub was asked: the contract called and the
+// calldata sent to it.
+type EthCall struct {
+	To   common.Address
+	Data []byte
+}
+
+// EthCalls returns the eth_calls asked so far, in order.
+func (n *EVMNode) EthCalls() []EthCall {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]EthCall(nil), n.ethCalls...)
+}
+
+// ethCallParam decodes the call object of an eth_call. go-ethereum sends the
+// calldata as "input", older clients as "data".
+func ethCallParam(params []json.RawMessage) EthCall {
+	if len(params) == 0 {
+		return EthCall{}
+	}
+	var arg struct {
+		To    common.Address `json:"to"`
+		Data  string         `json:"data"`
+		Input string         `json:"input"`
+	}
+	if err := json.Unmarshal(params[0], &arg); err != nil {
+		return EthCall{}
+	}
+	data := arg.Input
+	if data == "" {
+		data = arg.Data
+	}
+	return EthCall{To: arg.To, Data: common.FromHex(data)}
+}
+
 // NonceQueries counts eth_getTransactionCount calls for addr — the measurement
 // behind "the nonce is cached, not re-read per transaction".
 func (n *EVMNode) NonceQueries(addr common.Address) int {
@@ -441,6 +479,7 @@ func (n *EVMNode) dispatch(req rpcRequest) (any, *rpcError) {
 		}
 		return "0x", nil
 	case "eth_call":
+		n.ethCalls = append(n.ethCalls, ethCallParam(req.Params))
 		if n.callRPCErr != nil {
 			return nil, n.callRPCErr
 		}

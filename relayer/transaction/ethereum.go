@@ -688,13 +688,15 @@ func (h *Handler) SendEthTx(stdCtx context.Context, endpoint services.EVMEndpoin
 	senderFn := func(auth *bind.TransactOpts) (*types.Transaction, error) {
 		switch msg := msg.(type) {
 		case services.CosmosClientUpdateBuildResult:
+			// The same encoder as the simulation (ethCallInput), so what was
+			// simulated is what is sent.
+			method, data, err := encodeClientUpdate(msg)
+			if err != nil {
+				return nil, err
+			}
+			txLabel = method
 			switch msg.Kind {
 			case services.ConsensusUpdate:
-				txLabel = "updateConsensusState"
-				data, err := relayerclient.EncodeUpdateConsensusStateMsg(msg.AppMsg, msg.NewValSet)
-				if err != nil {
-					return nil, fmt.Errorf("failed to encode updateConsensusState msg: %w", err)
-				}
 				if endpoint.RouterManagesProofSubmission() {
 					log.Printf("[SendEthTx] Sending ICS26Router.updateConsensusState tx for clientId=%s...", cosmosClientID)
 					return ics26Router.UpdateConsensusState(auth, cosmosClientID, data)
@@ -702,11 +704,6 @@ func (h *Handler) SendEthTx(stdCtx context.Context, endpoint services.EVMEndpoin
 				log.Printf("[SendEthTx] Sending direct SpectreClient.updateConsensusState tx...")
 				return spectreClient.UpdateConsensusState(auth, data)
 			default:
-				txLabel = "updateApplicationState"
-				data, err := relayerclient.EncodeUpdateApplicationStateMsg(msg.AppMsg)
-				if err != nil {
-					return nil, fmt.Errorf("failed to encode updateApplicationState msg: %w", err)
-				}
 				if endpoint.RouterManagesProofSubmission() {
 					log.Printf("[SendEthTx] Sending ICS26Router.updateApplicationState tx for clientId=%s...", cosmosClientID)
 					return ics26Router.UpdateApplicationState(auth, cosmosClientID, data)
@@ -745,16 +742,16 @@ func (h *Handler) SendEthTx(stdCtx context.Context, endpoint services.EVMEndpoin
 		}
 	}
 
-	// A packet is simulated before it is broadcast; a client update is not (see
-	// preflightEthCall).
-	if input, label, isPacket, err := packetCallInput(msg); err != nil {
+	// A packet and a client update are simulated before they are broadcast (see
+	// preflightEthCall); a direct light-client call is not.
+	if to, input, label, simulate, err := ethCallInput(endpoint, cosmosClientID, msg); err != nil {
 		return err
-	} else if isPacket {
+	} else if simulate {
 		from, err := h.EthSignerAddress()
 		if err != nil {
 			return err
 		}
-		if err := h.preflightEthCall(stdCtx, endpoint, from, *endpoint.RouterContract(), input, gasLimit, label); err != nil {
+		if err := h.preflightEthCall(stdCtx, endpoint, from, to, input, gasLimit, label); err != nil {
 			return err
 		}
 	}
