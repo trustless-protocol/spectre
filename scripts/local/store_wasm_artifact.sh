@@ -11,7 +11,8 @@ proposal_title="$2"
 proposal_summary="$3"
 if [ ! -f "$artifact_path" ]; then
   echo "missing optimized artifact: $artifact_path" >&2
-  echo "run VALIDATE_OPTIMIZED=1 scripts/validate-l2-clients.sh first" >&2
+  # cw_ics08_wasm_<client>.wasm is what `just build-cw-ics08-wasm-<client>` writes.
+  echo "build it first: just build-$(basename "$artifact_path" .wasm | tr '_' '-')" >&2
   exit 1
 fi
 
