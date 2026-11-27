@@ -7,6 +7,7 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -47,6 +48,7 @@ func buildCosmosToL2Dest(
 	p services.Prover,
 	txHandler services.TransactionHandler,
 	relayStateDir string,
+	proofTimeout time.Duration,
 ) (*services.Services, services.RelayDeps, func(), error) {
 	var zero services.RelayDeps
 
@@ -144,6 +146,7 @@ func buildCosmosToL2Dest(
 	} else {
 		svc = services.New(txHandler, p, cosmosConfig, recoveryState)
 	}
+	svc.SetRelayProofTimeout(proofTimeout)
 	return svc, deps, cleanup, nil
 }
 

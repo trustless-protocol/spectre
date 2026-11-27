@@ -113,6 +113,14 @@ func NewOneShot(txHandler TransactionHandler, prover Prover, cosmosConfig Config
 	return svc
 }
 
+// SetRelayProofTimeout gives each proof the relay loop waits for at most budget
+// (start --proof-timeout); a budget <= 0 keeps DefaultProofTimeout. Call it before
+// the services reach a relay loop: the worker it changes is not guarded. Not for
+// NewOneShot services, which wait through WaitProof.
+func (s *Services) SetRelayProofTimeout(budget time.Duration) {
+	s.worker.awaitProof = relayAwaitProof(budget)
+}
+
 // RecoveryState returns the durable recovery store wired for this source. It is
 // nil for one-shot commands and source types that do not use gap recovery.
 func (s *Services) RecoveryState() *RecoveryStateStore { return s.recovery }
@@ -263,11 +271,14 @@ type evmTimeoutScanOptions struct {
 	timeoutSend          func(context.Context, evmTimeoutDeps, EthPacket, *client.LightBlock) timeoutSendOutcome
 }
 
+// NewWorker is the relay-loop worker: it polls GetProof on the relay cadence and
+// gives each proof at most DefaultProofTimeout (see relayAwaitProof). start changes
+// the budget through Services.SetRelayProofTimeout.
 func NewWorker(txHandler TransactionHandler, prover Prover) *Worker {
 	return &Worker{
 		TxHandler:  txHandler,
 		Prover:     prover,
-		awaitProof: submitAndAwaitProof,
+		awaitProof: relayAwaitProof(defaultProofBudget),
 	}
 }
 

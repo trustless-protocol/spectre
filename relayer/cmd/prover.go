@@ -30,10 +30,9 @@ const (
 	envProverVKSHA256  = "PROVER_VK_SHA256"
 
 	flagProofTimeout = "proof-timeout"
-	// defaultProofTimeout bounds how long a one-shot command waits for each proof. Only
-	// small-bucket proofs have been timed (seconds); a large bucket on a slow host may
-	// need more, which the flag allows.
-	defaultProofTimeout = 10 * time.Minute
+	// defaultProofTimeout bounds how long a command waits for each proof; see
+	// services.DefaultProofTimeout.
+	defaultProofTimeout = services.DefaultProofTimeout
 )
 
 // proverDialBudget is how long a command waits for the prover to answer Info before it
@@ -151,9 +150,9 @@ func dialProver(ctx context.Context, cmd *cobra.Command, logger *zap.Logger) (pr
 	return c, nil
 }
 
-// registerProofTimeoutFlag declares --proof-timeout on a one-shot command that proves.
-// start has no such flag: its relay loop retries on its own cadence and is stopped by
-// its signal context.
+// registerProofTimeoutFlag declares --proof-timeout on a command that proves. On start
+// a proof that runs out of it is retried on the relay loop's cadence; its signal
+// context alone is no bound, because it ends only at shutdown (#606 P1-3).
 func registerProofTimeoutFlag(cmd *cobra.Command) {
 	cmd.Flags().Duration(flagProofTimeout, defaultProofTimeout,
 		"how long to wait for each proof from the prover before giving up (for example 10m, 1h)")

@@ -17,6 +17,18 @@ const (
 	proofRetryBackoff = 2 * time.Second
 )
 
+// DefaultProofTimeout bounds each proof wait unless the caller sets its own budget
+// (--proof-timeout on start and on the one-shot commands that prove). Only
+// small-bucket proofs have been timed (seconds); a large bucket on a slow host may
+// need more, which the flag allows.
+const DefaultProofTimeout = 10 * time.Minute
+
+// defaultProofBudget is DefaultProofTimeout, a variable so tests do not wait it out.
+var defaultProofBudget = DefaultProofTimeout
+
+// awaitProofFunc waits for one proof of sigs.
+type awaitProofFunc func(context.Context, Prover, []proverclient.ValidatorSignature) (proverclient.ProofResult, error)
+
 // submitAndAwaitProof drives the async prover API from a synchronous relay
 // step: submit, then poll GetProof on the relayer's cadence until the job
 // finishes or ctx expires. Retry policy lives here — the prover never
@@ -126,27 +138,47 @@ func submitAndWaitProof(ctx context.Context, p Prover, sigs []proverclient.Valid
 	}
 }
 
-// ErrProofTimeout marks a one-shot command that gave up waiting for a proof.
+// ErrProofTimeout marks a proof wait that ran out of its budget. It is not
+// permanent: the relay loop tries again on its own cadence, and a one-shot command
+// reports it and exits.
 var ErrProofTimeout = errors.New("no proof within the proof timeout")
+
+// relayAwaitProof bounds submitAndAwaitProof by budget, for the relay loop.
+//
+// The relay loop's context ends only at shutdown, so without a budget a job the
+// prover never finished (stuck queued or proving, or a prover that went away and
+// never came back) held the batch, and the client-update lock the batch holds, for
+// as long as the process ran (#606 P1-3). A timed-out wait is transient: the batch
+// re-queues its packets, and the expiry refresh and the periodic rotation back off
+// and try again. Giving up loses nothing, because the prover derives the job id from
+// the input: a later attempt with the same signatures gets the same job back.
+func relayAwaitProof(budget time.Duration) awaitProofFunc {
+	return boundProofWait(budget, submitAndAwaitProof)
+}
 
 // oneShotAwaitProof bounds submitAndWaitProof by budget, for operator commands.
 //
 // Those commands run on a context with no deadline, and submitAndWaitProof waits
 // out an unreachable prover, so a prover that died mid-proof and never came back
-// left the command waiting forever while it held the signer lock. The budget
-// covers the proof alone, not the transaction after it: a deadline around the
-// whole command could end it after a transaction was broadcast, reporting a
-// failure for a transaction that still lands.
+// left the command waiting forever while it held the signer lock.
+func oneShotAwaitProof(budget time.Duration) awaitProofFunc {
+	return boundProofWait(budget, submitAndWaitProof)
+}
+
+// boundProofWait gives each call to await at most budget. A budget <= 0 means
+// defaultProofBudget: nothing waits on the prover without a bound.
 //
-// A budget <= 0 means no bound, for a worker that never proves.
-func oneShotAwaitProof(budget time.Duration) func(context.Context, Prover, []proverclient.ValidatorSignature) (proverclient.ProofResult, error) {
+// The budget covers the proof alone, not the transaction after it: a deadline
+// around the whole step could end it after a transaction was broadcast, reporting a
+// failure for a transaction that still lands.
+func boundProofWait(budget time.Duration, await awaitProofFunc) awaitProofFunc {
+	if budget <= 0 {
+		budget = defaultProofBudget
+	}
 	return func(ctx context.Context, p Prover, sigs []proverclient.ValidatorSignature) (proverclient.ProofResult, error) {
-		if budget <= 0 {
-			return submitAndWaitProof(ctx, p, sigs)
-		}
 		proofCtx, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
-		result, err := submitAndWaitProof(proofCtx, p, sigs)
+		result, err := await(proofCtx, p, sigs)
 		if err != nil && ctx.Err() == nil && errors.Is(proofCtx.Err(), context.DeadlineExceeded) {
 			return proverclient.ProofResult{}, fmt.Errorf("%w (%s): %w", ErrProofTimeout, budget, err)
 		}

@@ -67,8 +67,9 @@ type buildCosmosToEthSourceOptions struct {
 	// configurations again -- the failure this field exists to remove.
 	relaysEVMToCosmos bool
 
-	// proofTimeout bounds each proof a one-shot caller (no subscriptions, no state
-	// dir) waits for; see services.NewOneShot. The relay loop ignores it.
+	// proofTimeout bounds each proof the services wait for: a one-shot caller's
+	// through services.NewOneShot, start's through Services.SetRelayProofTimeout.
+	// Zero keeps services.DefaultProofTimeout on the relay loop.
 	proofTimeout time.Duration
 }
 
@@ -436,9 +437,11 @@ func buildCosmosToEthSource(
 			cleanup()
 			return nil, zero, nil, err
 		}
+		svc.SetRelayProofTimeout(options.proofTimeout)
 	} else {
 		if options.startSubscriptions {
 			svc = services.New(txHandler, p, cosmosConfig, recoveryState)
+			svc.SetRelayProofTimeout(options.proofTimeout)
 		} else {
 			svc = services.NewOneShot(txHandler, p, cosmosConfig, options.proofTimeout)
 		}

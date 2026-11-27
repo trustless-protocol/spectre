@@ -319,3 +319,116 @@ func TestOneShotAwaitProof_AProofWithinTheBudgetIsReturned(t *testing.T) {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 }
+
+// ---- relay-loop proof budget (#606 P1-3) --------------------------------------
+
+// stuckJobProver accepts the job and then reports it in progress forever: a prover
+// wedged on the job, or anything answering in its place on the plaintext gRPC
+// connection.
+func stuckJobProver(status proverclient.Status) *proofClientFake {
+	return &proofClientFake{
+		submit: func(int) (proverclient.ProofID, error) { return proverclient.ProofID{1}, nil },
+		get: func(int, proverclient.ProofID) (proverclient.ProofJob, error) {
+			return proverclient.ProofJob{Status: status}, nil
+		},
+	}
+}
+
+// proofBackstop is the parent context these tests give a proof wait. It only exists
+// so that a wait with no bound of its own fails the test instead of hanging it: the
+// budgets under test are all far below it.
+const proofBackstop = 2 * time.Second
+
+func generateProofWithBackstop(t *testing.T, w *Worker) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), proofBackstop)
+	defer cancel()
+	_, err := w.generateProof(ctx, nil)
+	return err
+}
+
+// The relay loop waited on a proof until its context ended, and its context ends
+// only at shutdown. A job stuck QUEUED or PROVING therefore held the batch, and the
+// client-update lock the batch holds, for as long as the process ran.
+func TestRelayAwaitProof_GivesUpOnAStuckJob(t *testing.T) {
+	for _, status := range []proverclient.Status{proverclient.StatusQueued, proverclient.StatusProving} {
+		t.Run(string(status), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), proofBackstop)
+			defer cancel()
+			_, err := relayAwaitProof(50*time.Millisecond)(ctx, stuckJobProver(status), nil)
+			if !errors.Is(err, ErrProofTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v, want ErrProofTimeout wrapping context.DeadlineExceeded", err)
+			}
+			if !strings.Contains(err.Error(), "50ms") {
+				t.Errorf("err = %v, want the budget in the message", err)
+			}
+			// The next attempt may well succeed: the prover can be restarted or the
+			// job can finish. Permanent would drop the packets riding on the update.
+			if errors.Is(err, ErrPermanentRelayFailure) {
+				t.Fatalf("err = %v is permanent; a timed-out proof must be retried", err)
+			}
+		})
+	}
+}
+
+// Shutdown is not a timeout, and must not be reported as one.
+func TestRelayAwaitProof_ShutdownIsNotATimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	_, err := relayAwaitProof(time.Minute)(ctx, stuckJobProver(proverclient.StatusProving), nil)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrProofTimeout) {
+		t.Fatalf("err = %v, want context.Canceled and not ErrProofTimeout", err)
+	}
+}
+
+func TestRelayAwaitProof_AProofWithinTheBudgetIsReturned(t *testing.T) {
+	p := &proofClientFake{
+		submit: func(int) (proverclient.ProofID, error) { return proverclient.ProofID{1}, nil },
+		get: func(int, proverclient.ProofID) (proverclient.ProofJob, error) {
+			return proverclient.ProofJob{Status: proverclient.StatusDone, Result: &proverclient.ProofResult{Bucket: 4}}, nil
+		},
+	}
+	result, err := relayAwaitProof(time.Minute)(context.Background(), p, nil)
+	if err != nil || result.Bucket != 4 {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+}
+
+// Every way of getting a relay-loop worker waits on the prover with a bound, so a
+// constructor added later, or a caller that forgets the setter, cannot bring the
+// unbounded wait back.
+func TestEveryRelayWorkerBoundsTheProofWait(t *testing.T) {
+	saved := defaultProofBudget
+	defaultProofBudget = 50 * time.Millisecond
+	t.Cleanup(func() { defaultProofBudget = saved })
+
+	p := stuckJobProver(proverclient.StatusProving)
+	pending, err := NewWithPendingState(nil, p, DefaultConfig(), t.TempDir())
+	if err != nil {
+		t.Fatalf("NewWithPendingState: %v", err)
+	}
+	unset := New(nil, p, DefaultConfig())
+	unset.SetRelayProofTimeout(0)
+	set := New(nil, p, DefaultConfig())
+	set.SetRelayProofTimeout(30 * time.Millisecond)
+
+	for _, tc := range []struct {
+		name   string
+		worker *Worker
+		budget string
+	}{
+		{"NewWorker", NewWorker(nil, p), "50ms"},
+		{"zero Worker", &Worker{Prover: p}, "50ms"},
+		{"New", New(nil, p, DefaultConfig()).worker, "50ms"},
+		{"NewWithPendingState", pending.worker, "50ms"},
+		{"SetRelayProofTimeout(0) keeps the default", unset.worker, "50ms"},
+		{"SetRelayProofTimeout", set.worker, "30ms"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := generateProofWithBackstop(t, tc.worker)
+			if !errors.Is(err, ErrProofTimeout) || !strings.Contains(err.Error(), tc.budget) {
+				t.Fatalf("err = %v, want ErrProofTimeout after %s", err, tc.budget)
+			}
+		})
+	}
+}

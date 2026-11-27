@@ -248,8 +248,10 @@ func TestProofTimeout_DefaultsToTenMinutesAndRefusesNoBound(t *testing.T) {
 	}
 }
 
-func TestOneShotProvingCommandsHaveAProofTimeout(t *testing.T) {
-	for _, cmd := range []*cobra.Command{UpdateClient(zap.NewNop()), SubmitMisbehaviour(zap.NewNop())} {
+// start is in the list since #606 P1-3: its relay loop waited on a proof until
+// shutdown.
+func TestProvingCommandsHaveAProofTimeout(t *testing.T) {
+	for _, cmd := range []*cobra.Command{UpdateClient(zap.NewNop()), SubmitMisbehaviour(zap.NewNop()), Start(zap.NewNop())} {
 		f := cmd.Flags().Lookup(flagProofTimeout)
 		if f == nil {
 			t.Errorf("%s has no --%s", cmd.Name(), flagProofTimeout)
