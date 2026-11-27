@@ -22,8 +22,10 @@ func (o timeoutSendOutcome) packetIsDone() bool {
 	return o == timeoutSent || o == timeoutAlreadyReceived
 }
 
-// timeoutOutcomeForError charges only an error that proves this packet's
-// transaction was included and deterministically reverted. RPC, broadcast,
+// timeoutOutcomeForError charges only an error that proves this packet's own
+// transaction cannot succeed: it was included and deterministically reverted,
+// or Cosmos CheckTx refused the packet for what it carries (#606 P1-4,
+// isCosmosPacketRejection in transaction/cosmos.go). RPC, other broadcast,
 // proof-endpoint, and receipt-wait failures are infrastructure deferrals.
 func timeoutOutcomeForError(err error) timeoutSendOutcome {
 	if errors.Is(err, client.ErrPacketAlreadyReceived) {

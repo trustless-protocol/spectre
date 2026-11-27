@@ -37,6 +37,15 @@ func poisonRecvPacket() sdk.Msg {
 // here: it was never dropped and came back into every batch (#606 P1-4).
 func TestCosmosPacketRejectionIsPermanentAtCheckTx(t *testing.T) {
 	packet := []sdk.Msg{poisonRecvPacket()}
+	// Every packet message kind the relayer sends to Cosmos, each alone and each
+	// behind a client update the way a folded transaction carries it.
+	pkt := poisonRecvPacket().(*channeltypesv2.MsgRecvPacket).Packet
+	carriers := map[string][]sdk.Msg{
+		"recv":          packet,
+		"ack":           {&channeltypesv2.MsgAcknowledgement{Packet: pkt}},
+		"timeout":       {&channeltypesv2.MsgTimeout{Packet: pkt}},
+		"update + recv": {cosmosOOGTestMessage(), poisonRecvPacket()},
+	}
 
 	// The codes come from the registrations, not restated, so an upstream
 	// renumbering fails here instead of silently reclassifying.
@@ -50,8 +59,10 @@ func TestCosmosPacketRejectionIsPermanentAtCheckTx(t *testing.T) {
 	} {
 		codespace, code := registered.Codespace(), registered.ABCICode()
 		t.Run(registered.Error(), func(t *testing.T) {
-			if err := newCosmosCheckTxFailure(packet, code, codespace, registered.Error(), nil); !errors.Is(err, services.ErrPermanentRelayFailure) {
-				t.Fatalf("%s/%d refusing a packet must be permanent, got %v", codespace, code, err)
+			for kind, msgs := range carriers {
+				if err := newCosmosCheckTxFailure(msgs, code, codespace, registered.Error(), nil); !errors.Is(err, services.ErrPermanentRelayFailure) {
+					t.Fatalf("%s/%d refusing a %s transaction must be permanent, got %v", codespace, code, kind, err)
+				}
 			}
 			// A client update sent alone keeps its classification.
 			if err := newCosmosCheckTxFailure([]sdk.Msg{cosmosOOGTestMessage()}, code, codespace, registered.Error(), nil); errors.Is(err, services.ErrPermanentRelayFailure) {
