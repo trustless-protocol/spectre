@@ -150,8 +150,14 @@ var ErrProofTimeout = errors.New("no proof within the proof timeout")
 // never came back) held the batch, and the client-update lock the batch holds, for
 // as long as the process ran (#606 P1-3). A timed-out wait is transient: the batch
 // re-queues its packets, and the expiry refresh and the periodic rotation back off
-// and try again. Giving up loses nothing, because the prover derives the job id from
-// the input: a later attempt with the same signatures gets the same job back.
+// and try again.
+//
+// Giving up does lose the job. Every relay update proves the latest source block, so
+// a retry carries new signatures and gets a new job id, and the prover has no way to
+// cancel the old one, which stays in its queue. A prover that needs longer than the
+// budget therefore never lands a relay proof, and fills its queue with abandoned
+// jobs. Without a budget it landed late. The budget must exceed the slowest
+// expected proof.
 func relayAwaitProof(budget time.Duration) awaitProofFunc {
 	return boundProofWait(budget, submitAndAwaitProof)
 }
