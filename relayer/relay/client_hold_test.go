@@ -549,6 +549,25 @@ func (d *foldingSentinelPoisonDest) RelayWithUpdate(_ context.Context, _ string,
 	return nil
 }
 
+// freezingSentinelPoisonDest is sentinelPoisonDest whose client really freezes
+// once a singleton lands: from then on every message reverts with
+// FrozenClientState() and the status reads Frozen.
+type freezingSentinelPoisonDest struct {
+	sentinelPoisonDest
+}
+
+func (d *freezingSentinelPoisonDest) RelayPackets(ctx context.Context, packets []chain.RelayPacket) (int, error) {
+	if !d.active {
+		d.relayCalls++
+		return 0, frozenRevert
+	}
+	n, err := d.sentinelPoisonDest.RelayPackets(ctx, packets)
+	if err == nil {
+		d.active, d.status = false, "Frozen"
+	}
+	return n, err
+}
+
 func relayedPayloads(packets []chain.RelayPacket) string {
 	payloads := make([]string, len(packets))
 	for i, p := range packets {
@@ -627,9 +646,10 @@ func TestClientRefusalIsCheckedAgainstClientStatus(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		dst  statusDest
+		held string // what the hold says: the status read, if there is one
 	}{
-		{"frozen client still holds", statusDest{status: "Frozen"}},
-		{"unreadable status still holds", statusDest{statusErr: errors.New("rpc down")}},
+		{"frozen client still holds", statusDest{status: "Frozen"}, "is Frozen"},
+		{"unreadable status still holds", statusDest{statusErr: errors.New("rpc down")}, "is not active"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dst := &sentinelPoisonDest{statusDest: tc.dst, poison: "b"}
@@ -647,8 +667,46 @@ func TestClientRefusalIsCheckedAgainstClientStatus(t *testing.T) {
 			if dst.statusCalls != 1 {
 				t.Fatalf("want exactly one status read, got %d", dst.statusCalls)
 			}
+			if held := *m.clientHold.Load(); !strings.Contains(held, tc.held) {
+				t.Fatalf("the hold must say %q, got %q", tc.held, held)
+			}
 		})
 	}
+
+	// A forged selector starts the isolation, and the client really freezes part
+	// way through it. The status read inside the isolation says Frozen, so the
+	// packet that hit the freeze and every one after it are held, not dropped.
+	t.Run("real freeze during isolation holds the rest, naming the status", func(t *testing.T) {
+		dst := &freezingSentinelPoisonDest{sentinelPoisonDest: sentinelPoisonDest{
+			statusDest: statusDest{active: true, status: "Active"}, poison: "c",
+		}}
+		m, _ := newLedgerModule(t, &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		var rq []int
+		out := captureLog(func() { rq = m.handleBatch(context.Background(), threePackets()) })
+
+		if got := relayedPayloads(dst.relayed); got != "a" {
+			t.Fatalf("the first singleton landed before the freeze, got %q", got)
+		}
+		if len(rq) != 2 || rq[0] != 1 || rq[1] != 2 {
+			t.Fatalf("the packets after the freeze must be re-queued, got %v", rq)
+		}
+		// batch + "a" + "b": once the client refuses, "c" is not sent into it.
+		if dst.relayCalls != 3 {
+			t.Fatalf("isolation must stop at the freeze, got %d RelayPackets calls", dst.relayCalls)
+		}
+		if strings.Contains(out, "DROP") || m.heldAfterDrop(chain.AckPacket, []byte("b")) ||
+			m.heldAfterDrop(chain.SendPacket, []byte("c")) {
+			t.Fatalf("nothing may be dropped on a real freeze:\n%s", out)
+		}
+		held := m.clientHold.Load()
+		if held == nil {
+			t.Fatalf("a real freeze must arm the hold:\n%s", out)
+		}
+		if !strings.Contains(*held, "is Frozen") {
+			t.Fatalf("the hold must name the status it read, got %q", *held)
+		}
+	})
 
 	// The same check guards the client-update holds, in handleBatch and in the
 	// loops beside it.

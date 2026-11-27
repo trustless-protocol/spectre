@@ -51,8 +51,9 @@ func (m *Module) clientAnswersActive(ctx context.Context) (string, bool) {
 }
 
 // attributeClientRefusal checks a not-active refusal of a message against the
-// client's status before anything holds on it, and returns the error the
-// caller should act on.
+// client's status before anything holds on it. It returns the error the caller
+// should act on, and the status it read, for the hold to name ("" when nothing
+// was read or the read failed).
 //
 // The sentinel cannot be trusted on its own. The EVM handler reads it from the
 // revert selector of FrozenClientState(), and four bytes of revert data belong
@@ -67,17 +68,17 @@ func (m *Module) clientAnswersActive(ctx context.Context) (string, bool) {
 // packet that carries it is dropped into the drop ledger. Any other answer
 // keeps the sentinel: Frozen or Expired is the hold's case, and an unreadable
 // status is no evidence against a real freeze.
-func (m *Module) attributeClientRefusal(ctx context.Context, err error) error {
+func (m *Module) attributeClientRefusal(ctx context.Context, err error) (status string, attributed error) {
 	if !isClientNotActive(err) {
-		return err
+		return "", err
 	}
 	status, active := m.clientAnswersActive(ctx)
 	if !active {
-		return err
+		return status, err
 	}
 	log.Printf("WARN [%s Relay] destination refused with a not-active error, but client %s reads %s: "+
 		"treating it as the message's own failure, not holding (%v)", m.name, m.clientID, status, err)
-	return chain.Permanent(refusalNotByClient{cause: err, status: status})
+	return status, chain.Permanent(refusalNotByClient{cause: err, status: status})
 }
 
 // refusalNotByClient is a not-active refusal whose client answered Active.
