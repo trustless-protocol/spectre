@@ -67,9 +67,10 @@ type buildCosmosToEthSourceOptions struct {
 	// configurations again -- the failure this field exists to remove.
 	relaysEVMToCosmos bool
 
-	// proofTimeout bounds each proof a one-shot caller (no subscriptions, no state
-	// dir) waits for; see services.NewOneShot. The relay loop ignores it.
-	proofTimeout time.Duration
+	// proofTimeouts bounds each proof the services wait for, by bucket: a one-shot
+	// caller's through services.NewOneShot, start's through
+	// Services.SetRelayProofTimeouts. The zero value is the default table.
+	proofTimeouts services.ProofTimeouts
 }
 
 // relayClientIDs is one cosmos_to_eth path's identity after overrides.
@@ -436,11 +437,13 @@ func buildCosmosToEthSource(
 			cleanup()
 			return nil, zero, nil, err
 		}
+		svc.SetRelayProofTimeouts(options.proofTimeouts)
 	} else {
 		if options.startSubscriptions {
 			svc = services.New(txHandler, p, cosmosConfig, recoveryState)
+			svc.SetRelayProofTimeouts(options.proofTimeouts)
 		} else {
-			svc = services.NewOneShot(txHandler, p, cosmosConfig, options.proofTimeout)
+			svc = services.NewOneShot(txHandler, p, cosmosConfig, options.proofTimeouts)
 		}
 	}
 	return svc, deps, cleanup, nil

@@ -91,6 +91,7 @@ type Client struct {
 	// Info first (refreshInfo), from whichever goroutine is submitting.
 	mu        sync.Mutex
 	maxBucket int
+	buckets   []int  // the buckets served, ascending
 	served    string // the bucket set and its vk digests, to log a change once
 }
 
@@ -176,19 +177,22 @@ func (c *Client) applyInfo(info *proverpb.InfoResponse) error {
 		return err
 	}
 	maxBucket := 0
+	sizes := make([]int, 0, len(buckets))
 	parts := make([]string, 0, len(buckets))
 	for _, b := range buckets {
 		if int(b.GetBucket()) > maxBucket {
 			maxBucket = int(b.GetBucket())
 		}
+		sizes = append(sizes, int(b.GetBucket()))
 		parts = append(parts, fmt.Sprintf("%d:%x", b.GetBucket(), b.GetVkSha256()))
 	}
+	sort.Ints(sizes)
 	sort.Strings(parts)
 	served := strings.Join(parts, ",")
 
 	c.mu.Lock()
 	previous, previousMax := c.served, c.maxBucket
-	c.maxBucket, c.served = maxBucket, served
+	c.maxBucket, c.buckets, c.served = maxBucket, sizes, served
 	c.mu.Unlock()
 
 	if served == previous {
@@ -264,6 +268,21 @@ func (c *Client) MaxBucket() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.maxBucket
+}
+
+// BucketFor is the bucket the prover will pad signers signatures to, from the last
+// Info: the smallest served bucket that fits them, the rule its SubmitProof applies. It
+// is 0 when none fits. A prover restarted with other buckets is only seen at the next
+// submit, so the answer can be one Info stale.
+func (c *Client) BucketFor(signers int) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, b := range c.buckets {
+		if b >= signers {
+			return b
+		}
+	}
+	return 0
 }
 
 // callContext bounds one RPC three ways: by the caller's ctx, by Close, and by the call

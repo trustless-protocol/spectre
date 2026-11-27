@@ -17,6 +17,9 @@ const (
 	proofRetryBackoff = 2 * time.Second
 )
 
+// awaitProofFunc waits for one proof of sigs.
+type awaitProofFunc func(context.Context, Prover, []proverclient.ValidatorSignature) (proverclient.ProofResult, error)
+
 // submitAndAwaitProof drives the async prover API from a synchronous relay
 // step: submit, then poll GetProof on the relayer's cadence until the job
 // finishes or ctx expires. Retry policy lives here — the prover never
@@ -126,32 +129,69 @@ func submitAndWaitProof(ctx context.Context, p Prover, sigs []proverclient.Valid
 	}
 }
 
-// ErrProofTimeout marks a one-shot command that gave up waiting for a proof.
+// ErrProofTimeout marks a proof wait that ran out of its budget. It is not
+// permanent: the relay loop tries again on its own cadence, and a one-shot command
+// reports it and exits.
 var ErrProofTimeout = errors.New("no proof within the proof timeout")
+
+// relayAwaitProof bounds submitAndAwaitProof by the budget of the proof's bucket, for
+// the relay loop.
+//
+// The relay loop's context ends only at shutdown, so without a budget a job the
+// prover never finished (stuck queued or proving, or a prover that went away and
+// never came back) held the batch, and the client-update lock the batch holds, for
+// as long as the process ran (#606 P1-3). A timed-out wait is transient: the batch
+// re-queues its packets, and the expiry refresh and the periodic rotation back off
+// and try again.
+//
+// Giving up does lose the job. Every relay update proves the latest source block, so
+// a retry carries new signatures and gets a new job id, and the prover cannot be told
+// to drop the old one: its worker may still spend a prove on it. A prover that needs
+// longer than the budget therefore never lands a relay proof, where without a budget
+// it landed late. Each budget must exceed the slowest expected proof of its bucket,
+// queueing included.
+func relayAwaitProof(budgets ProofTimeouts) awaitProofFunc {
+	return boundProofWait(budgets, submitAndAwaitProof)
+}
 
 // oneShotAwaitProof bounds submitAndWaitProof by budget, for operator commands.
 //
 // Those commands run on a context with no deadline, and submitAndWaitProof waits
 // out an unreachable prover, so a prover that died mid-proof and never came back
-// left the command waiting forever while it held the signer lock. The budget
-// covers the proof alone, not the transaction after it: a deadline around the
-// whole command could end it after a transaction was broadcast, reporting a
-// failure for a transaction that still lands.
+// left the command waiting forever while it held the signer lock.
+func oneShotAwaitProof(budgets ProofTimeouts) awaitProofFunc {
+	return boundProofWait(budgets, submitAndWaitProof)
+}
+
+// boundProofWait gives each call to await at most the budget of the bucket the prover
+// will pad its signatures to (Prover.BucketFor). The zero ProofTimeouts is the default
+// table: nothing waits on the prover without a bound.
 //
-// A budget <= 0 means no bound, for a worker that never proves.
-func oneShotAwaitProof(budget time.Duration) func(context.Context, Prover, []proverclient.ValidatorSignature) (proverclient.ProofResult, error) {
+// The budget covers the proof alone, not the transaction after it: a deadline
+// around the whole step could end it after a transaction was broadcast, reporting a
+// failure for a transaction that still lands.
+func boundProofWait(budgets ProofTimeouts, await awaitProofFunc) awaitProofFunc {
+	budgets = budgets.orDefaults()
 	return func(ctx context.Context, p Prover, sigs []proverclient.ValidatorSignature) (proverclient.ProofResult, error) {
-		if budget <= 0 {
-			return submitAndWaitProof(ctx, p, sigs)
-		}
+		bucket := p.BucketFor(len(sigs))
+		budget := budgets.For(bucket)
 		proofCtx, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
-		result, err := submitAndWaitProof(proofCtx, p, sigs)
+		result, err := await(proofCtx, p, sigs)
 		if err != nil && ctx.Err() == nil && errors.Is(proofCtx.Err(), context.DeadlineExceeded) {
-			return proverclient.ProofResult{}, fmt.Errorf("%w (%s): %w", ErrProofTimeout, budget, err)
+			return proverclient.ProofResult{}, fmt.Errorf("%w (%s, %s): %w", ErrProofTimeout, budget, bucketLabel(bucket), err)
 		}
 		return result, err
 	}
+}
+
+// bucketLabel names bucket in a timeout: "bucket 16", or "bucket unknown" when no
+// served bucket fits the signatures (Prover.BucketFor answered 0).
+func bucketLabel(bucket int) string {
+	if bucket <= 0 {
+		return "bucket unknown"
+	}
+	return fmt.Sprintf("bucket %d", bucket)
 }
 
 func submitProofWithBackoff(ctx context.Context, p Prover, sigs []proverclient.ValidatorSignature) (proverclient.ProofID, error) {

@@ -47,6 +47,7 @@ func buildCosmosToL2Dest(
 	p services.Prover,
 	txHandler services.TransactionHandler,
 	relayStateDir string,
+	proofTimeouts services.ProofTimeouts,
 ) (*services.Services, services.RelayDeps, func(), error) {
 	var zero services.RelayDeps
 
@@ -144,6 +145,7 @@ func buildCosmosToL2Dest(
 	} else {
 		svc = services.New(txHandler, p, cosmosConfig, recoveryState)
 	}
+	svc.SetRelayProofTimeouts(proofTimeouts)
 	return svc, deps, cleanup, nil
 }
 

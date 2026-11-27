@@ -30,10 +30,6 @@ const (
 	envProverVKSHA256  = "PROVER_VK_SHA256"
 
 	flagProofTimeout = "proof-timeout"
-	// defaultProofTimeout bounds how long a one-shot command waits for each proof. Only
-	// small-bucket proofs have been timed (seconds); a large bucket on a slow host may
-	// need more, which the flag allows.
-	defaultProofTimeout = 10 * time.Minute
 )
 
 // proverDialBudget is how long a command waits for the prover to answer Info before it
@@ -151,25 +147,27 @@ func dialProver(ctx context.Context, cmd *cobra.Command, logger *zap.Logger) (pr
 	return c, nil
 }
 
-// registerProofTimeoutFlag declares --proof-timeout on a one-shot command that proves.
-// start has no such flag: its relay loop retries on its own cadence and is stopped by
-// its signal context.
+// registerProofTimeoutFlag declares --proof-timeout on a command that proves. On start
+// a proof that runs out of it is retried on the relay loop's cadence; its signal
+// context alone is no bound, because it ends only at shutdown (#606 P1-3).
 func registerProofTimeoutFlag(cmd *cobra.Command) {
-	cmd.Flags().Duration(flagProofTimeout, defaultProofTimeout,
-		"how long to wait for each proof from the prover before giving up (for example 10m, 1h)")
+	cmd.Flags().String(flagProofTimeout, services.DefaultProofTimeouts().String(),
+		"how long to wait for each proof from the prover before giving up, by bucket: "+
+			"16=8m changes one bucket, 30m sets every bucket, 4=1m,30m does both")
 }
 
-// proofTimeout reads --proof-timeout. Zero or negative is refused: waiting without a
-// bound is the hang the flag exists to prevent.
-func proofTimeout(cmd *cobra.Command) (time.Duration, error) {
-	d, err := cmd.Flags().GetDuration(flagProofTimeout)
+// proofTimeout reads --proof-timeout (services.ParseProofTimeouts). A budget of zero or
+// less is refused: waiting without a bound is the hang the flag exists to prevent.
+func proofTimeout(cmd *cobra.Command) (services.ProofTimeouts, error) {
+	value, err := cmd.Flags().GetString(flagProofTimeout)
 	if err != nil {
-		return 0, fmt.Errorf("get --%s: %w", flagProofTimeout, err)
+		return services.ProofTimeouts{}, fmt.Errorf("get --%s: %w", flagProofTimeout, err)
 	}
-	if d <= 0 {
-		return 0, fmt.Errorf("--%s must be greater than 0, got %s", flagProofTimeout, d)
+	budgets, err := services.ParseProofTimeouts(value)
+	if err != nil {
+		return services.ProofTimeouts{}, fmt.Errorf("--%s: %w", flagProofTimeout, err)
 	}
-	return d, nil
+	return budgets, nil
 }
 
 // explainProofTimeout names the prover when a proof budget ran out, so the operator
@@ -179,6 +177,6 @@ func explainProofTimeout(err error, cmd *cobra.Command) error {
 		return err
 	}
 	return fmt.Errorf("the prover at %s delivered no proof in time: check that proverd is running and "+
-		"reachable from this host, or raise --%s for a large bucket: %w",
+		"reachable from this host, or raise that bucket in --%s: %w",
 		resolveProverAddr(cmd), flagProofTimeout, err)
 }

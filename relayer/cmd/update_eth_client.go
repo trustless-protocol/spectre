@@ -78,7 +78,7 @@ func newUpdateEthClientCommand(logger *zap.Logger, txHandler services.Transactio
 			defer releaseSignerLock()
 			// No prover: the Ethereum light client on Cosmos is updated with beacon
 			// headers, not a Groth16 proof, so there is no proof budget either.
-			worker := services.NewOneShotWorker(txHandler, nil, 0)
+			worker := services.NewOneShotWorker(txHandler, nil, services.ProofTimeouts{})
 			result, err := worker.BuildEthClientUpdateHeaders(
 				cmd.Context(),
 				cosmosEndpoint,

@@ -193,9 +193,9 @@ func SubmitMisbehaviour(logger *zap.Logger) *cobra.Command {
 				proverSvc,
 				txHandler,
 				buildCosmosToEthSourceOptions{
-					ids:          effectiveRelayIDs(cfg.CosmosToEthConfig),
-					roleManager:  effectiveRoleManager(cfg.CosmosToEthConfig),
-					proofTimeout: proofBudget,
+					ids:           effectiveRelayIDs(cfg.CosmosToEthConfig),
+					roleManager:   effectiveRoleManager(cfg.CosmosToEthConfig),
+					proofTimeouts: proofBudget,
 				},
 			)
 			if err != nil {
