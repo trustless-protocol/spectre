@@ -194,7 +194,7 @@ func runAdapterEngine(ctx context.Context, svc *services.Services, deps services
 		// joining this path all leave older packets invisible to it. The Cosmos
 		// source lists its outstanding sends and the acknowledgements it wrote
 		// for ETH sends; the ETH source below does the mirror.
-		relay.WithPacketFlush(0),
+		relay.WithPacketFlush(0, int(deps.Config.BatchConfig.BatchSize)),
 		// Force-rotate the pinned validator set on a fixed cadence so it never
 		// decays below quorum during a quiet period. ETH->Cosmos needs no
 		// equivalent — the beacon client has no pinned set.
@@ -221,7 +221,7 @@ func runAdapterEngine(ctx context.Context, svc *services.Services, deps services
 		// The enumeration backstop for this direction: ETH sends the router still
 		// holds a commitment for, and acknowledgements it wrote for Cosmos sends
 		// that Cosmos still holds a commitment for.
-		relay.WithPacketFlush(0),
+		relay.WithPacketFlush(0, int(deps.Config.BatchConfig.BatchSize)),
 		relay.WithDropLedger(ethToCosmosDrops),
 		// No track hook: the ETH subscriber tracks the sends. The untrack hook
 		// closes a send this module delivered to Cosmos, which is final, with a
