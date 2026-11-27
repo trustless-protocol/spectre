@@ -162,7 +162,8 @@ The generic module provides these reliability properties:
   (`services/dropledger.go`): skipped before any client update, retried after 10 min,
   doubling, cap 6 h; cleared on delivery or settlement; listed by `relayer status`.
   The timeout scanner refunds a dropped send if it expires. Because a multicall is atomic, a
-  permanent BATCH failure retries each packet individually (`relayIsolated`), so a
+  permanent BATCH failure, or a folded Cosmos batch that Simulate refuses (its update
+  sent alone first), retries each packet individually (`relayIsolated`), so a
   poison packet drops alone while its valid siblings still relay. Two cases are
   never dropped: a destination client that is not active holds the direction and
   keeps the packets queued, and an unresolved EVM nonce leaves them in the pending
