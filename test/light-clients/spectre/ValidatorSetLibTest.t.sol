@@ -30,6 +30,10 @@ contract ValidatorSetLibHarness {
     {
         return ValidatorSetLib.readValidatorCacheHeader(validatorsHash, cacheData);
     }
+
+    function isWeakEd25519Key(bytes32 pubKey) external pure returns (bool) {
+        return ValidatorSetLib.isWeakEd25519Key(pubKey);
+    }
 }
 
 contract ValidatorSetLibTest is Test {
@@ -57,6 +61,31 @@ contract ValidatorSetLibTest is Test {
         ValidatorSetLib.ValidatorCacheHeader memory header = h.readValidatorCacheHeader(validatorsHash, cacheData);
         assertEq(header.entryCount, 1, "entry count");
         assertEq(header.totalVotingPower, 100, "total voting power");
+    }
+
+    /// @dev The vectors are shared with relayer/services/weak_keys_test.go, which also derives the 14 encodings
+    ///      of the small-order points from the curve and checks that the fixture lists them, so the Solidity
+    ///      rule, its Go mirror and the curve cannot drift apart unnoticed.
+    function test_isWeakEd25519Key_matchesSharedVectors() public view {
+        string memory raw = vm.readFile("test/fixtures/weak_ed25519_keys.json");
+        bytes32[] memory weak = vm.parseJsonBytes32Array(raw, ".weak");
+        bytes32[] memory notWeak = vm.parseJsonBytes32Array(raw, ".notWeak");
+        assertGe(weak.length, 14, "every small-order encoding is listed");
+        assertGt(notWeak.length, 0, "no notWeak vectors");
+
+        for (uint256 i = 0; i < weak.length; i++) {
+            assertTrue(h.isWeakEd25519Key(weak[i]), vm.toString(weak[i]));
+        }
+        for (uint256 i = 0; i < notWeak.length; i++) {
+            assertFalse(h.isWeakEd25519Key(notWeak[i]), vm.toString(notWeak[i]));
+        }
+    }
+
+    /// @dev The pubkeys the Spectre test suites pin, `bytes32(uint256(0xA0000000 + i))`, stay countable.
+    function test_isWeakEd25519Key_ignoresTestSuiteKeys() public view {
+        for (uint256 i = 0; i < 256; i++) {
+            assertFalse(h.isWeakEd25519Key(bytes32(uint256(0xA0000000 + i))), vm.toString(i));
+        }
     }
 
     function _validatorSet() internal pure returns (ISpectreTendermintMsgs.ValidatorSet memory vs) {

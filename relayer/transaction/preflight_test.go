@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	contractICS26Router "relayer/bindings/ICS26Router"
 	spectreContract "relayer/bindings/SpectreClient"
 	"relayer/rpcmock"
 	services "relayer/services"
@@ -60,6 +61,48 @@ func TestPreflightRefusesARevertingPacket(t *testing.T) {
 			t.Fatalf("broadcast %d transaction(s), want 0", len(sent))
 		}
 	})
+}
+
+// A refund the escrow's rate limit refuses reverts the whole acknowledgement or
+// timeout (#613 12.3). The simulation must stop it before any gas is paid, name the
+// escrow's error, and report it permanent: the module then isolates the packet from
+// its batch-mates, and the drop ledger retries it with backoff for as long as it stays
+// outstanding, which is what lets it through once the escrow's usage has decayed. A
+// transient class would instead re-queue the whole batch, and every flush would
+// rebuild the client update for packets that are refused again.
+func TestPreflightRefusesARefundTheRateLimitHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		msg  any
+	}{
+		{"error acknowledgement", contractICS26Router.IICS26RouterMsgsMsgAckPacket{
+			Packet: samplePacket(), Acknowledgement: []byte{0x47}, MembershipMsg: []byte{0xaa},
+		}},
+		{"timeout", contractICS26Router.IICS26RouterMsgsMsgTimeoutPacket{
+			Packet: samplePacket(), NonMembershipMsg: []byte{0xaa},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := rpcmock.NewEVMNode(t)
+			node.MineEverything(rpcmock.RawReceipt{Status: 0, GasUsed: 900_000, BlockNumber: 100})
+			node.FailCallWith(3, "execution reverted", rateLimitExceededRevert)
+			h, _ := testHandler(t)
+
+			err := h.SendEthTx(testCtx(t), testEndpoint(t, node), "client-0", tc.msg)
+			if !errors.Is(err, services.ErrPermanentRelayFailure) {
+				t.Fatalf("err = %v, want a permanent relay failure so the module isolates the packet", err)
+			}
+			if errors.Is(err, services.ErrClientNotActive) || errors.Is(err, services.ErrValidatorCacheRace) {
+				t.Fatalf("err = %v: a rate-limit refusal says nothing about the client", err)
+			}
+			if !strings.Contains(err.Error(), "RateLimitExceeded(1000, 1500)") {
+				t.Fatalf("err = %v, want it to name the escrow's refusal", err)
+			}
+			if sent := node.SentRawTxs(); len(sent) != 0 {
+				t.Fatalf("broadcast %d transaction(s) for a refund the simulation showed refused, want 0", len(sent))
+			}
+		})
+	}
 }
 
 // The receipt path keeps two reverts apart from a poison packet, because neither

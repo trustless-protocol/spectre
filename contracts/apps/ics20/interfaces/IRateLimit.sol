@@ -11,6 +11,9 @@ interface IRateLimit {
     ///      per-target grant could not exist before the escrow does. See
     ///      `RateLimitUpgradeable.setRateLimit` for why this is not the `restricted` modifier.
     ///      Usage that has decayed under the previous limit is settled before the new limit applies.
+    ///      The limit is a rolling budget: the full limit can leave at once, and usage then decays at `rateLimit`
+    ///      per day, so up to twice the limit can leave within any 24 hours. ICS20Transfer counts every receive and
+    ///      every refund against it, and refuses a transfer above it.
     /// @param token The token address
     /// @param rateLimit The rate limit to set, where 0 means no limit
     function setRateLimit(address token, uint256 rateLimit) external;

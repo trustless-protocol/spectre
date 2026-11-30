@@ -13,6 +13,20 @@ const insufficientTrustingPeriodRevert = "0xdb020436" +
 	"00000000000000000000000000000000000000000000000000000000003db088" +
 	"000000000000000000000000000000000000000000000000000000000000e100"
 
+// An acknowledgement whose refund the escrow's rate limit refuses: usage 500 of a
+// 1000 limit, and a 1000 refund.
+var rateLimitExceededRevert = revertDataWithUints("RateLimitExceeded(uint256,uint256)", 1000, 1500)
+
+// revertDataWithUints is revert data for a custom error whose arguments are all uint256.
+func revertDataWithUints(signature string, args ...uint64) string {
+	selector := errorSelector(signature)
+	data := fmt.Sprintf("0x%x", selector[:])
+	for _, arg := range args {
+		data += fmt.Sprintf("%064x", arg)
+	}
+	return data
+}
+
 func TestDecodeRevert(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -31,6 +45,13 @@ func TestDecodeRevert(t *testing.T) {
 			"0000000000000000000000000000000000000000000000000000000000000004" +
 			"6e6f706500000000000000000000000000000000000000000000000000000000"},
 			"Error(nope)", true},
+		// The escrow reverts with its own error through ICS20Transfer and the router, which
+		// do not wrap it: ICS20Transfer's ABI declares it so that it is named here (#613 12.3).
+		{"escrow rate limit refusing a refund", testDataError{data: rateLimitExceededRevert},
+			"RateLimitExceeded(1000, 1500)", true},
+		{"transfer above the rate limit", testDataError{data: revertDataWithUints(
+			"ICS20AmountAboveRateLimit(uint256,uint256)", 1001, 1000)},
+			"ICS20AmountAboveRateLimit(1001, 1000)", true},
 		{"unknown selector", testDataError{data: "0xdeadbeef"}, "unknown custom error 0xdeadbeef", true},
 		{"selector with bad arguments", testDataError{data: "0xdb020436" + "00"},
 			"InsufficientTrustingPeriod(<undecodable arguments", true},

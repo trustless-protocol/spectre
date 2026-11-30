@@ -41,9 +41,17 @@ func (s pinnedCosmosValidatorSet) indexByPubkey() map[[32]byte]uint32 {
 	return out
 }
 
+// powerByPubkey maps each pinned key to the voting power SpectreClient counts
+// for its vote. That is zero for a weak key (isWeakEd25519Key, #613 10.2):
+// SpectreClient keeps the validator's power in totalPower but never adds its
+// vote, so a selection or overlap that counted it would overstate the quorum.
 func (s pinnedCosmosValidatorSet) powerByPubkey() map[[32]byte]int64 {
 	out := make(map[[32]byte]int64, len(s.pubkeys))
 	for i, pubkey := range s.pubkeys {
+		if isWeakEd25519Key(pubkey[:]) {
+			out[pubkey] = 0
+			continue
+		}
 		out[pubkey] = int64(s.votingPowers[i])
 	}
 	return out
