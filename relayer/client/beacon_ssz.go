@@ -89,12 +89,11 @@ func uint64Chunk(name, value string) ([32]byte, error) {
 // one, or in 0x-prefixed hex.
 func uint256Chunk(name, value string) ([32]byte, error) {
 	var chunk [32]byte
-	n, ok := new(big.Int), false
+	digits, base := value, 10
 	if strings.HasPrefix(value, "0x") {
-		n, ok = n.SetString(value[2:], 16)
-	} else {
-		n, ok = n.SetString(value, 10)
+		digits, base = value[2:], 16
 	}
+	n, ok := new(big.Int).SetString(digits, base)
 	if !ok || n.Sign() < 0 || n.BitLen() > 256 {
 		return chunk, fmt.Errorf("%s %q is not a uint256", name, value)
 	}
