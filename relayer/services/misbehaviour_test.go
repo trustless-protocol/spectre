@@ -38,7 +38,7 @@ func TestUpdateCommitToMisbehaviour_PreservesValidatorAddress(t *testing.T) {
 }
 
 func TestMisbehaviourEvidenceFromCandidates_DetectsPinnedSetEquivocation(t *testing.T) {
-	pubkey0 := [32]byte{0x01}
+	pubkey0 := [32]byte{0x05} // not 0x01: that encodes the identity point, a weak key (isWeakEd25519Key)
 	pubkey1 := [32]byte{0x02}
 	pubkey2 := [32]byte{0x03}
 	pinned := pinnedCosmosValidatorSet{
@@ -82,7 +82,7 @@ func TestMisbehaviourEvidenceFromCandidates_DetectsPinnedSetEquivocation(t *test
 }
 
 func TestMisbehaviourEvidenceFromCandidates_IgnoresConflictsWithoutPinnedQuorum(t *testing.T) {
-	pubkey0 := [32]byte{0x01}
+	pubkey0 := [32]byte{0x05} // not 0x01: that encodes the identity point, a weak key (isWeakEd25519Key)
 	pubkey1 := [32]byte{0x02}
 	pubkey2 := [32]byte{0x03}
 	pinned := pinnedCosmosValidatorSet{
@@ -114,7 +114,7 @@ func TestMisbehaviourEvidenceFromCandidates_IgnoresConflictsWithoutPinnedQuorum(
 }
 
 func TestMisbehaviourBatchProof_BuildsPinnedMetadata(t *testing.T) {
-	pubkey0 := [32]byte{0x01}
+	pubkey0 := [32]byte{0x05} // not 0x01: that encodes the identity point, a weak key (isWeakEd25519Key)
 	pubkey1 := [32]byte{0x02}
 	pinned := pinnedCosmosValidatorSet{
 		indices:      []uint32{0, 1},

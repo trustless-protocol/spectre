@@ -339,6 +339,67 @@ contract UpdateClientCacheTest is Test {
         ics07.updateApplicationState(abi.encode(msg_));
     }
 
+    /// @dev Validator 0 is pinned with a weak key (see `_withWeakKey`), and it is one of the three proof
+    ///      signers. Counting its vote would give 300 of 400; without it the proof holds 200.
+    function test_updateApplicationState_doesNotCountWeakKeyVote() public {
+        ISpectreTendermintMsgs.ValidatorSet memory pinned = _withWeakKey(_buildValSet(4, 0), 0);
+        ISpectreTendermintMsgs.ConsensusState memory trustedCS = _trustedConsensus(pinned);
+        SpectreClient ics07 = _deployLightClient(trustedCS, pinned);
+
+        ISpectreClientMsgs.MsgUpdateApplicationState memory msg_ = _buildMsg(trustedCS, pinned, 3);
+
+        vm.expectRevert(abi.encodeWithSelector(ISpectreClientErrors.InsufficientVotingPower.selector, 200, 400));
+        ics07.updateApplicationState(abi.encode(msg_));
+    }
+
+    /// @dev The weak validator's power stays in the total, and the three ordinary validators still clear 2/3
+    ///      of it: pinning such a key costs the client nothing as long as the other signers reach quorum.
+    function test_updateApplicationState_acceptsQuorumWithoutWeakKey() public {
+        ISpectreTendermintMsgs.ValidatorSet memory pinned = _withWeakKey(_buildValSet(4, 0), 3);
+        ISpectreTendermintMsgs.ConsensusState memory trustedCS = _trustedConsensus(pinned);
+        SpectreClient ics07 = _deployLightClient(trustedCS, pinned);
+
+        ISpectreClientMsgs.MsgUpdateApplicationState memory msg_ = _buildMsg(trustedCS, pinned, 3);
+        ILightClientMsgs.UpdateResult result = ics07.updateApplicationState(abi.encode(msg_));
+
+        assertEq(uint8(result), uint8(ILightClientMsgs.UpdateResult.Update));
+    }
+
+    function test_updateConsensusState_doesNotCountWeakKeyVote() public {
+        ISpectreTendermintMsgs.ValidatorSet memory pinned = _withWeakKey(_buildValSet(4, 0), 0);
+        ISpectreTendermintMsgs.ConsensusState memory trustedCS = _trustedConsensus(pinned);
+        SpectreClient ics07 = _deployLightClient(trustedCS, pinned);
+        ISpectreTendermintMsgs.ValidatorSet memory next = _buildValSet(4, 100);
+
+        ISpectreClientMsgs.MsgUpdateApplicationState memory update =
+            _buildMsgWithNextHash(trustedCS, pinned, Header.hashValSet(next), 3);
+
+        vm.expectRevert(abi.encodeWithSelector(ISpectreClientErrors.InsufficientVotingPower.selector, 200, 400));
+        _updateConsensusState(ics07, update, next);
+    }
+
+    /// @dev Freezing goes through the same quorum accounting: conflicting headers "signed" by a weak key
+    ///      cannot freeze the client on its vote.
+    function test_misbehaviour_doesNotCountWeakKeyVote() public {
+        ISpectreTendermintMsgs.ValidatorSet memory pinned = _withWeakKey(_buildValSet(4, 0), 0);
+        ISpectreTendermintMsgs.ConsensusState memory trustedCS = _trustedConsensus(pinned);
+        SpectreClient ics07 = _deployLightClientWithMisbehaviour(trustedCS, pinned);
+
+        ISpectreClientMsgs.MsgSubmitMisbehaviour memory msg_;
+        msg_.misbehaviour = ISpectreClientMsgs.Misbehaviour({
+            header1: _buildHeader(TRUSTED_HEIGHT, HEIGHT_1001, pinned, Header.hashValSet(pinned), TS_1001_NS, 3),
+            header2: _buildHeader(TRUSTED_HEIGHT, HEIGHT_1001, pinned, bytes32(uint256(0xDEAD)), TS_1001_NS, 3)
+        });
+        msg_.trustedConsensusState1 = trustedCS;
+        msg_.trustedConsensusState2 = trustedCS;
+        msg_.time = TS_1002_NS;
+        msg_.proof1 = _buildMisbehaviourProof(pinned, 3);
+        msg_.proof2 = _buildMisbehaviourProof(pinned, 3);
+
+        vm.expectRevert(abi.encodeWithSelector(ISpectreClientErrors.InsufficientVotingPower.selector, 200, 400));
+        ics07.misbehaviour(abi.encode(msg_));
+    }
+
     function test_updateApplicationState_reverts_whenPinnedIndexIsDuplicated() public {
         ISpectreTendermintMsgs.ValidatorSet memory pinned = _buildValSet(4, 0);
         ISpectreTendermintMsgs.ConsensusState memory trustedCS = _trustedConsensus(pinned);
@@ -773,6 +834,21 @@ contract UpdateClientCacheTest is Test {
         vs = ISpectreTendermintMsgs.ValidatorSet({
             validators: vals, hasProposer: false, proposer: vals[0], totalVotingPower: total
         });
+    }
+
+    /// @dev Pins validator `index` with the all-zero encoding, an order-4 point: under it R = [r]B, S = r
+    ///      verifies for any message, so the circuit proves a vote nobody signed (#613 10.2). The commit
+    ///      addresses come from the pubkeys, so the header helpers stay consistent with the change.
+    function _withWeakKey(
+        ISpectreTendermintMsgs.ValidatorSet memory vs,
+        uint256 index
+    )
+        internal
+        pure
+        returns (ISpectreTendermintMsgs.ValidatorSet memory)
+    {
+        vs.validators[index].pubKey = bytes32(0);
+        return vs;
     }
 
     function _trustedConsensus(ISpectreTendermintMsgs.ValidatorSet memory pinned)

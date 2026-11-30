@@ -19,7 +19,8 @@ import (
 // consumes the resulting proverclient.ValidatorSignature slice.
 //
 // ExtractValidatorSignatures collects locally-verified COMMIT precommit
-// signatures the proof circuit can prove (proverclient.CheckCircuitEncoding) until
+// signatures the proof circuit can prove (proverclient.CheckCircuitEncoding) and
+// SpectreClient counts (not isWeakEd25519Key) until
 // their cumulative voting power exceeds 2/3 of TotalVotingPower. Candidates are
 // sorted by power for selection, while the selected proof slots are returned in
 // validator-index order.
@@ -89,6 +90,13 @@ func ExtractValidatorSignatures(
 			reportUnprovableSigner(unprovableSigners, validator, i, commit.Height, err)
 			continue
 		}
+		// SpectreClient never counts the vote of a weak key (#613 10.2): anyone
+		// can produce one under it. Selecting the signer would build a quorum the
+		// contract rejects, so build it from the others.
+		if isWeakEd25519Key(pubKeyBytes) {
+			reportWeakKeySigner(weakKeySigners, validator, i, commit.Height)
+			continue
+		}
 		// A validator keyed with a public padding key still proves, so it stays
 		// a candidate, but anyone can sign as it (#579 item 4).
 		if bucket, slot, isDummy := proverclient.DummyKeySlot(pubKeyBytes); isDummy {
@@ -156,14 +164,15 @@ type ExtractorResult struct {
 	Signatures []proverclient.ValidatorSignature
 }
 
-// unprovableSigners and dummyKeySigners hold the keys already reported by
-// reportUnprovableSigner and reportDummyKeySigner. Every caller of
-// ExtractValidatorSignatures shares them (the relay modules and the misbehaviour
-// path run on their own goroutines), so reportedKeys guards each with its own
-// mutex.
+// unprovableSigners, dummyKeySigners and weakKeySigners hold the keys already
+// reported by reportUnprovableSigner, reportDummyKeySigner and
+// reportWeakKeySigner. Every caller of ExtractValidatorSignatures shares them
+// (the relay modules and the misbehaviour path run on their own goroutines), so
+// reportedKeys guards each with its own mutex.
 var (
 	unprovableSigners = &reportedKeys{keys: make(map[string]struct{})}
 	dummyKeySigners   = &reportedKeys{keys: make(map[string]struct{})}
+	weakKeySigners    = &reportedKeys{keys: make(map[string]struct{})}
 )
 
 // maxReportedKeys bounds reportedKeys. Reaching it clears the set, which costs
@@ -219,4 +228,19 @@ func reportDummyKeySigner(reported *reportedKeys, validator *types.Validator, in
 		"public padding key of bucket %d slot %d. Its private key is derived from a public seed, so anyone can sign as "+
 		"this validator, and no honest key generation produces it. Proofs over it still succeed, so it stays selectable",
 		level, validator.Address, index, validator.VotingPower, validator.PubKey.Bytes(), height, bucket, slot)
+}
+
+// reportWeakKeySigner logs a validator whose consensus key is weak
+// (isWeakEd25519Key) yet passed proverclient.CheckCircuitEncoding: a small-order
+// point of order 4 or 8. No honest key generation produces one, so the line
+// names the validator for the operator to follow up.
+func reportWeakKeySigner(reported *reportedKeys, validator *types.Validator, index int, height int64) {
+	level := "DEBUG"
+	if reported.firstReport(validator.PubKey.Bytes()) {
+		level = "WARN"
+	}
+	log.Printf("%s [ExtractValidatorSignatures] skipping validator %s (index %d, power %d, pubkey %X) at height %d: "+
+		"its key is a small-order Ed25519 point, so anyone can produce its vote and SpectreClient does not count it. "+
+		"No honest key generation produces such a key; the quorum is built from the other signers",
+		level, validator.Address, index, validator.VotingPower, validator.PubKey.Bytes(), height)
 }

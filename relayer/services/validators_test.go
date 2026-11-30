@@ -18,7 +18,7 @@ func TestFindHighestFeasibleHop_SearchRejectsAlreadyCancelledContext(t *testing.
 }
 
 func TestSelectSignaturesForPinnedSet_ChoosesPinnedQuorum(t *testing.T) {
-	pubkey0 := [32]byte{0x01}
+	pubkey0 := [32]byte{0x05} // not 0x01: that encodes the identity point, a weak key (isWeakEd25519Key)
 	pubkey1 := [32]byte{0x02}
 	pubkey2 := [32]byte{0x03}
 	pubkey3 := [32]byte{0x04}
@@ -57,7 +57,7 @@ func TestSelectSignaturesForPinnedSet_ChoosesPinnedQuorum(t *testing.T) {
 }
 
 func TestPinnedOverlapPower(t *testing.T) {
-	pubkey0 := [32]byte{0x01}
+	pubkey0 := [32]byte{0x05} // not 0x01: that encodes the identity point, a weak key (isWeakEd25519Key)
 	pubkey1 := [32]byte{0x02}
 	pubkey2 := [32]byte{0x03}
 
@@ -127,7 +127,7 @@ func TestRotationCandidate(t *testing.T) {
 }
 
 func TestSelectSignaturesForPinnedSet_RejectsInsufficientOverlap(t *testing.T) {
-	pubkey0 := [32]byte{0x01}
+	pubkey0 := [32]byte{0x05} // not 0x01: that encodes the identity point, a weak key (isWeakEd25519Key)
 	pubkey1 := [32]byte{0x02}
 
 	candidates := []proverclient.ValidatorSignature{
