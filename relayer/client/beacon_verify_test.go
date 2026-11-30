@@ -153,3 +153,130 @@ func TestVerifyBootstrap(t *testing.T) {
 			"before the Electra fork at epoch 10")
 	})
 }
+
+func TestVerifyNextSyncCommittee(t *testing.T) {
+	electra := func(t *testing.T) *beacontest.Chain {
+		t.Helper()
+		return beacontest.NewChain(t, beacontest.ElectraSpec(), beacontest.Options{})
+	}
+	verify := func(chain *beacontest.Chain) (int, error) {
+		return client.VerifyNextSyncCommittee(chain.Spec.ClientState(chain.CheckpointSlot), &chain.Update,
+			&chain.Bootstrap.Data.CurrentSyncCommittee)
+	}
+
+	t.Run("a next sync committee the current one signed", func(t *testing.T) {
+		for name, chain := range map[string]*beacontest.Chain{
+			"electra": electra(t),
+			"gloas":   beacontest.NewChain(t, gloasSpec(0), beacontest.Options{}),
+		} {
+			if signed, err := verify(chain); err != nil || signed != 8 {
+				t.Errorf("%s: signed = %d, err = %v; want all 8 members", name, signed, err)
+			}
+		}
+	})
+
+	t.Run("signed by two thirds", func(t *testing.T) {
+		chain := electra(t)
+		chain.Sign(t, chain.Spec.GenesisValidatorsRoot, 0, 1, 2, 4, 6, 7)
+		if signed, err := verify(chain); err != nil || signed != 6 {
+			t.Fatalf("signed = %d, err = %v; want 6 of 8 accepted", signed, err)
+		}
+	})
+
+	t.Run("signed by fewer than two thirds", func(t *testing.T) {
+		chain := electra(t)
+		chain.Sign(t, chain.Spec.GenesisValidatorsRoot, 0, 1, 2, 4, 6)
+		_, err := verify(chain)
+		refused(t, err, "5 of the 8 members of the current sync committee signed the update, fewer than two thirds")
+	})
+
+	t.Run("signed by keys outside the current committee", func(t *testing.T) {
+		chain := electra(t)
+		chain.SignByNext(t, 0, 1, 2, 3, 4, 5, 6, 7)
+		_, err := verify(chain)
+		refused(t, err, "not a signature of the attested header by the current sync committee")
+	})
+
+	t.Run("signed for another chain", func(t *testing.T) {
+		chain := electra(t)
+		chain.Sign(t, "0x"+strings.Repeat("99", 32), 0, 1, 2, 3, 4, 5, 6, 7)
+		_, err := verify(chain)
+		refused(t, err, "the signature does not verify")
+	})
+
+	t.Run("checked under a fork schedule the signers did not use", func(t *testing.T) {
+		chain := electra(t)
+		spec := gloasSpec(^uint64(0))
+		spec.Forks.Fulu.Epoch = 1
+		_, err := client.VerifyNextSyncCommittee(spec.ClientState(64), &chain.Update, &chain.Bootstrap.Data.CurrentSyncCommittee)
+		refused(t, err, "the signature does not verify")
+	})
+
+	// The signing domain takes the fork of the slot before the signature slot: a
+	// header signed in the first slot of a fork is signed under the fork before it.
+	t.Run("signed in the first slot of a fork", func(t *testing.T) {
+		spec := beacontest.ElectraSpec()
+		spec.Forks.Fulu = client.Fork{Epoch: 3, Version: "0x06000000"}
+		for _, attested := range []uint64{95, 96} {
+			chain := beacontest.NewChain(t, spec, beacontest.Options{AttestedSlot: attested})
+			if signed, err := verify(chain); err != nil || signed != 8 {
+				t.Errorf("signed at slot %d: signed = %d, err = %v; want all 8 members", attested+1, signed, err)
+			}
+		}
+	})
+
+	t.Run("a next sync committee the attested state does not hold", func(t *testing.T) {
+		chain := electra(t)
+		chain.Update.NextSyncCommittee.Pubkeys[2] = chain.Update.NextSyncCommittee.Pubkeys[3]
+		_, err := verify(chain)
+		refused(t, err, "the next sync committee is not proven against the attested header's state root")
+	})
+
+	t.Run("a next sync committee of another size", func(t *testing.T) {
+		chain := electra(t)
+		chain.Update.NextSyncCommittee.Pubkeys = chain.Update.NextSyncCommittee.Pubkeys[:4]
+		_, err := verify(chain)
+		refused(t, err, "the next sync committee has 4 members, not the chain's 8")
+	})
+
+	t.Run("no next sync committee", func(t *testing.T) {
+		chain := electra(t)
+		chain.Update.NextSyncCommittee = nil
+		_, err := verify(chain)
+		refused(t, err, "carries no next sync committee")
+	})
+
+	t.Run("an update attested in another period", func(t *testing.T) {
+		chain := beacontest.NewChain(t, beacontest.ElectraSpec(), beacontest.Options{AttestedSlot: 32*256 + 32})
+		_, err := verify(chain)
+		refused(t, err, "the update is attested at slot 8224, in sync committee period 1, not in the checkpoint's period 0")
+	})
+
+	// Signed in the checkpoint's period, but attested in the one before: its next
+	// committee is the checkpoint's own.
+	t.Run("an update attested in the period before", func(t *testing.T) {
+		chain := beacontest.NewChain(t, beacontest.ElectraSpec(), beacontest.Options{CheckpointSlot: 32*256 + 64, AttestedSlot: 32*256 - 1})
+		_, err := verify(chain)
+		refused(t, err, "the update is attested at slot 8191, in sync committee period 0, not in the checkpoint's period 1")
+	})
+
+	t.Run("an update signed in the next period", func(t *testing.T) {
+		chain := beacontest.NewChain(t, beacontest.ElectraSpec(), beacontest.Options{AttestedSlot: 32*256 - 1})
+		_, err := verify(chain)
+		refused(t, err, "the update is signed at slot 8192, in sync committee period 1")
+	})
+
+	t.Run("an update signed before it was attested", func(t *testing.T) {
+		chain := electra(t)
+		chain.Update.SignatureSlot = chain.Update.AttestedHeader.Beacon.Slot
+		_, err := verify(chain)
+		refused(t, err, "not after its attested slot")
+	})
+
+	t.Run("sync aggregate bits of another length", func(t *testing.T) {
+		chain := electra(t)
+		chain.Update.SyncAggregate.SyncCommitteeBits = "0xffff"
+		_, err := verify(chain)
+		refused(t, err, "sync committee bits is 2 bytes, not 1")
+	})
+}

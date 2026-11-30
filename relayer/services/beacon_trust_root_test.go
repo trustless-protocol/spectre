@@ -59,7 +59,11 @@ type ethTrustRootNode struct {
 // honestEthTrustRootNode serves ethTrustRootChain.
 func honestEthTrustRootNode(t *testing.T) ethTrustRootNode {
 	t.Helper()
-	chain := ethTrustRootChain(t)
+	return ethTrustRootNodeOf(ethTrustRootChain(t))
+}
+
+// ethTrustRootNodeOf serves chain.
+func ethTrustRootNodeOf(chain *beacontest.Chain) ethTrustRootNode {
 	return ethTrustRootNode{
 		genesisValidatorsRoot: chain.Spec.GenesisValidatorsRoot,
 		blockRoot:             chain.CheckpointRoot,
@@ -450,31 +454,48 @@ func TestCreateEthClient_RefusesWhatTheCheckpointDoesNotProve(t *testing.T) {
 
 	for _, tc := range []struct {
 		name   string
-		change func(*ethTrustRootNode)
+		change func(*testing.T, *beacontest.Chain)
 		want   string
 	}{
 		{
 			"an execution state root the checkpoint block does not carry",
-			func(n *ethTrustRootNode) {
-				n.bootstrap.Data.Header.Execution.StateRoot = "0x" + strings.Repeat("66", 32)
+			func(_ *testing.T, c *beacontest.Chain) {
+				c.Bootstrap.Data.Header.Execution.StateRoot = "0x" + strings.Repeat("66", 32)
 			},
 			"the execution payload header is not proven against the body root",
 		},
 		{
 			"a current sync committee the checkpoint state does not hold",
-			func(n *ethTrustRootNode) { n.bootstrap.Data.CurrentSyncCommittee = *fakeSyncCommittee(20) },
+			func(_ *testing.T, c *beacontest.Chain) {
+				c.Bootstrap.Data.CurrentSyncCommittee = *fakeSyncCommittee(20)
+			},
 			"the current sync committee is not proven against the bootstrap header's state root",
 		},
 		{
 			"a bootstrap of another block than the checkpoint",
-			func(n *ethTrustRootNode) { n.bootstrap.Data.Header.Beacon.ProposerIndex = "8" },
+			func(_ *testing.T, c *beacontest.Chain) { c.Bootstrap.Data.Header.Beacon.ProposerIndex = "8" },
 			"the bootstrap header hashes to",
+		},
+		{
+			"a next sync committee the attested state does not hold",
+			func(_ *testing.T, c *beacontest.Chain) { c.Update.NextSyncCommittee = fakeSyncCommittee(20) },
+			"the next sync committee is not proven against the attested header's state root",
+		},
+		{
+			"a next sync committee the checkpoint's committee did not sign for",
+			func(t *testing.T, c *beacontest.Chain) { c.SignByNext(t, 0, 1, 2, 3, 4, 5, 6, 7) },
+			"refusing the next sync committee of period 0: the sync aggregate is not a signature of the attested header",
+		},
+		{
+			"a next sync committee too few members signed for",
+			func(t *testing.T, c *beacontest.Chain) { c.Sign(t, c.Spec.GenesisValidatorsRoot, 0, 1, 2, 3, 4) },
+			"fewer than two thirds",
 		},
 	} {
 		t.Run(tc.name+" is refused before the broadcast", func(t *testing.T) {
-			primary := honestEthTrustRootNode(t)
-			tc.change(&primary)
-			created, err := createEthClientFrom(t, primary)
+			chain := ethTrustRootChain(t)
+			tc.change(t, chain)
+			created, err := createEthClientFrom(t, ethTrustRootNodeOf(chain))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v; want the primary's answer refused (%q)", err, tc.want)
 			}

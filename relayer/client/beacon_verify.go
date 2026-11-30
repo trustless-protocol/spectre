@@ -186,3 +186,135 @@ func VerifyBootstrap(cs *EthereumClientState, bootstrap *BootstrapResponse, bloc
 	}
 	return nil
 }
+
+// syncCommitteeSigningRoot is compute_signing_root(header, domain) with the
+// domain compute_domain(DOMAIN_SYNC_COMMITTEE, version, genesisValidatorsRoot):
+// what a sync committee signs for a header.
+func syncCommitteeSigningRoot(headerRoot [32]byte, version, genesisValidatorsRoot string) ([32]byte, error) {
+	versionBytes, err := parseFixedHex("fork version", version, 4)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	gvr, err := parseRoot("genesis validators root", genesisValidatorsRoot)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	var versionChunk [32]byte
+	copy(versionChunk[:], versionBytes)
+	forkDataRoot := hashPair(versionChunk, gvr)
+	var domain [32]byte
+	copy(domain[:4], domainSyncCommittee[:])
+	copy(domain[4:], forkDataRoot[:28])
+	return hashPair(headerRoot, domain), nil
+}
+
+// syncCommitteeParticipants returns the keys of the members of committee whose
+// bit is set in bitsHex, a sync aggregate's Bitvector[len(committee)].
+func syncCommitteeParticipants(bitsHex string, committee [][]byte) ([][]byte, error) {
+	if len(committee)%8 != 0 {
+		return nil, fmt.Errorf("a sync committee of %d members does not fill whole bytes of the sync aggregate bits", len(committee))
+	}
+	bitfield, err := parseFixedHex("sync committee bits", bitsHex, len(committee)/8)
+	if err != nil {
+		return nil, err
+	}
+	var participants [][]byte
+	for i, key := range committee {
+		if bitfield[i/8]>>(i%8)&1 == 1 {
+			participants = append(participants, key)
+		}
+	}
+	return participants, nil
+}
+
+// VerifyNextSyncCommittee checks the next sync committee of a light client
+// update for the sync committee period of cs.LatestSlot, as
+// validate_light_client_update does for a light client that does not know its
+// next committee yet: the update was attested and signed in that period, its
+// next committee, with cs.SyncCommitteeSize members, is proven against the
+// attested header's state root, and at least two thirds of current, that
+// period's committee, signed the attested header under the signing domain of
+// cs's genesis validators root and fork schedule. It returns how many members
+// signed.
+func VerifyNextSyncCommittee(cs *EthereumClientState, update *LightClientUpdate, current *SyncCommittee) (int, error) {
+	next := update.NextSyncCommittee
+	if next == nil {
+		return 0, fmt.Errorf("the light client update carries no next sync committee")
+	}
+	period := cs.ComputeSyncCommitteePeriodAtSlot(cs.LatestSlot)
+	attestedSlot, err := strconv.ParseUint(update.AttestedHeader.Beacon.Slot, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("attested header slot: %w", err)
+	}
+	signatureSlot, err := strconv.ParseUint(update.SignatureSlot, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("signature slot: %w", err)
+	}
+	if got := cs.ComputeSyncCommitteePeriodAtSlot(attestedSlot); got != period {
+		return 0, fmt.Errorf("the update is attested at slot %d, in sync committee period %d, not in the checkpoint's period %d",
+			attestedSlot, got, period)
+	}
+	if got := cs.ComputeSyncCommitteePeriodAtSlot(signatureSlot); got != period {
+		return 0, fmt.Errorf("the update is signed at slot %d, in sync committee period %d, which the checkpoint's committee of period %d does not sign for",
+			signatureSlot, got, period)
+	}
+	if signatureSlot <= attestedSlot {
+		return 0, fmt.Errorf("the update is signed at slot %d, not after its attested slot %d", signatureSlot, attestedSlot)
+	}
+
+	epoch, err := cs.supportedEpochAtSlot(attestedSlot)
+	if err != nil {
+		return 0, err
+	}
+	gindex := nextSyncCommitteeGindexElectra
+	if cs.isGloasEpoch(epoch) {
+		gindex = nextSyncCommitteeGindexGloas
+	}
+	if err := cs.verifyCommitteeSize("next", next); err != nil {
+		return 0, err
+	}
+	leaf, err := next.HashTreeRoot()
+	if err != nil {
+		return 0, fmt.Errorf("next sync committee: %w", err)
+	}
+	stateRoot, err := parseRoot("attested header state root", update.AttestedHeader.Beacon.StateRoot)
+	if err != nil {
+		return 0, err
+	}
+	if err := isValidNormalizedMerkleBranch(leaf, update.NextSyncCommitteeBranch, gindex, stateRoot); err != nil {
+		return 0, fmt.Errorf("the next sync committee is not proven against the attested header's state root: %w", err)
+	}
+
+	if err := cs.verifyCommitteeSize("current", current); err != nil {
+		return 0, err
+	}
+	keys, err := current.blsPubkeys()
+	if err != nil {
+		return 0, fmt.Errorf("current sync committee: %w", err)
+	}
+	participants, err := syncCommitteeParticipants(update.SyncAggregate.SyncCommitteeBits, keys)
+	if err != nil {
+		return 0, err
+	}
+	if uint64(len(participants))*3 < cs.SyncCommitteeSize*2 {
+		return 0, fmt.Errorf("%d of the %d members of the current sync committee signed the update, fewer than two thirds",
+			len(participants), cs.SyncCommitteeSize)
+	}
+	headerRoot, err := update.AttestedHeader.Beacon.HashTreeRoot()
+	if err != nil {
+		return 0, fmt.Errorf("attested header: %w", err)
+	}
+	version := cs.ForkParameters.versionAt(cs.epochAtSlot(max(signatureSlot, 1) - 1))
+	signingRoot, err := syncCommitteeSigningRoot(headerRoot, version, cs.GenesisValidatorsRoot)
+	if err != nil {
+		return 0, err
+	}
+	signature, err := parseFixedHex("sync committee signature", update.SyncAggregate.SyncCommitteeSignature, 96)
+	if err != nil {
+		return 0, err
+	}
+	if err := fastAggregateVerify(participants, signingRoot, signature); err != nil {
+		return 0, fmt.Errorf("the sync aggregate is not a signature of the attested header by the current sync committee: %w", err)
+	}
+	return len(participants), nil
+}

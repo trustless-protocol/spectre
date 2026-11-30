@@ -12,10 +12,11 @@
 // is skipped with a warning, so the run still works when the beacon node in the
 // config is the only one answering.
 //
-// There is no out-of-band anchor here. Pinning the checkpoint root alone would not
-// bind the next sync committee, which comes from a light client update: binding it
-// needs that update's sync aggregate verified (BLS), and the relayer does not do
-// that. With at least one honest witness, the comparison below covers it.
+// CreateEthClient checks the bootstrap and the next sync committee against the
+// checkpoint's block root (relayerclient.VerifyBootstrap and
+// VerifyNextSyncCommittee), but the beacon node in the config chooses that
+// checkpoint, so a node serving a chain of its own passes those checks. With at
+// least one honest witness, the comparison below catches it.
 package services
 
 import (
