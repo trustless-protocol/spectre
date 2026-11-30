@@ -1146,6 +1146,22 @@
   },
   {
     "type": "error",
+    "name": "ICS20AmountAboveRateLimit",
+    "inputs": [
+      {
+        "name": "amount",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "rateLimit",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
     "name": "ICS20CustomDenomIsAddress",
     "inputs": [
       {
@@ -1397,6 +1413,22 @@
     "type": "error",
     "name": "NotInitializing",
     "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "RateLimitExceeded",
+    "inputs": [
+      {
+        "name": "rateLimit",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "usage",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
   },
   {
     "type": "error",

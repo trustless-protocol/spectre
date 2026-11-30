@@ -6,6 +6,7 @@ import { IICS20TransferMsgs } from "contracts/apps/ics20/messages/IICS20Transfer
 import { IIBCAppCallbacks } from "contracts/core/messages/IIBCAppCallbacks.sol";
 
 import { IICS20Errors } from "contracts/apps/ics20/errors/IICS20Errors.sol";
+import { IRateLimitErrors } from "contracts/apps/ics20/errors/IRateLimitErrors.sol";
 import { IEscrow } from "contracts/apps/ics20/interfaces/IEscrow.sol";
 import { IIBCApp } from "contracts/core/interfaces/IIBCApp.sol";
 import { IERC20 } from "@openzeppelin-contracts/token/ERC20/IERC20.sol";
@@ -37,8 +38,11 @@ using SafeERC20 for IERC20;
 
 /// @title ICS20Transfer
 /// @notice An implementation of the ics20-1 IBC specification for fungible token transfers.
+/// @dev `IRateLimitErrors` declares nothing this contract reverts with itself: a receive or a refund that its escrow's
+/// rate limit refuses reverts with the escrow's `RateLimitExceeded`, and inheriting it puts that error in this ABI.
 contract ICS20Transfer is
     IICS20Errors,
+    IRateLimitErrors,
     IICS20Transfer,
     IIBCApp,
     IPausable,
@@ -311,6 +315,11 @@ contract ICS20Transfer is
         private
         returns (uint64)
     {
+        // A refund is paid through the rate limit (see `_refundTokens`), which never lets more than the limit out at
+        // once: a transfer above it could never be refunded
+        uint256 rateLimit = IRateLimit(escrow).getRateLimit(msg_.denom);
+        require(rateLimit == 0 || msg_.amount <= rateLimit, ICS20AmountAboveRateLimit(msg_.amount, rateLimit));
+
         string memory fullDenomPath = _getICS20TransferStorage()._ibcERC20Denoms[msg_.denom];
         if (bytes(fullDenomPath).length == 0) {
             // if the denom is not mapped, it is a native token
@@ -489,7 +498,7 @@ contract ICS20Transfer is
             IBCSenderCallbacksLib.ackPacketCallback(sender, false, msg_);
         } else {
             // A delivered transfer frees no rate-limit capacity (see `_sendTransferFromEscrowWithSender`)
-            _consumeRefundRateLimitCredit(msg_.sourceClient, msg_.sequence);
+            _deleteRefundRateLimitCredit(msg_.sourceClient, msg_.sequence);
             address sender = ICS20Lib.mustHexStringToAddress(packetData.sender);
             IBCSenderCallbacksLib.ackPacketCallback(sender, true, msg_);
         }
@@ -529,10 +538,13 @@ contract ICS20Transfer is
             IMintableAndBurnable(erc20Address).mint(address(escrow), packetData.amount);
         }
 
-        // Non-zero only for a packet an earlier implementation sent, which reduced usage at send. Any other deposit
-        // never reduced usage, so its refund restores none.
-        uint256 usageRemoved = _consumeRefundRateLimitCredit(sourceClient, sequence);
-        escrow.sendRefund(IERC20(erc20Address), refundee, packetData.amount, usageRemoved);
+        // A refund pays out on a proof from the counterparty, as a receive does, and a broken light client forges an
+        // error acknowledgement or a timeout as easily as a receive, so the refund counts toward the rate limit
+        // (#613 12.3). One the limit refuses reverts the acknowledgement or timeout and leaves the packet pending, to
+        // be retried once usage has decayed. A credit an earlier implementation recorded at send restores nothing: the
+        // refund is charged in full.
+        _deleteRefundRateLimitCredit(sourceClient, sequence);
+        escrow.send(IERC20(erc20Address), refundee, packetData.amount);
         return (erc20Address, refundee);
     }
 
@@ -564,17 +576,12 @@ contract ICS20Transfer is
         require(erc20Address != address(0), ICS20DenomNotFound(denom));
     }
 
-    /// @notice Consumes the rate-limit credit associated with a packet.
-    function _consumeRefundRateLimitCredit(
-        string calldata sourceClient,
-        uint64 sequence
-    )
-        private
-        returns (uint256 usageRemoved)
-    {
-        ICS20TransferStorage storage $ = _getICS20TransferStorage();
-        usageRemoved = $._refundRateLimitCredits[sourceClient][sequence];
-        delete $._refundRateLimitCredits[sourceClient][sequence];
+    /// @notice Deletes the rate-limit credit an earlier implementation recorded for a packet at send
+    /// @dev The credit is no longer used for anything: deleting it only frees the storage once the packet settles.
+    /// @param sourceClient The source client of the packet
+    /// @param sequence The sequence of the packet
+    function _deleteRefundRateLimitCredit(string calldata sourceClient, uint64 sequence) private {
+        delete _getICS20TransferStorage()._refundRateLimitCredits[sourceClient][sequence];
     }
 
     /// @notice Transfer tokens from sender to receiver

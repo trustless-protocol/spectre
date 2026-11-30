@@ -13,6 +13,7 @@ import { IICS26Router } from "contracts/core/interfaces/IICS26Router.sol";
 import { IERC20LockboxAdapter } from "contracts/apps/ics20/interfaces/IERC20LockboxAdapter.sol";
 import { IERC20LockboxAdapterErrors } from "contracts/apps/ics20/errors/IERC20LockboxAdapterErrors.sol";
 import { IRateLimitErrors } from "contracts/apps/ics20/errors/IRateLimitErrors.sol";
+import { IICS20Errors } from "contracts/apps/ics20/errors/IICS20Errors.sol";
 import { ISignatureTransfer } from "@uniswap/permit2/src/interfaces/ISignatureTransfer.sol";
 
 import { ICS20Transfer } from "contracts/apps/ics20/ICS20Transfer.sol";
@@ -632,16 +633,69 @@ contract ERC20LockboxAdapterTest is Test {
         assertEq(underlying.balanceOf(receiver), 100e6 * SCALE, "receiver should be paid up to the limit");
     }
 
-    function test_success_errorAckRestoresNoRateLimitUsage() public {
+    function test_success_errorAckChargesRateLimitUsage() public {
         _assertRateLimitUsageAfterSettlement(Settlement.ErrorAck);
     }
 
-    function test_success_timeoutRestoresNoRateLimitUsage() public {
+    function test_success_timeoutChargesRateLimitUsage() public {
         _assertRateLimitUsageAfterSettlement(Settlement.Timeout);
     }
 
     function test_success_successAckFreesNoRateLimitUsage() public {
         _assertRateLimitUsageAfterSettlement(Settlement.SuccessAck);
+    }
+
+    /// @notice A refund pays out of the reserve through the limit, like a receive: one the limit refuses reverts, so
+    /// the packet stays pending, and goes through once enough usage has decayed.
+    function test_failure_refundAboveRemainingRateLimitIsHeld() public {
+        address user = makeAddr("heldRefundUser");
+        accessManager.grantRole(IBCRolesLib.RATE_LIMITER_ROLE, address(this), 0);
+        Escrow(escrow).setRateLimit(address(adapter), 1000e6);
+
+        vm.prank(ics26);
+        ics20Transfer.onRecvPacket(_recvCallback(user, 900e6, 1));
+        _sendVia(user, 200e6, CLIENT, 12);
+
+        IIBCAppCallbacks.OnTimeoutPacketCallback memory timeoutMsg = IIBCAppCallbacks.OnTimeoutPacketCallback({
+            sourceClient: CLIENT,
+            destinationClient: COUNTERPARTY,
+            sequence: 12,
+            payload: _sendPayload(user, 200e6),
+            relayer: makeAddr("heldRefundRelayer")
+        });
+        vm.expectRevert(abi.encodeWithSelector(IRateLimitErrors.RateLimitExceeded.selector, 1000e6, 1100e6));
+        vm.prank(ics26);
+        ics20Transfer.onTimeoutPacket(timeoutMsg);
+        assertEq(underlying.balanceOf(user), 700e6 * SCALE, "nothing refunded yet");
+
+        // 100e6 decays in 8640 s at 1000e6 per day
+        vm.warp(vm.getBlockTimestamp() + 8640);
+        vm.prank(ics26);
+        ics20Transfer.onTimeoutPacket(timeoutMsg);
+        assertEq(underlying.balanceOf(user), 900e6 * SCALE, "refund mismatch");
+        assertEq(Escrow(escrow).getDailyUsage(address(adapter)), 1000e6, "usage mismatch");
+    }
+
+    /// @notice A transfer of the adapter denom above the limit is refused: its refund could never pass the limit
+    function test_failure_sendAboveRateLimit() public {
+        address user = makeAddr("bigSender");
+        accessManager.grantRole(IBCRolesLib.RATE_LIMITER_ROLE, address(this), 0);
+        Escrow(escrow).setRateLimit(address(adapter), 100e6);
+        vm.prank(ics26);
+        ics20Transfer.onRecvPacket(_recvCallback(user, 100e6, 1));
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        vm.prank(ics26);
+        ics20Transfer.onRecvPacket(_recvCallback(user, 1e6, 2));
+
+        IICS20TransferMsgs.SendTransferMsg memory sendMsg = _sendMsg(101e6);
+        vm.startPrank(user);
+        underlying.approve(address(adapter), 101e6 * SCALE);
+        vm.expectRevert(abi.encodeWithSelector(IICS20Errors.ICS20AmountAboveRateLimit.selector, 101e6, 100e6));
+        ics20Transfer.sendTransfer(sendMsg);
+        vm.stopPrank();
+
+        _sendVia(user, 100e6, CLIENT, 3);
+        assertEq(underlying.balanceOf(user), 1e6 * SCALE, "a transfer at the limit goes through");
     }
 
     // ==================== helpers ====================
@@ -700,8 +754,8 @@ contract ERC20LockboxAdapterTest is Test {
         adapter.addEscrow(newEscrow);
     }
 
-    /// @notice A send back to Cosmos frees no rate-limit capacity, however it settles; a refund restores nothing,
-    /// because the deposit never reduced usage.
+    /// @notice A send back to Cosmos frees no rate-limit capacity, however it settles; a refund pays out of the
+    /// reserve like a receive and is charged like one.
     function _assertRateLimitUsageAfterSettlement(Settlement settlement) private {
         uint256 receivedAmount = 500e6;
         uint256 sentAmount = 200e6;
@@ -758,7 +812,11 @@ contract ERC20LockboxAdapterTest is Test {
             assertEq(underlying.balanceOf(user), (receivedAmount - sentAmount) * SCALE, "sender underlying mismatch");
             assertEq(adapter.reserve(), INITIAL_RESERVE - (receivedAmount - sentAmount) * SCALE, "reserve mismatch");
         } else {
-            assertEq(Escrow(escrow).getDailyUsage(address(adapter)), receivedAmount, "a refund must not change usage");
+            assertEq(
+                Escrow(escrow).getDailyUsage(address(adapter)),
+                receivedAmount + sentAmount,
+                "a refund must be charged like a receive"
+            );
             assertEq(underlying.balanceOf(user), receivedAmount * SCALE, "refund underlying mismatch");
             assertEq(adapter.reserve(), INITIAL_RESERVE - receivedAmount * SCALE, "refund reserve mismatch");
         }

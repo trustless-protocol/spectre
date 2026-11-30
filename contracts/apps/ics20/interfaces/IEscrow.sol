@@ -7,21 +7,21 @@ import { IMintableAndBurnable } from "contracts/apps/ics20/interfaces/IMintableA
 /// @title Escrow Contract Interface
 /// @notice The interface for locking tokens in escrow in ICS20
 interface IEscrow {
-    /// @notice Send tokens to the specified address
-    /// @dev This function can only be called by the ICS20 contract
+    /// @notice Send tokens to the specified address, counted against the rate limit
+    /// @dev This function can only be called by the ICS20 contract. ICS20Transfer pays every receive and every refund
+    /// through it.
     /// @param token The token to send
     /// @param to The address to send the tokens to
     /// @param amount The amount of tokens to send
     function send(IERC20 token, address to, uint256 amount) external;
 
     /// @notice Send tokens as a refund, bypassing the rate limit
-    /// @dev Refunds return previously-escrowed funds and should not consume outbound capacity.
-    ///      Only callable by the ICS20 contract.
+    /// @dev Only callable by the ICS20 contract. ICS20Transfer no longer calls it: a refund pays out on a proof from
+    /// the counterparty, as a receive does, so it goes through `send`. It stays so that the escrow ABI does not change.
     /// @param token The token to send
     /// @param to The address to send the tokens to
     /// @param amount The amount of tokens to send
-    /// @param usageToRestore The usage removed when the matching deposit was received. ICS20Transfer no longer credits
-    /// deposits, so this is non-zero only for a packet sent by an implementation that credited it at send.
+    /// @param usageToRestore The usage removed when the matching deposit was received
     function sendRefund(IERC20 token, address to, uint256 amount, uint256 usageToRestore) external;
 
     /// @notice Burn the escrow's own balance of the specified token
