@@ -557,12 +557,9 @@ contract ICS20Transfer is
             return;
         }
 
+        // Neither lookup can fail for a packet this contract sent: its send resolved the same escrow and token, and
+        // escrows and denom mappings are only ever added
         IEscrow escrow = _getICS20TransferStorage()._escrows[sourceClient];
-        // Every send goes through the client's escrow, so it exists. Skipping a credit only tightens the limit,
-        // whereas a revert would leave the acknowledgement undeliverable over bookkeeping.
-        if (address(escrow) == address(0)) {
-            return;
-        }
         (address erc20Address,) = _sentToken(sourcePort, sourceClient, packetData.denom);
         // slither-disable-next-line unused-return
         escrow.recvCallback(erc20Address, sender, packetData.amount);

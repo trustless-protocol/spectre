@@ -763,6 +763,8 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
     function testFuzz_success_onAcknowledgementPacketRevertingCallback(uint256 amount, uint64 seq) public {
         address sender = address(new RevertingCallbackReceiver());
         string memory sourceClient = th.randomString();
+        // A success ack credits the escrow its send went through
+        ics20Transfer.createEscrow(sourceClient);
         string memory destClient = th.randomString();
         string memory memo = th.randomString();
         string memory receiver = th.randomString();
@@ -803,6 +805,8 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
     function testFuzz_success_onAcknowledgementPacketOOGCallback(uint256 amount, uint64 seq) public {
         address sender = address(new GasConsumingCallbackReceiver());
         string memory sourceClient = th.randomString();
+        // A success ack credits the escrow its send went through
+        ics20Transfer.createEscrow(sourceClient);
         string memory destClient = th.randomString();
         string memory memo = th.randomString();
         string memory receiver = th.randomString();
@@ -1516,8 +1520,8 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
         GasProbeCallbackReceiver probe = new GasProbeCallbackReceiver();
         bytes memory call_ = abi.encodeCall(ICS20Transfer.onAcknowledgementPacket, (_successAckMsg(address(probe))));
 
-        // The first gas limit that processes the ack is a little over 142,000 with this message
-        _assertCallbackNeverStarved(call_, probe, 130_000, 155_000, 25);
+        // The first gas limit that processes the ack is a little under 180,000 with this message
+        _assertCallbackNeverStarved(call_, probe, 168_000, 193_000, 25);
     }
 
     function test_success_timeoutCallbackIsNeverStarved() public {
@@ -1645,6 +1649,8 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
     }
 
     function _successAckMsg(address sender) private returns (IIBCAppCallbacks.OnAcknowledgementPacketCallback memory) {
+        // A success ack credits the escrow its send went through
+        ics20Transfer.createEscrow("client-0");
         return IIBCAppCallbacks.OnAcknowledgementPacketCallback({
             sourceClient: "client-0",
             destinationClient: "client-1",
