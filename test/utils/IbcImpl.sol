@@ -290,6 +290,20 @@ contract IbcImpl is Test, DeployAccessManagerWithRoles {
         _cheatCommit(path, value);
     }
 
+    /// @notice Replaces the acknowledgement this chain committed for a packet it received, as a broken light client
+    /// on the counterparty would accept any acknowledgement for it
+    function cheatAckCommitment(IICS26RouterMsgs.Packet calldata packet, bytes[] calldata acks) external {
+        bytes32 path = ICS24Host.packetAcknowledgementCommitmentKeyCalldata(packet.destClient, packet.sequence);
+        _cheatCommit(path, ICS24Host.packetAcknowledgementCommitmentBytes32(acks));
+    }
+
+    /// @notice Deletes the receipt of a packet this chain received, as a broken light client on the counterparty
+    /// would prove its absence
+    function cheatDeleteReceipt(IICS26RouterMsgs.Packet calldata packet) external {
+        bytes32 path = ICS24Host.packetReceiptCommitmentKeyCalldata(packet.destClient, packet.sequence);
+        _cheatCommit(path, bytes32(0));
+    }
+
     function _cheatCommit(bytes32 path, bytes32 value) private {
         bytes32 erc7201Slot = 0x1260944489272988d9df285149b5aa1b0f48f2136d6f416159f840a3e0747600;
         bytes32 commitmentSlot = keccak256(abi.encodePacked(path, erc7201Slot));

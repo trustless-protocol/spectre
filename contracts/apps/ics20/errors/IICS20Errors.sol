@@ -70,6 +70,13 @@ interface IICS20Errors {
     /// @param token Token whose rate limit is missing
     error ICS20EscrowRateLimitNotSet(string clientID, address token);
 
+    /// @notice A transfer cannot carry more than its escrow's rate limit for the token.
+    /// @dev A refund is paid through the rate limit, which never lets more than the limit out at once, so the
+    /// transfer could not be refunded.
+    /// @param amount Amount of tokens being transferred
+    /// @param rateLimit The escrow's rate limit for the token
+    error ICS20AmountAboveRateLimit(uint256 amount, uint256 rateLimit);
+
     /// @notice IBCERC20 already exists
     /// @param denom The IBC denom of the token
     error ICS20DenomAlreadyExists(string denom);
