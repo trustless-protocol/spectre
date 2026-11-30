@@ -241,8 +241,15 @@ func newRootCmd(zLogger *zap.Logger) *cobra.Command {
 		Run: func(cmd *cobra.Command, args []string) {
 			cmd.Help()
 		},
+		// The one place a file of variables is read, for every command (#613 9.2).
+		// No subcommand defines a persistent pre-run of its own, which would replace
+		// this one.
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			return loadEnvFile(cmd, zLogger)
+		},
 	}
 	registerLogFlags(rootCmd)
+	registerEnvFileFlag(rootCmd)
 
 	rootCmd.AddCommand(
 		Start(zLogger),

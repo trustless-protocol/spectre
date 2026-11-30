@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/joho/godotenv"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 
@@ -37,8 +36,6 @@ func UpdateClient(logger *zap.Logger) *cobra.Command {
 			if err != nil {
 				return err
 			}
-
-			_ = godotenv.Load()
 
 			cfg, err := loadConfig(configPath)
 			if err != nil {

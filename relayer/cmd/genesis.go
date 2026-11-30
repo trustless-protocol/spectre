@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/joho/godotenv"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 
@@ -20,13 +19,12 @@ func Genesis(logger *zap.Logger) *cobra.Command {
 		Short: "genesis",
 		Args:  cobra.ExactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// A .env file is optional, as for the other commands: whoever cross-checks a
-			// trust root runs genesis against their own node, with TENDERMINT_RPC_URL set
-			// in the environment (docs/runbooks/PRODUCTION_DEPLOYMENT.md, step 3).
-			_ = godotenv.Load()
+			// Whoever cross-checks a trust root runs genesis against their own node, with
+			// TENDERMINT_RPC_URL set in the environment (docs/runbooks/PRODUCTION_DEPLOYMENT.md,
+			// step 3).
 			tendermintRpcEndpoint := os.Getenv("TENDERMINT_RPC_URL")
 			if tendermintRpcEndpoint == "" {
-				return fmt.Errorf("TENDERMINT_RPC_URL is required, in the environment or in a .env file")
+				return fmt.Errorf("TENDERMINT_RPC_URL is required, in the environment or in the file --%s names", flagEnvFile)
 			}
 			tendermintRpcClient, err := tendermintClient.DialCosmosRPC(tendermintRpcEndpoint, "/websocket", tendermintClient.DefaultRPCTimeout)
 			if err != nil {

@@ -12,7 +12,6 @@ import (
 	proto "github.com/cosmos/gogoproto/proto"
 	ibcwasmtypes "github.com/cosmos/ibc-go/modules/light-clients/08-wasm/v10/types"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/joho/godotenv"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 
@@ -272,7 +271,6 @@ func CreateClientsCosmos(logger *zap.Logger) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to get config path: %w", err)
 			}
-			_ = godotenv.Load()
 			// This command creates the L2 wasm clients, so their ids are allowed
 			// to still be empty here — it is what fills them in (#309).
 			cfg, err := loadConfigForClientCreation(configPath)
@@ -408,7 +406,6 @@ func CreateClientsEth(logger *zap.Logger) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to get config path: %w", err)
 			}
-			_ = godotenv.Load()
 			cfg, err := loadConfig(configPath)
 			if err != nil {
 				return fmt.Errorf("failed to load config: %w", err)
