@@ -421,8 +421,9 @@ ICS20Transfer atomically with each other.** The rest of this section gives the r
 
 The token-layer correctness upgrade changes the `Escrow.recvCallback` and
 `Escrow.sendRefund` ABI. Upgrade the Escrow beacon before, or atomically with,
-the ICS20Transfer implementation; activating the new transfer implementation
-against the old escrow implementation makes sends revert.
+the ICS20Transfer implementation; against the old escrow implementation, the new
+transfer implementation lets a send through, but its acknowledgement or timeout
+then reverts, and the tokens stay in escrow until the Escrow beacon is upgraded.
 
 A deposit frees escrow rate-limit capacity only once its packet is acknowledged
 as successful, so that capacity lags outgoing transfers by one acknowledgement
