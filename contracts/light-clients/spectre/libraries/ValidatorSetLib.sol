@@ -225,6 +225,33 @@ library ValidatorSetLib {
         return bytes20(sha256(abi.encodePacked(pubKey)));
     }
 
+    /// @notice Whether a validator's vote must never count toward quorum, whatever proof backs it.
+    /// @dev Two kinds of 32-byte encoding, matched with the sign bit (bit 255) cleared so that both
+    ///      signs of a point match:
+    ///      - y of one of the eight small-order points (order 1, 2, 4 or 8). There [8]A = O, so the
+    ///        cofactored check that the circuit and CometBFT (ZIP-215) run accepts R = [r]B, S = r for
+    ///        any message: anyone can produce this validator's vote, no private key needed;
+    ///      - y >= p, a non-canonical encoding. The circuit cannot prove one (it hashes the canonical
+    ///        re-encoding into the witness), and it covers the remaining small-order encodings.
+    ///      `SpectreClient._verifyQuorum` keeps such a validator's power in the total but never adds its
+    ///      vote. The L2 client refuses the same keys for its attestors (`SMALL_ORDER_ED25519_KEYS` and
+    ///      `has_canonical_y`, packages/l2-client/src/state.rs). The relayer mirrors this function in
+    ///      relayer/services/weak_keys.go; the vectors in test/fixtures/weak_ed25519_keys.json pin both.
+    function isWeakEd25519Key(bytes32 pubKey) internal pure returns (bool) {
+        uint256 enc = uint256(pubKey) & ~uint256(0x80);
+        // The encoding is y in little-endian, so the first byte is the least significant byte of y.
+        uint256 yHigh = enc & ((uint256(1) << 248) - 1); // bytes 1..31
+        uint256 yLowByte = enc >> 248; // byte 0
+        if (yHigh == 0) {
+            return yLowByte <= 1; // y = 0 (order 4) or y = 1 (the identity)
+        }
+        if (yHigh == 0x00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f) {
+            return yLowByte >= 0xec; // y = p - 1 (order 2) or y >= p = 2^255 - 19
+        }
+        return enc == 0x26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05 // order 8
+            || enc == 0xc7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a; // order 8
+    }
+
     function _requireProofSignerCommitSig(
         ISpectreTendermintMsgs.CommitSig[] memory commitSigs,
         uint32 signerIndex,

@@ -296,6 +296,7 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
     }
 
     /// @notice Sums the verified signers' voting power against the current pinned set, requiring >2/3.
+    ///         A signer whose pinned key is weak (`ValidatorSetLib.isWeakEd25519Key`) adds nothing.
     /// @dev The app-state path intentionally accounts quorum against `$.currentSnapshot()` even
     ///      when that pinned set lags the trusted consensus state's `nextValidatorsHash`; the
     ///      relayer rotates with `updateConsensusState` only when the pinned-set overlap decays or
@@ -385,7 +386,11 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
             (uint64 votingPower, bytes32 pubKey) =
                 ValidatorSetLib.resolveValidator(snapshot.validatorsHash, cacheData, cacheHeader.entryCount, pinnedIdx);
             require(pubKey == proof_.signerPubkeys[i], PubkeyMismatch(pinnedIdx));
-            accumulatedVotingPower += votingPower;
+            // A weak key's vote does not show that its holder signed: anyone can produce it. Its power
+            // stays in totalVotingPower, so the other signers must reach quorum without it.
+            if (!ValidatorSetLib.isWeakEd25519Key(pubKey)) {
+                accumulatedVotingPower += votingPower;
+            }
         }
 
         require(
