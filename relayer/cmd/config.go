@@ -31,6 +31,7 @@ const (
 	flagUnbonding      = "unbonding-period"
 	flagWitnessRPC     = "witness-rpc"
 	flagWitnessBeacon  = "witness-beacon"
+	flagTrustedRoot    = "trusted-block-root"
 	flagForceRotation  = "force-rotation"
 	flagTargetHeight   = "target-height"
 	flagMaxHops        = "max-hops"

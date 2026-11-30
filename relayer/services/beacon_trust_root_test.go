@@ -48,6 +48,9 @@ type ethTrustRootNode struct {
 	genesisValidatorsRoot string
 	// blockRoot is the node's block at the checkpoint slot; empty, it has none.
 	blockRoot string
+	// rootAtSlot, when set, is the block the node reports at the checkpoint slot
+	// instead of blockRoot, whose bootstrap it still serves.
+	rootAtSlot string
 	// bootstrap is what the node serves for blockRoot, and update its light client
 	// update for the checkpoint's period.
 	bootstrap        relayerclient.BootstrapResponse
@@ -101,7 +104,11 @@ func serveEthTrustRoot(t *testing.T, n ethTrustRootNode) *rpcmock.BeaconNode {
 		`{"version":"electra","data":{"attested_header":{"beacon":{"slot":"96"}},`+
 			`"finalized_header":{"beacon":{"slot":%q}},"signature_slot":"97"}}`, ethTrustRootSlot))
 	if n.blockRoot != "" {
-		node.Respond("/eth/v1/beacon/blocks/"+ethTrustRootSlot+"/root", fmt.Sprintf(`{"data":{"root":%q}}`, n.blockRoot))
+		rootAtSlot := n.blockRoot
+		if n.rootAtSlot != "" {
+			rootAtSlot = n.rootAtSlot
+		}
+		node.Respond("/eth/v1/beacon/blocks/"+ethTrustRootSlot+"/root", fmt.Sprintf(`{"data":{"root":%q}}`, rootAtSlot))
 	}
 	var blockNumber string
 	if execution := n.bootstrap.Data.Header.Execution; execution != nil {
@@ -137,7 +144,7 @@ func TestCheckEthTrustRootWitnesses(t *testing.T) {
 	}
 	agree := func(t *testing.T, witnesses ...BeaconWitness) (ethTrustRootAgreement, error) {
 		t.Helper()
-		return checkEthTrustRootWitnesses(t.Context(), witnesses, primary, ethTrustRootPeriod)
+		return checkEthTrustRootWitnesses(t.Context(), witnesses, primary, ethTrustRootPeriod, false)
 	}
 	served := func(t *testing.T, nodes ...ethTrustRootNode) []BeaconWitness {
 		t.Helper()
@@ -383,7 +390,7 @@ func TestCreateEthClient_SendsNothingWhenAWitnessDisagrees(t *testing.T) {
 			BeaconAPIURL: serveEthTrustRoot(t, honestEthTrustRootNode(t)).URL(),
 		}
 		_, err := NewWorker(recorder, nil).CreateEthClient(t.Context(), CosmosEndpoint{}, evm, "client-0", "deadbeef",
-			[]BeaconWitness{witness})
+			EthTrustRootCheck{Witnesses: []BeaconWitness{witness}})
 		return recorder.created, err
 	}
 	serving := func(t *testing.T, n ethTrustRootNode) BeaconWitness {
@@ -430,14 +437,14 @@ func TestCreateEthClient_SendsNothingWhenAWitnessDisagrees(t *testing.T) {
 
 // createEthClientFrom runs CreateEthClient against primary, the beacon node in the
 // config, and counts the MsgCreateClient broadcasts.
-func createEthClientFrom(t *testing.T, primary ethTrustRootNode, witnesses ...BeaconWitness) (int, error) {
+func createEthClientFrom(t *testing.T, primary ethTrustRootNode, check EthTrustRootCheck) (int, error) {
 	t.Helper()
 	recorder := &wasmClientRecorder{}
 	evm := EVMEndpoint{
 		Client:       rpcmock.NewEVMNode(t).Client(t),
 		BeaconAPIURL: serveEthTrustRoot(t, primary).URL(),
 	}
-	_, err := NewWorker(recorder, nil).CreateEthClient(t.Context(), CosmosEndpoint{}, evm, "client-0", "deadbeef", witnesses)
+	_, err := NewWorker(recorder, nil).CreateEthClient(t.Context(), CosmosEndpoint{}, evm, "client-0", "deadbeef", check)
 	return recorder.created, err
 }
 
@@ -446,7 +453,7 @@ func createEthClientFrom(t *testing.T, primary ethTrustRootNode, witnesses ...Be
 // proven by the root of the checkpoint block, or nothing is broadcast.
 func TestCreateEthClient_RefusesWhatTheCheckpointDoesNotProve(t *testing.T) {
 	t.Run("answers that the checkpoint proves create the client", func(t *testing.T) {
-		created, err := createEthClientFrom(t, honestEthTrustRootNode(t))
+		created, err := createEthClientFrom(t, honestEthTrustRootNode(t), EthTrustRootCheck{})
 		if err != nil || created != 1 {
 			t.Fatalf("created %d client(s), err = %v; want one and no error", created, err)
 		}
@@ -495,12 +502,119 @@ func TestCreateEthClient_RefusesWhatTheCheckpointDoesNotProve(t *testing.T) {
 		t.Run(tc.name+" is refused before the broadcast", func(t *testing.T) {
 			chain := ethTrustRootChain(t)
 			tc.change(t, chain)
-			created, err := createEthClientFrom(t, ethTrustRootNodeOf(chain))
+			created, err := createEthClientFrom(t, ethTrustRootNodeOf(chain), EthTrustRootCheck{})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v; want the primary's answer refused (%q)", err, tc.want)
 			}
 			if created != 0 {
 				t.Fatalf("%d MsgCreateClient broadcast(s) after the refusal; want none", created)
+			}
+		})
+	}
+}
+
+// TestCreateEthClient_TrustsOnlyThePinnedCheckpoint is #599 LC-12 with
+// --trusted-block-root: the client is created from the pinned block or not at
+// all, whatever the beacon node in the config would have chosen, and with no
+// witness to compare against.
+func TestCreateEthClient_TrustsOnlyThePinnedCheckpoint(t *testing.T) {
+	pinned := func(root string) EthTrustRootCheck { return EthTrustRootCheck{TrustedBlockRoot: root} }
+	// ownChain is a chain of the beacon node's own, which every check against its
+	// own checkpoint accepts.
+	ownChain := func(t *testing.T) *beacontest.Chain {
+		t.Helper()
+		return beacontest.NewChain(t, beacontest.ElectraSpec(), beacontest.Options{
+			Execution: beacontest.Execution{StateRoot: "0x" + strings.Repeat("66", 32), Timestamp: 1606824791, BlockNumber: 100},
+		})
+	}
+	refusedBeforeBroadcast := func(t *testing.T, primary ethTrustRootNode, check EthTrustRootCheck, want string) {
+		t.Helper()
+		created, err := createEthClientFrom(t, primary, check)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v; want the trusted block root refused (%q)", err, want)
+		}
+		if created != 0 {
+			t.Fatalf("%d MsgCreateClient broadcast(s) after the refusal; want none", created)
+		}
+	}
+
+	t.Run("the pinned block, held as finalized by the beacon node", func(t *testing.T) {
+		chain := ethTrustRootChain(t)
+		created, err := createEthClientFrom(t, ethTrustRootNodeOf(chain), pinned(chain.CheckpointRoot))
+		if err != nil || created != 1 {
+			t.Fatalf("created %d client(s), err = %v; want one and no error", created, err)
+		}
+	})
+
+	t.Run("the pinned block with a witness that agrees", func(t *testing.T) {
+		chain := ethTrustRootChain(t)
+		witness := BeaconWitness{Name: "w0", URL: serveEthTrustRoot(t, honestEthTrustRootNode(t)).URL()}
+		created, err := createEthClientFrom(t, ethTrustRootNodeOf(chain),
+			EthTrustRootCheck{TrustedBlockRoot: chain.CheckpointRoot, Witnesses: []BeaconWitness{witness}})
+		if err != nil || created != 1 {
+			t.Fatalf("created %d client(s), err = %v; want one and no error", created, err)
+		}
+	})
+
+	t.Run("a beacon node on a chain of its own", func(t *testing.T) {
+		fake := ownChain(t)
+		// Unpinned and without witnesses, its own checkpoint passes every check.
+		if created, err := createEthClientFrom(t, ethTrustRootNodeOf(fake), EthTrustRootCheck{}); err != nil || created != 1 {
+			t.Fatalf("unpinned: created %d client(s), err = %v; want the stand-in to be self-consistent", created, err)
+		}
+		real := ethTrustRootChain(t)
+		refusedBeforeBroadcast(t, ethTrustRootNodeOf(fake), pinned(real.CheckpointRoot),
+			"no light client bootstrap for the trusted block root "+real.CheckpointRoot)
+	})
+
+	t.Run("a beacon node serving its own bootstrap for the pinned root", func(t *testing.T) {
+		real := ethTrustRootChain(t)
+		lying := ethTrustRootNodeOf(ownChain(t))
+		lying.blockRoot = real.CheckpointRoot
+		refusedBeforeBroadcast(t, lying, pinned(real.CheckpointRoot), "has a header that hashes to")
+	})
+
+	t.Run("a pinned block off the beacon node's chain", func(t *testing.T) {
+		chain := ethTrustRootChain(t)
+		node := ethTrustRootNodeOf(chain)
+		node.rootAtSlot = "0x" + strings.Repeat("cd", 32)
+		refusedBeforeBroadcast(t, node, pinned(chain.CheckpointRoot),
+			"the beacon node's block at slot 64 is 0x"+strings.Repeat("cd", 32)+", not the trusted block root")
+	})
+
+	t.Run("a pinned block the beacon node has not finalized", func(t *testing.T) {
+		later := beacontest.NewChain(t, beacontest.ElectraSpec(), beacontest.Options{CheckpointSlot: 128})
+		refusedBeforeBroadcast(t, ethTrustRootNodeOf(later), pinned(later.CheckpointRoot),
+			"the trusted block, at slot 128, is not finalized on the beacon node, whose finalized slot is 64")
+	})
+}
+
+func TestEthTrustRootAgreement_Warnings(t *testing.T) {
+	skipped := "witness w: did not answer: genesis"
+	for _, tc := range []struct {
+		name      string
+		agreement ethTrustRootAgreement
+		pinned    bool
+		want      []string
+	}{
+		{"a confirming witness", ethTrustRootAgreement{agreed: 1}, false, nil},
+		{"a confirming witness and a pin", ethTrustRootAgreement{agreed: 1}, true, nil},
+		{"nothing", ethTrustRootAgreement{}, false, []string{"the trust root was not cross-checked"}},
+		{"a pin alone", ethTrustRootAgreement{}, true, []string{"the fork schedule and the slot timing were not cross-checked"}},
+		{"a skipped witness beside a confirming one", ethTrustRootAgreement{agreed: 1, unanswered: []string{skipped}}, false,
+			[]string{"skipped " + skipped}},
+		{"a skipped witness and a pin", ethTrustRootAgreement{unanswered: []string{skipped}}, true,
+			[]string{"skipped " + skipped, "the fork schedule and the slot timing were not cross-checked"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.agreement.warnings(tc.pinned)
+			if len(got) != len(tc.want) {
+				t.Fatalf("warnings = %q; want %d", got, len(tc.want))
+			}
+			for i := range got {
+				if !strings.Contains(got[i], tc.want[i]) {
+					t.Fatalf("warning %d = %q; want it to mention %q", i, got[i], tc.want[i])
+				}
 			}
 		})
 	}

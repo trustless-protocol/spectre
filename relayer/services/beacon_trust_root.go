@@ -14,9 +14,11 @@
 //
 // CreateEthClient checks the bootstrap and the next sync committee against the
 // checkpoint's block root (relayerclient.VerifyBootstrap and
-// VerifyNextSyncCommittee), but the beacon node in the config chooses that
-// checkpoint, so a node serving a chain of its own passes those checks. With at
-// least one honest witness, the comparison below catches it.
+// VerifyNextSyncCommittee). The beacon node in the config chooses that checkpoint
+// unless --trusted-block-root pins it (pinnedCheckpoint): without a pin, a node
+// serving a chain of its own passes those checks, and it takes an honest witness
+// to catch it. The pin does not cover the spec values the client also stores,
+// such as the fork schedule and the slot timing; the witnesses compare those.
 package services
 
 import (
@@ -41,6 +43,17 @@ const ethTrustRootWitnessTimeout = 90 * time.Second
 // is not unavailable; it stops the run. So does one whose spec request fails
 // after it served another genesis: that failure does not hide the dissent.
 var errBeaconWitnessUnavailable = errors.New("did not answer")
+
+// EthTrustRootCheck is what create-clients-cosmos checks the trust root of a new
+// Ethereum light client against.
+type EthTrustRootCheck struct {
+	// TrustedBlockRoot, when set, pins the checkpoint: the root of a finalized
+	// epoch-boundary block, obtained from a source other than the beacon node in
+	// the config. The client is created from that block or not at all.
+	TrustedBlockRoot string
+	// Witnesses must report the same trust root as the beacon node in the config.
+	Witnesses []BeaconWitness
+}
 
 // BeaconWitness is a beacon API consulted only to cross-check the trust root of a
 // new Ethereum light client.
@@ -330,10 +343,33 @@ func shortValue(value string) string {
 	return value[:limit] + "…"
 }
 
+// warnings says what only the beacon node in the config vouches for: each witness
+// that could not answer and, when no witness confirmed the trust root, either all
+// of it or, with the checkpoint pinned, the spec values the pin does not cover.
+func (a ethTrustRootAgreement) warnings(pinned bool) []string {
+	warnings := make([]string, 0, len(a.unanswered)+1)
+	for _, unanswered := range a.unanswered {
+		warnings = append(warnings, "skipped "+unanswered)
+	}
+	switch {
+	case a.agreed > 0:
+	case pinned:
+		warnings = append(warnings, "the fork schedule and the slot timing were not cross-checked: the trusted block "+
+			"root binds the checkpoint and both sync committees, but no witness beacon confirmed the spec of the beacon "+
+			"node in the config")
+	default:
+		warnings = append(warnings, "the trust root was not cross-checked: no witness beacon confirmed it, so "+
+			"this client trusts the checkpoint and sync committees of the beacon node in the config alone. Pin it "+
+			"with --trusted-block-root and cross-check it on a production deployment "+
+			"(docs/runbooks/PRODUCTION_DEPLOYMENT.md, \"Pinning the trust root\")")
+	}
+	return warnings
+}
+
 // checkEthTrustRootWitnesses asks every witness and refuses the trust root if one
-// that answers disagrees with the primary. It warns about each witness that could
-// not answer, and when none confirmed the trust root.
-func checkEthTrustRootWitnesses(stdCtx context.Context, witnesses []BeaconWitness, primary ethTrustRoot, period uint64) (ethTrustRootAgreement, error) {
+// that answers disagrees with the primary. It logs the warnings of the agreement;
+// pinned says whether --trusted-block-root chose the checkpoint.
+func checkEthTrustRootWitnesses(stdCtx context.Context, witnesses []BeaconWitness, primary ethTrustRoot, period uint64, pinned bool) (ethTrustRootAgreement, error) {
 	observations := make([]ethTrustRootObservation, 0, len(witnesses))
 	for _, witness := range witnesses {
 		root, err := observeEthTrustRoot(stdCtx, witness.URL, primary.checkpointSlot, primary.checkpointRoot, period)
@@ -343,16 +379,54 @@ func checkEthTrustRootWitnesses(stdCtx context.Context, witnesses []BeaconWitnes
 	if err != nil {
 		return agreement, err
 	}
-	log.Printf("[CreateEthClient] trust root: checkpoint slot=%s root=%s currentSyncCommittee=%s nextSyncCommittee=%s witnesses=%d",
-		primary.checkpointSlot, primary.checkpointRoot, primary.currentSyncCommittee.PubkeysHash,
+	log.Printf("[CreateEthClient] trust root: checkpoint slot=%s root=%s pinned=%t currentSyncCommittee=%s nextSyncCommittee=%s witnesses=%d",
+		primary.checkpointSlot, primary.checkpointRoot, pinned, primary.currentSyncCommittee.PubkeysHash,
 		primary.nextSyncCommittee.PubkeysHash, agreement.agreed)
-	for _, unanswered := range agreement.unanswered {
-		log.Printf("WARN [CreateEthClient] skipped %s", unanswered)
-	}
-	if agreement.agreed == 0 {
-		log.Printf("WARN [CreateEthClient] the trust root was not cross-checked: no witness beacon confirmed it, so " +
-			"this client trusts the checkpoint and sync committees of the beacon node in the config alone. Cross-check " +
-			"it on a production deployment (docs/runbooks/PRODUCTION_DEPLOYMENT.md, \"Pinning the trust root\")")
+	for _, warning := range agreement.warnings(pinned) {
+		log.Printf("WARN [CreateEthClient] %s", warning)
 	}
 	return agreement, nil
+}
+
+// pinnedCheckpoint fetches the bootstrap of the checkpoint pinned with
+// --trusted-block-root from the beacon node in the config, which must hold that
+// block as finalized: the bootstrap header hashes to the pinned root, its slot is
+// at or below finalizedSlot, the node's finalized slot, and the node's block at
+// that slot is the pinned one. It returns the checkpoint's slot and bootstrap.
+// What the bootstrap and the next sync committee must prove against the root is
+// checked afterwards, as for a checkpoint the node chose.
+func pinnedCheckpoint(stdCtx context.Context, beaconURL, trustedRoot string, finalizedSlot uint64) (string, *relayerclient.BootstrapResponse, error) {
+	ctx, cancel := context.WithTimeout(stdCtx, 30*time.Second)
+	defer cancel()
+	bootstrap, err := relayerclient.GetLightClientBootstrap(ctx, beaconURL, trustedRoot)
+	if err != nil {
+		return "", nil, fmt.Errorf("no light client bootstrap for the trusted block root %s (a beacon node serves one "+
+			"for a finalized epoch-boundary block only): %w", trustedRoot, err)
+	}
+	headerRoot, err := bootstrap.Data.Header.Beacon.HashTreeRoot()
+	if err != nil {
+		return "", nil, fmt.Errorf("bootstrap header for the trusted block root: %w", err)
+	}
+	if !strings.EqualFold(fmt.Sprintf("0x%x", headerRoot), trustedRoot) {
+		return "", nil, fmt.Errorf("the bootstrap served for the trusted block root %s has a header that hashes to 0x%x",
+			trustedRoot, headerRoot)
+	}
+	slot, err := strconv.ParseUint(bootstrap.Data.Header.Beacon.Slot, 10, 64)
+	if err != nil {
+		return "", nil, fmt.Errorf("bootstrap header slot: %w", err)
+	}
+	if slot > finalizedSlot {
+		return "", nil, fmt.Errorf("the trusted block, at slot %d, is not finalized on the beacon node, whose finalized "+
+			"slot is %d", slot, finalizedSlot)
+	}
+	checkpointSlot := strconv.FormatUint(slot, 10)
+	root, err := relayerclient.GetBeaconBlockRoot(ctx, beaconURL, checkpointSlot)
+	if err != nil {
+		return "", nil, fmt.Errorf("block root at slot %s, the trusted block's: %w", checkpointSlot, err)
+	}
+	if !strings.EqualFold(root, trustedRoot) {
+		return "", nil, fmt.Errorf("the beacon node's block at slot %s is %s, not the trusted block root %s",
+			checkpointSlot, root, trustedRoot)
+	}
+	return checkpointSlot, bootstrap, nil
 }

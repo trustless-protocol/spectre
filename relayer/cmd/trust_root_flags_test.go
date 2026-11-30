@@ -92,3 +92,37 @@ func TestCosmosTrustRootCheckFromFlags(t *testing.T) {
 		}
 	})
 }
+
+func TestEthTrustRootCheckFromFlags(t *testing.T) {
+	command := func(t *testing.T, args ...string) *cobra.Command {
+		t.Helper()
+		cmd := &cobra.Command{Use: "test"}
+		cmd.Flags().String(flagTrustedRoot, "", "")
+		cmd.Flags().StringArray(flagWitnessBeacon, nil, "")
+		if err := cmd.Flags().Parse(args); err != nil {
+			t.Fatalf("parse %v: %v", args, err)
+		}
+		return cmd
+	}
+	root := "0x" + strings.Repeat("ab", 32)
+
+	for _, given := range []string{root, strings.TrimPrefix(root, "0x"), "0x" + strings.Repeat("AB", 32)} {
+		check, err := ethTrustRootCheckFromFlags(command(t, "--"+flagTrustedRoot, given,
+			"--"+flagWitnessBeacon, "https://beacon.example.org"))
+		if err != nil || check.TrustedBlockRoot != root || len(check.Witnesses) != 1 {
+			t.Fatalf("--%s %s: check = %+v, err = %v; want %s and one witness", flagTrustedRoot, given, check, err, root)
+		}
+	}
+
+	for _, bad := range []string{"0xabcd", "0x" + strings.Repeat("zz", 32), root + "00"} {
+		if _, err := ethTrustRootCheckFromFlags(command(t, "--"+flagTrustedRoot, bad)); err == nil ||
+			!strings.Contains(err.Error(), "is not a 32-byte hex block root") {
+			t.Fatalf("--%s %s: err = %v; want it refused", flagTrustedRoot, bad, err)
+		}
+	}
+
+	check, err := ethTrustRootCheckFromFlags(command(t))
+	if err != nil || check.TrustedBlockRoot != "" || len(check.Witnesses) != 0 {
+		t.Fatalf("no flags: check = %+v, err = %v; want the zero check", check, err)
+	}
+}

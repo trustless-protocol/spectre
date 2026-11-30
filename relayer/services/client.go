@@ -662,7 +662,7 @@ func (w *Worker) buildCosmosClientUpdateMsg(stdCtx context.Context, ctx cosmosCl
 	return result, nil
 }
 
-func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, counterpartyClientID string, checksum string, witnesses []BeaconWitness) (string, error) {
+func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, counterpartyClientID string, checksum string, trustRoot EthTrustRootCheck) (string, error) {
 	beaconAPIURL := evm.BeaconAPIURL
 	if beaconAPIURL == "" {
 		return "", fmt.Errorf("beacon API URL is not configured")
@@ -704,9 +704,25 @@ func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, 
 	if err != nil {
 		return "", fmt.Errorf("parse slots_per_epoch %q: %w", spec.SlotsPerEpoch, err)
 	}
-	checkpointSlot, blockRoot, bootstrap, err := resolveBootstrapCheckpoint(beaconAPIURL, checkpointSlot, slotsPerEpoch)
-	if err != nil {
-		return "", err
+	var blockRoot string
+	var bootstrap *relayerclient.BootstrapResponse
+	if trustRoot.TrustedBlockRoot != "" {
+		// The checkpoint is pinned out of band (#599 LC-12): the client is created
+		// from that block or not at all.
+		finalizedSlot, err := strconv.ParseUint(checkpointSlot, 10, 64)
+		if err != nil {
+			return "", fmt.Errorf("parse finalized slot %q: %w", checkpointSlot, err)
+		}
+		blockRoot = trustRoot.TrustedBlockRoot
+		checkpointSlot, bootstrap, err = pinnedCheckpoint(stdCtx, beaconAPIURL, blockRoot, finalizedSlot)
+		if err != nil {
+			return "", fmt.Errorf("refusing the trusted block root: %w", err)
+		}
+	} else {
+		checkpointSlot, blockRoot, bootstrap, err = resolveBootstrapCheckpoint(beaconAPIURL, checkpointSlot, slotsPerEpoch)
+		if err != nil {
+			return "", err
+		}
 	}
 	log.Printf("[CreateEthClient] bootstrap checkpoint slot=%s root=%s", checkpointSlot, blockRoot)
 	log.Printf("[CreateEthClient] checkpointSlot=%s syncCommittee.AggregatePubkey=%s",
@@ -877,7 +893,7 @@ func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, 
 		currentSyncCommittee:         *currentSyncCommittee,
 		nextSyncCommittee:            *nextSyncCommittee,
 	}
-	if _, err := checkEthTrustRootWitnesses(stdCtx, witnesses, primary, latestPeriod); err != nil {
+	if _, err := checkEthTrustRootWitnesses(stdCtx, trustRoot.Witnesses, primary, latestPeriod, trustRoot.TrustedBlockRoot != ""); err != nil {
 		return "", err
 	}
 
