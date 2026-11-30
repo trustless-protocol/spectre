@@ -280,3 +280,14 @@ func TestVerifyNextSyncCommittee(t *testing.T) {
 		refused(t, err, "sync committee bits is 2 bytes, not 1")
 	})
 }
+
+// The checks divide by the client state's timing parameters: one they cannot
+// divide by is refused, not a panic.
+func TestVerifyChecks_RefuseAnUnusableClientState(t *testing.T) {
+	chain := beacontest.NewChain(t, beacontest.ElectraSpec(), beacontest.Options{})
+	cs := chain.Spec.ClientState(chain.CheckpointSlot)
+	cs.SlotsPerEpoch = 0
+	refused(t, client.VerifyBootstrap(cs, &chain.Bootstrap, chain.CheckpointRoot), "slots_per_epoch = 0")
+	_, err := client.VerifyNextSyncCommittee(cs, &chain.Update, &chain.Bootstrap.Data.CurrentSyncCommittee)
+	refused(t, err, "slots_per_epoch = 0")
+}

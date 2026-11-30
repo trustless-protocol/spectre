@@ -141,6 +141,10 @@ func (cs *EthereumClientState) verifyCommitteeSize(name string, committee *SyncC
 // cs.SyncCommitteeSize members, against its state root. cs supplies the fork
 // schedule and the slots per epoch.
 func VerifyBootstrap(cs *EthereumClientState, bootstrap *BootstrapResponse, blockRoot string) error {
+	// The checks divide by cs's timing parameters.
+	if err := cs.Validate(); err != nil {
+		return err
+	}
 	header := bootstrap.Data.Header
 	want, err := parseRoot("block root", blockRoot)
 	if err != nil {
@@ -237,6 +241,10 @@ func syncCommitteeParticipants(bitsHex string, committee [][]byte) ([][]byte, er
 // cs's genesis validators root and fork schedule. It returns how many members
 // signed.
 func VerifyNextSyncCommittee(cs *EthereumClientState, update *LightClientUpdate, current *SyncCommittee) (int, error) {
+	// The checks divide by cs's timing parameters.
+	if err := cs.Validate(); err != nil {
+		return 0, err
+	}
 	next := update.NextSyncCommittee
 	if next == nil {
 		return 0, fmt.Errorf("the light client update carries no next sync committee")
