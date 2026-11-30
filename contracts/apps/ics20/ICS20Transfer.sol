@@ -60,8 +60,8 @@ contract ICS20Transfer is
     /// @param _permit2 The permit2 contract. Immutable.
     /// @param _requirePrecreatedEscrows Whether packet processing may create a new escrow.
     /// @param _activeEscrows Whether a pre-created escrow may process packets after the launch gate is enabled.
-    /// @param _refundRateLimitCredits The rate-limit usage removed at send by each outgoing packet sent before usage
-    /// was credited on a success acknowledgement instead. No longer written: it drains as those packets settle.
+    /// @param _refundRateLimitCredits The rate-limit usage removed at send by each outgoing packet an earlier
+    /// implementation sent. No longer written: it drains as those packets settle.
     /// @custom:storage-location erc7201:ibc.storage.ICS20Transfer
     struct ICS20TransferStorage {
         mapping(string clientId => IEscrow escrow) _escrows;
@@ -298,8 +298,9 @@ contract ICS20Transfer is
     /// @param escrow The address of the escrow contract
     /// @param sender The address of the sender, used to refund the tokens if the packet fails
     /// @return sequence The sequence number of the packet created
-    /// @dev The deposit does not reduce the escrow's rate-limit usage here: a refund could still hand it back after
-    /// the freed capacity paid out a receive. `_creditDeliveredTransfer` credits it once the deposit is final.
+    /// @dev The deposit frees no rate-limit capacity, here or when its packet is acknowledged. Freed capacity let a
+    /// forged receive and a send back repeat without bound, each round paid out in real tokens by one of the two
+    /// chains (#617 H-1, #613 12.2).
     // NOTE: We disable reentrancy for public functions.
     // slither-disable-next-line reentrancy-no-eth
     function _sendTransferFromEscrowWithSender(
@@ -487,8 +488,9 @@ contract ICS20Transfer is
             (, address sender) = _refundTokens(msg_.payload.sourcePort, msg_.sourceClient, msg_.sequence, packetData);
             IBCSenderCallbacksLib.ackPacketCallback(sender, false, msg_);
         } else {
+            // A delivered transfer frees no rate-limit capacity (see `_sendTransferFromEscrowWithSender`)
+            _consumeRefundRateLimitCredit(msg_.sourceClient, msg_.sequence);
             address sender = ICS20Lib.mustHexStringToAddress(packetData.sender);
-            _creditDeliveredTransfer(msg_.payload.sourcePort, msg_.sourceClient, msg_.sequence, packetData, sender);
             IBCSenderCallbacksLib.ackPacketCallback(sender, true, msg_);
         }
     }
@@ -527,42 +529,11 @@ contract ICS20Transfer is
             IMintableAndBurnable(erc20Address).mint(address(escrow), packetData.amount);
         }
 
-        // Non-zero only for a packet sent before deposits were credited on a success acknowledgement. Any other
-        // deposit never reduced usage, so its refund restores none.
+        // Non-zero only for a packet an earlier implementation sent, which reduced usage at send. Any other deposit
+        // never reduced usage, so its refund restores none.
         uint256 usageRemoved = _consumeRefundRateLimitCredit(sourceClient, sequence);
         escrow.sendRefund(IERC20(erc20Address), refundee, packetData.amount, usageRemoved);
         return (erc20Address, refundee);
-    }
-
-    /// @notice Credits a delivered transfer to its escrow's rate limit, so the deposit offsets receives
-    /// @dev A success acknowledgement is the first point where the deposit is final: until then a refund can hand it
-    /// back. Crediting it at send let the freed capacity pay out a receive before that refund, which repeated drains
-    /// the escrow past its limit. A packet sent before this rule already reduced usage at send and still holds that
-    /// credit: consuming it is all that is left to do.
-    /// @param sourcePort The source port of the packet
-    /// @param sourceClient The source client of the packet
-    /// @param sequence The sequence of the packet
-    /// @param packetData The packet data
-    /// @param sender The sender of the packet
-    function _creditDeliveredTransfer(
-        string calldata sourcePort,
-        string calldata sourceClient,
-        uint64 sequence,
-        IICS20TransferMsgs.FungibleTokenPacketData memory packetData,
-        address sender
-    )
-        private
-    {
-        if (_consumeRefundRateLimitCredit(sourceClient, sequence) != 0) {
-            return;
-        }
-
-        // Neither lookup can fail for a packet this contract sent: its send resolved the same escrow and token, and
-        // escrows and denom mappings are only ever added
-        IEscrow escrow = _getICS20TransferStorage()._escrows[sourceClient];
-        (address erc20Address,) = _sentToken(sourcePort, sourceClient, packetData.denom);
-        // slither-disable-next-line unused-return
-        escrow.recvCallback(erc20Address, sender, packetData.amount);
     }
 
     /// @notice Resolves the token an outgoing packet carried

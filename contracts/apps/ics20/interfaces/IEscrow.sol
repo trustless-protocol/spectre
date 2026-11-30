@@ -20,9 +20,8 @@ interface IEscrow {
     /// @param token The token to send
     /// @param to The address to send the tokens to
     /// @param amount The amount of tokens to send
-    /// @param usageToRestore The usage removed when the matching deposit was received. ICS20Transfer credits a deposit
-    /// only on a success acknowledgement, so this is non-zero only for a packet sent by an implementation that
-    /// credited it at send.
+    /// @param usageToRestore The usage removed when the matching deposit was received. ICS20Transfer no longer credits
+    /// deposits, so this is non-zero only for a packet sent by an implementation that credited it at send.
     function sendRefund(IERC20 token, address to, uint256 amount, uint256 usageToRestore) external;
 
     /// @notice Burn the escrow's own balance of the specified token
@@ -32,10 +31,11 @@ interface IEscrow {
     function burn(IMintableAndBurnable token, uint256 amount) external;
 
     /// @notice Received tokens from the specified address
-    /// @dev This function can only be called by the ICS20 contract. ICS20Transfer calls it when an outgoing transfer
-    /// is acknowledged as successful, not when the tokens arrive: until then a refund can still return them.
+    /// @dev This function can only be called by the ICS20 contract. ICS20Transfer no longer calls it: an outgoing
+    /// transfer frees no rate-limit capacity, at send or on its acknowledgement. It stays so that the escrow ABI does
+    /// not change.
     /// @param token The token received
-    /// @param from The sender of the acknowledged packet, which is not always the address that paid the tokens in
+    /// @param from The address that sent the tokens
     /// @param amount The amount of tokens received
     /// @return usageRemoved The amount of rate-limit usage removed by this deposit
     function recvCallback(address token, address from, uint256 amount) external returns (uint256 usageRemoved);

@@ -328,10 +328,12 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
 
     string internal constant RL_CLIENT = "rate-limit-client";
     string internal constant RL_COUNTERPARTY = "rate-limit-counterparty";
+    /// @dev The voucher denom of the counterparty-native `uatom` received through `RL_CLIENT`
+    string internal constant RL_VOUCHER_DENOM = "transfer/rate-limit-client/uatom";
 
-    /// @notice A deposit frees rate-limit capacity only once a success acknowledgement makes it final, and a refund
+    /// @notice A deposit frees no rate-limit capacity: not at send, and not when its packet settles. A refund
     /// restores nothing because the deposit never reduced usage.
-    function test_rateLimitCreditWaitsForSuccessAck() public {
+    function test_rateLimitSettlementFreesNoCapacity() public {
         (Escrow escrow, address token) = _rateLimitedEscrow(10_000);
 
         // A prior outbound withdrawal
@@ -344,21 +346,84 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
         _sendFrom(sender2, 100, 2);
         assertEq(escrow.getDailyUsage(token), 500, "a pending deposit must not free capacity");
 
-        // Settle out of order: the refund restores nothing, the success ack credits the delivered amount.
-        IIBCAppCallbacks.OnTimeoutPacketCallback memory timeoutMsg = IIBCAppCallbacks.OnTimeoutPacketCallback({
-            sourceClient: RL_CLIENT,
-            destinationClient: RL_COUNTERPARTY,
-            sequence: 1,
-            payload: _rlSendPayload(sender1, 2000),
-            relayer: address(this)
-        });
-        vm.prank(ics26);
-        ics20Transfer.onTimeoutPacket(timeoutMsg);
+        // Settle out of order: neither the refund nor the success ack changes usage.
+        _rlTimeout(sender1, 2000, 1);
         assertEq(escrow.getDailyUsage(token), 500, "a refund must not change usage");
         assertEq(env.erc20().balanceOf(sender1), 2000, "refund mismatch");
 
         _rlAck(sender2, 100, 2, true);
-        assertEq(escrow.getDailyUsage(token), 400, "a success ack must credit the delivered amount");
+        assertEq(escrow.getDailyUsage(token), 500, "a success ack must not free capacity");
+    }
+
+    /// @notice #613 12.2, escrow path: with forged receives (a broken light client), a receive, send back and
+    /// success acknowledgement cycle must not move more than the limit out of the escrow. Crediting the delivered
+    /// deposit let every round pay out one more limit, and the counterparty minted a voucher for each deposit.
+    function test_rateLimitReceiveSendBackCycleCannotExceedLimit() public {
+        uint256 limit = 1000;
+        (Escrow escrow, address token) = _rateLimitedEscrow(limit);
+        uint256 escrowStart = env.erc20().balanceOf(address(escrow));
+        address attacker = makeAddr("attacker");
+
+        for (uint64 round = 1; round <= 5; ++round) {
+            if (round == 1) {
+                _forgedRecv(attacker, limit, round);
+            } else {
+                // A credit on the previous round's success ack had freed the whole limit here.
+                IIBCAppCallbacks.OnRecvPacketCallback memory recvMsg = _rlRecvMsg(attacker, limit, round);
+                vm.expectRevert(abi.encodeWithSelector(IRateLimitErrors.RateLimitExceeded.selector, limit, 2 * limit));
+                vm.prank(ics26);
+                ics20Transfer.onRecvPacket(recvMsg);
+            }
+
+            uint256 held = env.erc20().balanceOf(attacker);
+            if (held == 0) {
+                continue;
+            }
+            _sendFrom(attacker, held, round);
+            _rlAck(attacker, held, round, true);
+            assertEq(escrow.getDailyUsage(token), limit, "a success ack must not free capacity");
+        }
+        assertEq(env.erc20().balanceOf(attacker), 0, "the attacker sent everything back");
+        assertEq(escrow.getDailyUsage(token), limit);
+        // Each successful send back mints a voucher on the counterparty; only one limit was ever received for it.
+        assertEq(env.erc20().balanceOf(address(escrow)), escrowStart, "escrow holds what it held");
+
+        // Capacity returns only as usage decays.
+        vm.warp(block.timestamp + 1 days);
+        _forgedRecv(attacker, limit, 6);
+        assertEq(env.erc20().balanceOf(attacker), limit, "decayed capacity pays out once more");
+    }
+
+    /// @notice #613 12.2, mint path: a forged receive of a counterparty-native denom mints a voucher, and sending it
+    /// back makes the counterparty release real backing. Crediting the delivered voucher let that cycle repeat with no
+    /// capital, so each round released one more limit of the counterparty's escrow.
+    function test_rateLimitVoucherReceiveSendBackCycleCannotExceedLimit() public {
+        uint256 limit = 1000;
+        address attacker = makeAddr("attacker");
+        (Escrow escrow, IERC20 voucher) = _rateLimitedVoucher(limit);
+
+        for (uint64 round = 1; round <= 5; ++round) {
+            if (round == 1) {
+                _forgedVoucherRecv(attacker, limit, 10 + round);
+            } else {
+                IIBCAppCallbacks.OnRecvPacketCallback memory recvMsg = _rlVoucherRecvMsg(attacker, limit, 10 + round);
+                vm.expectRevert(abi.encodeWithSelector(IRateLimitErrors.RateLimitExceeded.selector, limit, 2 * limit));
+                vm.prank(ics26);
+                ics20Transfer.onRecvPacket(recvMsg);
+            }
+
+            uint256 held = voucher.balanceOf(attacker);
+            if (held == 0) {
+                continue;
+            }
+            // Sending the voucher back burns it here; the counterparty releases its backing.
+            _sendVoucherFrom(attacker, voucher, held, round);
+            assertEq(voucher.balanceOf(attacker), 0, "voucher burned on send");
+            _rlVoucherAck(attacker, held, round, true);
+            assertEq(escrow.getDailyUsage(address(voucher)), limit, "a success ack must not free capacity");
+        }
+        // The setup minted one unit before the limit was set; the attack minted one limit, all burned on send.
+        assertEq(voucher.totalSupply(), 1, "only one limit was ever minted to the attacker");
     }
 
     /// @notice #617 H-1: with forged receives and acknowledgements (a broken light client), a deposit, receive,
@@ -390,13 +455,14 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
         assertEq(env.erc20().balanceOf(attacker), limit, "attacker must hold at most one limit");
         assertEq(escrowStart - env.erc20().balanceOf(address(escrow)), limit, "escrow must lose at most one limit");
 
-        // A forged success ack frees capacity, but the deposit then stays in escrow: the loss is still one limit.
+        // A forged success ack frees nothing either.
         _sendFrom(attacker, limit, 6);
         _rlAck(attacker, limit, 6, true);
-        assertEq(escrow.getDailyUsage(token), 0);
-        _forgedRecv(attacker, limit, 2);
-        assertEq(env.erc20().balanceOf(attacker), limit, "attacker must hold at most one limit");
-        assertEq(escrowStart - env.erc20().balanceOf(address(escrow)), limit, "escrow must lose at most one limit");
+        assertEq(escrow.getDailyUsage(token), limit);
+        IIBCAppCallbacks.OnRecvPacketCallback memory lastRecv = _rlRecvMsg(attacker, 1, 2);
+        vm.expectRevert(abi.encodeWithSelector(IRateLimitErrors.RateLimitExceeded.selector, limit, limit + 1));
+        vm.prank(ics26);
+        ics20Transfer.onRecvPacket(lastRecv);
     }
 
     /// @notice A packet sent by an implementation that credited the deposit at send keeps that credit across the
@@ -675,16 +741,17 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
                 relayer: relayer
             });
 
-        // Test success ack with callback: the delivered deposit is credited to the escrow's rate limit
+        // Test success ack with callback: the escrow is not touched, a delivered deposit frees no rate-limit capacity
         address escrowAddress = address(uint160(uint256(someAddress)));
-        vm.mockCall(escrowAddress, Escrow.recvCallback.selector, abi.encode(uint256(0)));
-        vm.expectCall(escrowAddress, abi.encodeCall(Escrow.recvCallback, (address(env.erc20()), sender, amount)));
+        vm.mockCallRevert(escrowAddress, bytes(""), bytes("a success ack must not call the escrow"));
         vm.expectCall(sender, abi.encodeCall(IIBCSenderCallbacks.onAckPacket, (true, callbackMsg)));
         vm.prank(ics26);
         ics20Transfer.onAcknowledgementPacket(callbackMsg);
+        vm.clearMockedCalls();
 
         // Test error ack with callback
         callbackMsg.acknowledgement = abi.encodePacked(ICS24Host.UNIVERSAL_ERROR_ACK);
+        vm.mockCall(escrowAddress, Escrow.recvCallback.selector, abi.encode(uint256(0)));
         vm.expectCall(sender, abi.encodeCall(IIBCSenderCallbacks.onAckPacket, (false, callbackMsg)));
         vm.prank(ics26);
         ics20Transfer.onAcknowledgementPacket(callbackMsg);
@@ -763,8 +830,6 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
     function testFuzz_success_onAcknowledgementPacketRevertingCallback(uint256 amount, uint64 seq) public {
         address sender = address(new RevertingCallbackReceiver());
         string memory sourceClient = th.randomString();
-        // A success ack credits the escrow its send went through
-        ics20Transfer.createEscrow(sourceClient);
         string memory destClient = th.randomString();
         string memory memo = th.randomString();
         string memory receiver = th.randomString();
@@ -805,8 +870,6 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
     function testFuzz_success_onAcknowledgementPacketOOGCallback(uint256 amount, uint64 seq) public {
         address sender = address(new GasConsumingCallbackReceiver());
         string memory sourceClient = th.randomString();
-        // A success ack credits the escrow its send went through
-        ics20Transfer.createEscrow(sourceClient);
         string memory destClient = th.randomString();
         string memory memo = th.randomString();
         string memory receiver = th.randomString();
@@ -1520,8 +1583,8 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
         GasProbeCallbackReceiver probe = new GasProbeCallbackReceiver();
         bytes memory call_ = abi.encodeCall(ICS20Transfer.onAcknowledgementPacket, (_successAckMsg(address(probe))));
 
-        // The first gas limit that processes the ack is a little under 180,000 with this message
-        _assertCallbackNeverStarved(call_, probe, 168_000, 193_000, 25);
+        // The first gas limit that processes the ack is a little over 142,000 with this message
+        _assertCallbackNeverStarved(call_, probe, 130_000, 155_000, 25);
     }
 
     function test_success_timeoutCallbackIsNeverStarved() public {
@@ -1649,8 +1712,6 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
     }
 
     function _successAckMsg(address sender) private returns (IIBCAppCallbacks.OnAcknowledgementPacketCallback memory) {
-        // A success ack credits the escrow its send went through
-        ics20Transfer.createEscrow("client-0");
         return IIBCAppCallbacks.OnAcknowledgementPacketCallback({
             sourceClient: "client-0",
             destinationClient: "client-1",
@@ -1684,8 +1745,25 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
         env.erc20().mint(address(escrow), 100_000);
     }
 
+    /// @notice Creates the rate-limit test client's escrow and a voucher of the counterparty-native `uatom`, with
+    /// `limit` on the voucher. One unit is minted before the limit is set, which takes no usage.
+    function _rateLimitedVoucher(uint256 limit) private returns (Escrow escrow, IERC20 voucher) {
+        escrow = Escrow(ics20Transfer.createEscrow(RL_CLIENT));
+        _forgedVoucherRecv(makeAddr("voucherSeed"), 1, 1);
+        voucher = IERC20(ics20Transfer.ibcERC20Contract(RL_VOUCHER_DENOM));
+        accessManager.grantRole(IBCRolesLib.RATE_LIMITER_ROLE, address(this), 0);
+        escrow.setRateLimit(address(voucher), limit);
+    }
+
     function _sendFrom(address user, uint256 amount, uint64 sequence) private {
-        TestERC20 token = env.erc20();
+        _sendTokenFrom(user, IERC20(address(env.erc20())), amount, sequence);
+    }
+
+    function _sendVoucherFrom(address user, IERC20 voucher, uint256 amount, uint64 sequence) private {
+        _sendTokenFrom(user, voucher, amount, sequence);
+    }
+
+    function _sendTokenFrom(address user, IERC20 token, uint256 amount, uint64 sequence) private {
         vm.mockCall(ics26, IICS26Router.sendPacket.selector, abi.encode(sequence));
         vm.startPrank(user);
         token.approve(address(ics20Transfer), amount);
@@ -1701,6 +1779,45 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
             })
         );
         vm.stopPrank();
+    }
+
+    /// @notice A forged receive of the counterparty-native `uatom`, which mints its voucher here
+    function _forgedVoucherRecv(address receiver, uint256 amount, uint64 sequence) private {
+        IIBCAppCallbacks.OnRecvPacketCallback memory recvMsg = _rlVoucherRecvMsg(receiver, amount, sequence);
+        vm.prank(ics26);
+        ics20Transfer.onRecvPacket(recvMsg);
+    }
+
+    function _rlVoucherRecvMsg(
+        address receiver,
+        uint256 amount,
+        uint64 sequence
+    )
+        private
+        view
+        returns (IIBCAppCallbacks.OnRecvPacketCallback memory)
+    {
+        return IIBCAppCallbacks.OnRecvPacketCallback({
+            sourceClient: RL_COUNTERPARTY,
+            destinationClient: RL_CLIENT,
+            sequence: sequence,
+            payload: IICS26RouterMsgs.Payload({
+                sourcePort: ICS20Lib.DEFAULT_PORT_ID,
+                destPort: ICS20Lib.DEFAULT_PORT_ID,
+                version: ICS20Lib.ICS20_VERSION,
+                encoding: ICS20Lib.ICS20_ENCODING,
+                value: abi.encode(
+                    IICS20TransferMsgs.FungibleTokenPacketData({
+                        denom: "uatom",
+                        amount: amount,
+                        sender: "cosmos1sender",
+                        receiver: Strings.toHexString(receiver),
+                        memo: ""
+                    })
+                )
+            }),
+            relayer: address(this)
+        });
     }
 
     /// @notice A receive the router accepted, which a broken light client lets anyone forge
@@ -1748,6 +1865,19 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
 
     /// @notice The payload `_sendFrom` commits
     function _rlSendPayload(address sender, uint256 amount) private view returns (IICS26RouterMsgs.Payload memory) {
+        return _rlSendPayloadFor(Strings.toHexString(address(env.erc20())), sender, amount);
+    }
+
+    /// @notice The payload a send of `denom` from the rate-limit test client commits
+    function _rlSendPayloadFor(
+        string memory denom,
+        address sender,
+        uint256 amount
+    )
+        private
+        pure
+        returns (IICS26RouterMsgs.Payload memory)
+    {
         return IICS26RouterMsgs.Payload({
             sourcePort: ICS20Lib.DEFAULT_PORT_ID,
             destPort: ICS20Lib.DEFAULT_PORT_ID,
@@ -1755,7 +1885,7 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
             encoding: ICS20Lib.ICS20_ENCODING,
             value: abi.encode(
                 IICS20TransferMsgs.FungibleTokenPacketData({
-                    denom: Strings.toHexString(address(env.erc20())),
+                    denom: denom,
                     amount: amount,
                     sender: Strings.toHexString(sender),
                     receiver: "cosmos1receiver",
@@ -1766,16 +1896,65 @@ contract ICS20TransferTest is Test, DeployPermit2, PermitSignature {
     }
 
     function _rlAck(address sender, uint256 amount, uint64 sequence, bool success) private {
-        IIBCAppCallbacks.OnAcknowledgementPacketCallback memory ackMsg = IIBCAppCallbacks.OnAcknowledgementPacketCallback({
+        _rlAckMsgCall(_rlAckMsg(_rlSendPayload(sender, amount), sequence, success));
+    }
+
+    function _rlVoucherAck(address sender, uint256 amount, uint64 sequence, bool success) private {
+        _rlAckMsgCall(_rlAckMsg(_rlSendPayloadFor(RL_VOUCHER_DENOM, sender, amount), sequence, success));
+    }
+
+    function _rlAckMsg(
+        IICS26RouterMsgs.Payload memory payload,
+        uint64 sequence,
+        bool success
+    )
+        private
+        view
+        returns (IIBCAppCallbacks.OnAcknowledgementPacketCallback memory)
+    {
+        return IIBCAppCallbacks.OnAcknowledgementPacketCallback({
             sourceClient: RL_CLIENT,
             destinationClient: RL_COUNTERPARTY,
             sequence: sequence,
-            payload: _rlSendPayload(sender, amount),
+            payload: payload,
             acknowledgement: success ? ICS20Lib.SUCCESSFUL_ACKNOWLEDGEMENT_JSON : ICS24Host.UNIVERSAL_ERROR_ACK,
             relayer: address(this)
         });
+    }
+
+    function _rlAckMsgCall(IIBCAppCallbacks.OnAcknowledgementPacketCallback memory ackMsg) private {
         vm.prank(ics26);
         ics20Transfer.onAcknowledgementPacket(ackMsg);
+    }
+
+    function _rlTimeout(address sender, uint256 amount, uint64 sequence) private {
+        _rlTimeoutMsgCall(_rlTimeoutMsg(_rlSendPayload(sender, amount), sequence));
+    }
+
+    function _rlVoucherTimeout(address sender, uint256 amount, uint64 sequence) private {
+        _rlTimeoutMsgCall(_rlTimeoutMsg(_rlSendPayloadFor(RL_VOUCHER_DENOM, sender, amount), sequence));
+    }
+
+    function _rlTimeoutMsg(
+        IICS26RouterMsgs.Payload memory payload,
+        uint64 sequence
+    )
+        private
+        view
+        returns (IIBCAppCallbacks.OnTimeoutPacketCallback memory)
+    {
+        return IIBCAppCallbacks.OnTimeoutPacketCallback({
+            sourceClient: RL_CLIENT,
+            destinationClient: RL_COUNTERPARTY,
+            sequence: sequence,
+            payload: payload,
+            relayer: address(this)
+        });
+    }
+
+    function _rlTimeoutMsgCall(IIBCAppCallbacks.OnTimeoutPacketCallback memory timeoutMsg) private {
+        vm.prank(ics26);
+        ics20Transfer.onTimeoutPacket(timeoutMsg);
     }
 
     /// @notice What an implementation that credited deposits at send did for packet `sequence`

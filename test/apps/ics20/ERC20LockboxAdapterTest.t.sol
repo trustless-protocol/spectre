@@ -640,7 +640,7 @@ contract ERC20LockboxAdapterTest is Test {
         _assertRateLimitUsageAfterSettlement(Settlement.Timeout);
     }
 
-    function test_success_successAckCreditsRateLimitUsage() public {
+    function test_success_successAckFreesNoRateLimitUsage() public {
         _assertRateLimitUsageAfterSettlement(Settlement.SuccessAck);
     }
 
@@ -700,8 +700,8 @@ contract ERC20LockboxAdapterTest is Test {
         adapter.addEscrow(newEscrow);
     }
 
-    /// @notice A send back to Cosmos frees rate-limit capacity only on a success acknowledgement; a refund restores
-    /// nothing, because the deposit never reduced usage.
+    /// @notice A send back to Cosmos frees no rate-limit capacity, however it settles; a refund restores nothing,
+    /// because the deposit never reduced usage.
     function _assertRateLimitUsageAfterSettlement(Settlement settlement) private {
         uint256 receivedAmount = 500e6;
         uint256 sentAmount = 200e6;
@@ -753,9 +753,7 @@ contract ERC20LockboxAdapterTest is Test {
 
         if (settlement == Settlement.SuccessAck) {
             assertEq(
-                Escrow(escrow).getDailyUsage(address(adapter)),
-                receivedAmount - sentAmount,
-                "a success ack must credit the delivered amount"
+                Escrow(escrow).getDailyUsage(address(adapter)), receivedAmount, "a success ack must not free capacity"
             );
             assertEq(underlying.balanceOf(user), (receivedAmount - sentAmount) * SCALE, "sender underlying mismatch");
             assertEq(adapter.reserve(), INITIAL_RESERVE - (receivedAmount - sentAmount) * SCALE, "reserve mismatch");
