@@ -802,6 +802,12 @@ func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, 
 	}
 	log.Printf("[CreateEthClient] clientState prepared: latestSlot=%d latestExecutionBlock=%d minSyncCommitteeParticipants=%d",
 		clientState.LatestSlot, clientState.LatestExecutionBlockNumber, clientState.MinSyncCommitteeParticipants)
+	// The client stores the bootstrap's current sync committee and execution
+	// values: refuse them unless they belong to the checkpoint block (#599 LC-12).
+	if err := relayerclient.VerifyBootstrap(&clientState, bootstrap, blockRoot); err != nil {
+		return "", fmt.Errorf("refusing the bootstrap of checkpoint %s at slot %s: %w", blockRoot, checkpointSlot, err)
+	}
+	log.Printf("[CreateEthClient] bootstrap verified against checkpoint root %s", blockRoot)
 	clientStateBz, err := json.Marshal(clientState)
 	if err != nil {
 		return "", fmt.Errorf("error serializing client state: %w", err)
