@@ -1,12 +1,13 @@
 package services
 
-import "bytes"
-
 // isWeakEd25519Key mirrors ValidatorSetLib.isWeakEd25519Key: it reports a
 // validator key whose vote SpectreClient never counts toward quorum (#613 10.2).
-// Such a key is either a small-order point, under which anyone can produce a
-// vote that the circuit and CometBFT accept (R = [r]B, S = r), or a
-// non-canonical encoding (y >= p), which the circuit cannot prove.
+// Such a key is either a small-order point or a non-canonical encoding (y >= p).
+// Under a small-order point anyone can make a vote (R = [r]B, S = r) with no
+// private key: CometBFT accepts it under all eight such points, and the circuit
+// proves it under six of them (all but the identity and the order-2 point,
+// which have x = 0). The circuit cannot prove any vote under a non-canonical
+// encoding.
 //
 // SpectreClient keeps the power of such a validator in the pinned total, so the
 // relayer must count the validator as zero when it selects signers; otherwise
@@ -20,20 +21,24 @@ func isWeakEd25519Key(pub []byte) bool {
 	copy(enc[:], pub)
 	enc[31] &= 0x7f // clear the sign bit, so both signs of a point match
 	// The encoding is y in little-endian: enc[0] is the least significant byte of y.
-	switch {
-	case bytes.Equal(enc[1:], weakKeyYHighZero):
+	switch [31]byte(enc[1:]) {
+	case weakKeyYHighZero:
 		return enc[0] <= 1 // y = 0 (order 4) or y = 1 (the identity)
-	case bytes.Equal(enc[1:], weakKeyYHighTop):
+	case weakKeyYHighTop:
 		return enc[0] >= 0xec // y = p - 1 (order 2) or y >= p = 2^255 - 19
 	}
 	return enc == weakKeyOrder8A || enc == weakKeyOrder8B
 }
 
+// Arrays rather than slices: a value cannot be changed through an alias.
 var (
 	// weakKeyYHighZero is bytes 1..31 of y = 0 and of y = 1.
-	weakKeyYHighZero = make([]byte, 31)
-	// weakKeyYHighTop is bytes 1..31 of every y in [p - 1, 2^255).
-	weakKeyYHighTop = append(bytes.Repeat([]byte{0xff}, 30), 0x7f)
+	weakKeyYHighZero = [31]byte{}
+	// weakKeyYHighTop is bytes 1..31 of every y in [p - 1, 2^255): 30 bytes 0xff, then 0x7f.
+	weakKeyYHighTop = [31]byte{
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+	}
 
 	// weakKeyOrder8A and weakKeyOrder8B are the two y of the points of order 8.
 	weakKeyOrder8A = [32]byte{

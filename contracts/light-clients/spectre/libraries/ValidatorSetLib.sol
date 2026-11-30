@@ -228,11 +228,13 @@ library ValidatorSetLib {
     /// @notice Whether a validator's vote must never count toward quorum, whatever proof backs it.
     /// @dev Two kinds of 32-byte encoding, matched with the sign bit (bit 255) cleared so that both
     ///      signs of a point match:
-    ///      - y of one of the eight small-order points (order 1, 2, 4 or 8). There [8]A = O, so the
-    ///        cofactored check that the circuit and CometBFT (ZIP-215) run accepts R = [r]B, S = r for
-    ///        any message: anyone can produce this validator's vote, no private key needed;
-    ///      - y >= p, a non-canonical encoding. The circuit cannot prove one (it hashes the canonical
-    ///        re-encoding into the witness), and it covers the remaining small-order encodings.
+    ///      - y of one of the eight small-order points (order 1, 2, 4 or 8). There [8]A = O, so a
+    ///        cofactored check accepts R = [r]B, S = r for any message, no private key needed. CometBFT
+    ///        (ZIP-215) accepts such a vote under all eight; the circuit rejects the two points with
+    ///        x = 0 (the identity and the order-2 point) and proves it under the other six;
+    ///      - y >= p, a non-canonical encoding. The circuit cannot prove any vote under one (it hashes
+    ///        the canonical re-encoding into the witness), and it covers the remaining small-order
+    ///        encodings.
     ///      `SpectreClient._verifyQuorum` keeps such a validator's power in the total but never adds its
     ///      vote. The L2 client refuses the same keys for its attestors (`SMALL_ORDER_ED25519_KEYS` and
     ///      `has_canonical_y`, packages/l2-client/src/state.rs). The relayer mirrors this function in

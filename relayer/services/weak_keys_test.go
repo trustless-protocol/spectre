@@ -194,9 +194,14 @@ func rekeyWithWeakKey(t *testing.T, lb *relayerclient.LightBlock, chainID string
 	return cmtPub
 }
 
-// orderEightKey is an encoding of a point of order 8. Its votes pass
-// crypto/ed25519, CometBFT and proverclient.CheckCircuitEncoding.
-var orderEightKey = weakKeyOrder8B[:]
+// orderEightKey returns a fresh copy of an encoding of a point of order 8, so a
+// test that changes a key in place cannot change the constant isWeakEd25519Key
+// compares against. Its votes pass crypto/ed25519, CometBFT and
+// proverclient.CheckCircuitEncoding.
+func orderEightKey() []byte {
+	key := weakKeyOrder8B
+	return key[:]
+}
 
 // TestExtractValidatorSignatures_SkipsWeakKeySigner is the #613 10.2 regression
 // on the relayer side. The highest-power validator signs with a keyless vote
@@ -208,7 +213,7 @@ func TestExtractValidatorSignatures_SkipsWeakKeySigner(t *testing.T) {
 	chainID := "test-chain"
 	// Sorted by power, the 30 is index 0. Without it 70 of 100 still sign.
 	lb := makeSignedCommit(t, chainID, []int64{30, 25, 25, 20}, []bool{true, true, true, true})
-	weak := rekeyWithWeakKey(t, lb, chainID, 0, orderEightKey)
+	weak := rekeyWithWeakKey(t, lb, chainID, 0, orderEightKey())
 
 	var got *ExtractorResult
 	var err error
@@ -259,7 +264,7 @@ func TestExtractValidatorSignatures_NoQuorumWithoutTheWeakKeySigner(t *testing.T
 // SpectreClient._verifyQuorum does.
 func TestPinnedSet_WeakKeyCountsZero(t *testing.T) {
 	var weak, a, b [32]byte
-	copy(weak[:], orderEightKey)
+	copy(weak[:], orderEightKey())
 	a[0], b[0] = 0x11, 0x12
 
 	candidates := []proverclient.ValidatorSignature{

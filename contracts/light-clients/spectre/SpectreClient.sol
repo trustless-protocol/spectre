@@ -386,8 +386,9 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
             (uint64 votingPower, bytes32 pubKey) =
                 ValidatorSetLib.resolveValidator(snapshot.validatorsHash, cacheData, cacheHeader.entryCount, pinnedIdx);
             require(pubKey == proof_.signerPubkeys[i], PubkeyMismatch(pinnedIdx));
-            // A weak key's vote does not show that its holder signed: anyone can produce it. Its power
-            // stays in totalVotingPower, so the other signers must reach quorum without it.
+            // A weak key's vote never counts: under a small-order key anyone can produce one, and the
+            // circuit cannot prove one under a non-canonical key. Its power stays in totalVotingPower,
+            // so the other signers must reach quorum without it.
             if (!ValidatorSetLib.isWeakEd25519Key(pubKey)) {
                 accumulatedVotingPower += votingPower;
             }
