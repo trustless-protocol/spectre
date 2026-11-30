@@ -424,9 +424,10 @@ The token-layer correctness upgrade changes the `Escrow.recvCallback` and
 the ICS20Transfer implementation; activating the new transfer implementation
 against the old escrow implementation makes sends revert.
 
-Refund-credit records exist only for packets sent after this upgrade. Refunds
-of packets already in flight restore zero rate-limit usage, so operators must
-account for that one-time transition when monitoring escrow limits.
+A deposit frees escrow rate-limit capacity only once its packet is acknowledged
+as successful, so that capacity lags outgoing transfers by one acknowledgement
+round trip. Refunds restore no usage, except for a packet that still holds a
+credit recorded at send by an earlier implementation.
 
 The burn-signature change adds a second constraint of the same shape, in the
 same direction. `Escrow` gains `burn(IMintableAndBurnable,uint256)` and

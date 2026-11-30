@@ -35,7 +35,7 @@ interface IEscrow {
     /// @dev This function can only be called by the ICS20 contract. ICS20Transfer calls it when an outgoing transfer
     /// is acknowledged as successful, not when the tokens arrive: until then a refund can still return them.
     /// @param token The token received
-    /// @param from The address that sent the tokens
+    /// @param from The sender of the acknowledged packet, which is not always the address that paid the tokens in
     /// @param amount The amount of tokens received
     /// @return usageRemoved The amount of rate-limit usage removed by this deposit
     function recvCallback(address token, address from, uint256 amount) external returns (uint256 usageRemoved);
