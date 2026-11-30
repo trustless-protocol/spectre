@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -264,5 +266,38 @@ func assertNothingSpent(t *testing.T, evmNode *rpcmock.EVMNode, cosmosNode *rpcm
 		if n := cosmosNode.Calls(method); n != 0 {
 			t.Fatalf("the Cosmos node was asked %q %d time(s) before the modules were checked", method, n)
 		}
+	}
+}
+
+// TestCreateClientsCosmos_RefusesTheEthTrustRootFlagsOnAnL2Run runs the command:
+// --trusted-block-root on a run with --l2-config, which creates L2 clients only,
+// stops it after the preflight and before the L2 config is even read, so nothing
+// is created and nothing is signed.
+func TestCreateClientsCosmos_RefusesTheEthTrustRootFlagsOnAnL2Run(t *testing.T) {
+	evm := rpcmock.NewEVMNode(t)
+	cosmos := rpcmock.NewCosmosNode(t)
+	cosmos.Handle("status", func(json.RawMessage) (any, error) { return statusResult("chain-a"), nil })
+	beacon := rpcmock.NewBeaconNode(t)
+	beacon.Respond("/eth/v1/beacon/genesis",
+		`{"data":{"genesis_time":"1606824023","genesis_validators_root":"0x`+strings.Repeat("4b", 32)+`"}}`)
+	configPath := writeConfigFixture(t, fmt.Sprintf(`{
+	"modules": [
+		{"name": "cosmos-to-eth", "src_chain": "cosmos", "dst_chain": "ethereum",
+		 "config": {"tm_rpc_url": %q, "eth_rpc_url": %q, "eth_ws_url": "ws://127.0.0.1:1",
+		            "ics26_address": "0x80741a37e3644612f0465145c9709a90b6d77ee3", "ics26_client_id": "chain-a"}},
+		{"name": "eth-to-cosmos", "src_chain": "ethereum", "dst_chain": "cosmos",
+		 "config": {"eth_beacon_api_url": %q}}
+	]
+}`, cosmos.URL(), evm.URL(), beacon.URL()))
+
+	cmd := CreateClientsCosmos(zap.NewNop())
+	cmd.SetArgs([]string{"--" + flagConfigPath, configPath, "--" + flagL2Config, filepath.Join(t.TempDir(), "absent.json"),
+		"--" + flagTrustedRoot, "0x" + strings.Repeat("ab", 32)})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "which a run with --"+flagL2Config+" does not create") {
+		t.Fatalf("err = %v; want --%s refused on an L2 run", err, flagTrustedRoot)
+	}
+	if calls := cosmos.Calls("status"); calls == 0 {
+		t.Fatal("the preflight did not reach the Cosmos node; the refusal came from somewhere else")
 	}
 }

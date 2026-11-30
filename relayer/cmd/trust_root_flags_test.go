@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"relayer/services"
 )
 
 func trustRootCommand(t *testing.T, args ...string) *cobra.Command {
@@ -124,5 +126,30 @@ func TestEthTrustRootCheckFromFlags(t *testing.T) {
 	check, err := ethTrustRootCheckFromFlags(command(t))
 	if err != nil || check.TrustedBlockRoot != "" || len(check.Witnesses) != 0 {
 		t.Fatalf("no flags: check = %+v, err = %v; want the zero check", check, err)
+	}
+}
+
+func TestRefuseEthTrustRootFlagsWithL2(t *testing.T) {
+	pinned := services.EthTrustRootCheck{TrustedBlockRoot: "0x" + strings.Repeat("ab", 32)}
+	witnessed := services.EthTrustRootCheck{Witnesses: []services.BeaconWitness{{Name: "w", URL: "https://beacon.example.org"}}}
+	l2 := []string{"op-l2-config.json"}
+	for name, tc := range map[string]struct {
+		check   services.EthTrustRootCheck
+		l2      []string
+		refused bool
+	}{
+		"a pin on an L2 run":                     {pinned, l2, true},
+		"a witness on an L2 run":                 {witnessed, l2, true},
+		"a pin on the Ethereum client's run":     {pinned, nil, false},
+		"a witness on the Ethereum client's run": {witnessed, nil, false},
+		"an L2 run without either":               {services.EthTrustRootCheck{}, l2, false},
+	} {
+		err := refuseEthTrustRootFlagsWithL2(tc.check, tc.l2)
+		if tc.refused != (err != nil) {
+			t.Errorf("%s: err = %v; want refused = %t", name, err, tc.refused)
+		}
+		if err != nil && !strings.Contains(err.Error(), "which a run with --"+flagL2Config+" does not create") {
+			t.Errorf("%s: err = %v; want it to say why", name, err)
+		}
 	}
 }

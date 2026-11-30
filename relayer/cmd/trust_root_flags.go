@@ -38,6 +38,17 @@ func ethTrustRootCheckFromFlags(cmd *cobra.Command) (services.EthTrustRootCheck,
 	return check, nil
 }
 
+// refuseEthTrustRootFlagsWithL2 refuses --trusted-block-root and --witness-beacon
+// on a run with --l2-config, which creates L2 clients only: the Ethereum client
+// they check is not created, so they would check nothing.
+func refuseEthTrustRootFlagsWithL2(trustRoot services.EthTrustRootCheck, l2Configs []string) error {
+	if (trustRoot.TrustedBlockRoot != "" || len(trustRoot.Witnesses) != 0) && len(l2Configs) != 0 {
+		return fmt.Errorf("--%s and --%s check the Ethereum client, which a run with --%s does not create",
+			flagTrustedRoot, flagWitnessBeacon, flagL2Config)
+	}
+	return nil
+}
+
 // beaconWitnessesFromFlags reads --witness-beacon: other beacon APIs that must
 // report the same trust root for a new Ethereum light client on Cosmos.
 func beaconWitnessesFromFlags(cmd *cobra.Command) ([]services.BeaconWitness, error) {

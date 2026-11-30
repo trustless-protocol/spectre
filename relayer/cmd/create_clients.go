@@ -296,9 +296,8 @@ func CreateClientsCosmos(logger *zap.Logger) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if (trustRoot.TrustedBlockRoot != "" || len(trustRoot.Witnesses) != 0) && len(l2Configs) != 0 {
-				return fmt.Errorf("--%s and --%s check the Ethereum client, which a run with --%s does not create",
-					flagTrustedRoot, flagWitnessBeacon, flagL2Config)
+			if err := refuseEthTrustRootFlagsWithL2(trustRoot, l2Configs); err != nil {
+				return err
 			}
 			// start's Cosmos signer lock (#575), held across every client this run
 			// creates.
