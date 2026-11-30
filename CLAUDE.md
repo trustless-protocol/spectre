@@ -30,7 +30,7 @@ just test-e2e <name>              # E2E test by name (needs Docker + Kurtosis)
 
 # Lint / static analysis
 just lint                         # All linters (solidity + go + buf + rust)
-just lint-solidity                # forge fmt + solhint + natlint
+just lint-solidity                # forge fmt + solhint + natlint + contract sizes (EIP-170 margin)
 just slither                      # Slither static analysis
 
 # Generate
