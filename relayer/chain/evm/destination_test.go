@@ -1,17 +1,23 @@
 package evm
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"strings"
+
 	contractICS26Router "relayer/bindings/ICS26Router"
 	spectreContract "relayer/bindings/SpectreClient"
 	updateclientContract "relayer/bindings/UpdateClient"
 	"relayer/chain"
 	"relayer/chain/codec"
+	"relayer/rpcmock"
 	"relayer/services"
 	"testing"
 
 	channeltypesv2 "github.com/cosmos/ibc-go/v10/modules/core/04-channel/v2/types"
 	ethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 )
 
 type recordingTxHandler struct {
@@ -199,5 +205,44 @@ func TestSupportsUpdatePacketFolding_AgreesWithTheEndpoint(t *testing.T) {
 				t.Fatalf("folding says %v, the deployment says %v; the two definitions have drifted", got, want)
 			}
 		})
+	}
+}
+
+// RecvPaused reads the router's paused(), the one state that refuses receives and
+// nothing else (#613 9.1). A failed read is an error, never an answer: the relay
+// module reads an error as "do not know".
+func TestRecvPaused_ReadsTheRouter(t *testing.T) {
+	routerABI, err := contractICS26Router.ContractICS26RouterMetaData.GetAbi()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selector := routerABI.Methods["paused"].ID
+	node := rpcmock.NewEVMNode(t)
+	router := ethcommon.HexToAddress("0x000000000000000000000000000000000000c26e")
+	d := &Destination{evm: services.EVMEndpoint{Client: node.Client(t), Contracts: services.EVMContracts{Router: router}}}
+
+	for _, tc := range []struct {
+		word string
+		want bool
+	}{{"01", true}, {"00", false}} {
+		node.SetCallResultFor(hexutil.Encode(selector), "0x"+strings.Repeat("00", 31)+tc.word)
+		paused, err := d.RecvPaused(context.Background())
+		if err != nil || paused != tc.want {
+			t.Fatalf("paused() = %s: RecvPaused = %v, %v; want %v", tc.word, paused, err, tc.want)
+		}
+	}
+	for _, call := range node.EthCalls() {
+		if call.To != router || !bytes.Equal(call.Data, selector) {
+			t.Fatalf("asked %s for %x, want the router for paused()", call.To.Hex(), call.Data)
+		}
+	}
+
+	node.FailCall(errors.New("connection refused"))
+	if paused, err := d.RecvPaused(context.Background()); err == nil {
+		t.Fatalf("a failed read answered %v, want an error", paused)
+	}
+	unrouted := &Destination{evm: services.EVMEndpoint{Client: node.Client(t)}}
+	if paused, err := unrouted.RecvPaused(context.Background()); err == nil {
+		t.Fatalf("no router configured answered %v, want an error: nothing was read", paused)
 	}
 }

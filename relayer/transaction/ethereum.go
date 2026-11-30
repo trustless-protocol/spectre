@@ -75,6 +75,18 @@ var clientAdvancedErrorSelectors = map[[4]byte]string{
 	errorSelector("NonMonotonicHeightUpdate(uint64,uint64)"): "NonMonotonicHeightUpdate",
 }
 
+// routerPausedErrorSelectors are the errors a paused ICS26Router gives a
+// receive. OpenZeppelin Pausable's EnforcedPause() is shared by every pausable
+// contract, a token included, so the relay module confirms with the router
+// before it holds anything on it (services.ErrRouterPaused).
+var routerPausedErrorSelectors = map[[4]byte]string{
+	errorSelector("EnforcedPause()"): "EnforcedPause",
+}
+
+func routerPausedErrorName(callErr error) (string, bool) {
+	return revertErrorName(callErr, routerPausedErrorSelectors)
+}
+
 func clientAdvancedErrorName(callErr error) (string, bool) {
 	return revertErrorName(callErr, clientAdvancedErrorSelectors)
 }
@@ -1731,6 +1743,14 @@ func (h *Handler) executeWithRetryAndResubmissionAtGasStep(
 						return receipt, submitDur, waitDur, fmt.Errorf(
 							"tx %s reverted with %s (status=0, gasUsed=%d): %w",
 							receipt.TxHash.Hex(), name, receipt.GasUsed, services.ErrClientNotActive,
+						)
+					}
+					// A pause that landed after the pre-flight: not the packet's fault
+					// either, and the gas ladder cannot help it (#613 9.1).
+					if name, ok := routerPausedErrorName(callErr); ok {
+						return receipt, submitDur, waitDur, fmt.Errorf(
+							"tx %s reverted with %s (status=0, gasUsed=%d): %w",
+							receipt.TxHash.Hex(), name, receipt.GasUsed, services.ErrRouterPaused,
 						)
 					}
 				}

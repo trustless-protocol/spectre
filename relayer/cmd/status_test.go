@@ -100,6 +100,23 @@ func TestRenderStatus(t *testing.T) {
 		}
 	})
 
+	// #613 9.1: receives held behind a paused router are not stuck packets; the
+	// line says why they wait and that the rest still moves.
+	t.Run("receives held by a paused router are named", func(t *testing.T) {
+		held := status.Snapshot{Now: now, Paths: []relay.Status{{
+			Path: "cosmos->eth", ClientID: "07-tendermint-0", Source: "cosmos", Dest: "ethereum",
+			ReceivesHeld: "destination ICS26Router paused (seen 2026-09-13T09:55:00Z): receives held; " +
+				"acknowledgements and timeouts still relayed",
+		}}}
+		out := render(t, held)
+		if !strings.Contains(out, "HELD") || !strings.Contains(out, "ICS26Router paused") {
+			t.Errorf("the receive hold is missing:\n%s", out)
+		}
+		if strings.Contains(render(t, full), "ICS26Router paused") {
+			t.Errorf("a path with no receive hold printed one")
+		}
+	})
+
 	// An incident is the wrong time to scroll past idle trackers.
 	t.Run("idle trackers are left out", func(t *testing.T) {
 		out := render(t, full)

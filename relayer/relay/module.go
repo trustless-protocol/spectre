@@ -178,6 +178,16 @@ type Module struct {
 	clientBackoff  time.Duration
 	clientHold     atomic.Pointer[string]
 
+	// recvPaused is set while the destination's router reads paused: receives
+	// wait, everything else is relayed. recvPauseReadFailing remembers that the
+	// last read of the pause failed, so a run of failures logs once. Both are
+	// guarded by batchMu. See pause_hold.go.
+	//
+	// recvPauseHold mirrors the hold for Status, as clientHold does.
+	recvPaused           bool
+	recvPauseReadFailing bool
+	recvPauseHold        atomic.Pointer[string]
+
 	// batchMu serializes handleBatch.
 	//
 	// It has two callers now, not one: the Subscribe callback and the flush loop,
