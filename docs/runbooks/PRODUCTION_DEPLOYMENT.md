@@ -30,6 +30,17 @@ forge script scripts/ProductionDeploy.s.sol:ProductionDeploy --rpc-url <rpc> --b
 forge script scripts/ProductionVerify.s.sol:ProductionVerify --rpc-url <rpc>
 ```
 
+Build for the fork the target chain runs. `foundry.toml` sets `evm_version = "osaka"`, the fork Ethereum
+mainnet runs. Forge plans each transaction's gas with that fork's rules, and Osaka refuses a transaction
+above 16,777,216 gas (EIP-7825). Under the earlier `amsterdam` setting, forge planned the contract
+creations above that cap, so the deploy failed.
+
+Sepolia runs Amsterdam since 6 October 2026, and charges several times more gas to create a contract.
+Deploy there with `FOUNDRY_EVM_VERSION=amsterdam FOUNDRY_EXPERIMENTAL=true` set for the build and for both
+scripts; with `osaka`, forge plans too little gas for Sepolia. solc accepts `amsterdam` only in
+experimental mode. The compiled code is the same under both forks: only the metadata at the end of the
+bytecode records experimental mode. On a chain that runs another fork, set `FOUNDRY_EVM_VERSION` the same way.
+
 | Script | Variables it reads |
 |---|---|
 | Both | `GOVERNANCE_ADMIN`, `BOOTSTRAP_ACCOUNT`, `RELAYER_ACCOUNT`, `PAUSER_1`, `PAUSER_2`, `UNPAUSER_ACCOUNT`, `UPGRADER_ACCOUNT`, `RATE_LIMITER_ACCOUNT`, `MISBEHAVIOUR_WATCHER`, `SECURITY_DELAY`, `PRODUCTION_ESCROW_CONFIG`, `VERIFIER_N4` to `VERIFIER_N128`, and the optional `UPGRADE_GUARDIAN_ACCOUNT` |

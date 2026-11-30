@@ -4,8 +4,9 @@
   auto_detect_solc = false
   block_timestamp = 1_680_220_800 # March 31, 2023 at 00:00 GMT
   bytecode_hash = "none"
-  experimental = true
-  evm_version = "amsterdam"
+  # The fork Ethereum mainnet runs. Forge plans each transaction's gas with this fork's rules, and Osaka caps a
+  # transaction at 2^24 gas (EIP-7825). Sepolia runs Amsterdam: see docs/runbooks/PRODUCTION_DEPLOYMENT.md.
+  evm_version = "osaka"
   fuzz = { runs = 100_000 }
   gas_reports = ["*"]
   optimizer = true
