@@ -30,6 +30,12 @@ forge script scripts/ProductionDeploy.s.sol:ProductionDeploy --rpc-url <rpc> --b
 forge script scripts/ProductionVerify.s.sol:ProductionVerify --rpc-url <rpc>
 ```
 
+Forge plans each transaction's gas with the rules of the fork set in `foundry.toml`, so that fork must be
+the one the target chain runs. The default, `osaka`, is mainnet's fork. Sepolia runs Amsterdam, which
+charges several times more gas to create a contract: run both commands there with
+`FOUNDRY_EVM_VERSION=amsterdam FOUNDRY_EXPERIMENTAL=true` (solc accepts `amsterdam` only in experimental
+mode). The compiled code is the same under both forks; only its metadata differs.
+
 | Script | Variables it reads |
 |---|---|
 | Both | `GOVERNANCE_ADMIN`, `BOOTSTRAP_ACCOUNT`, `RELAYER_ACCOUNT`, `PAUSER_1`, `PAUSER_2`, `UNPAUSER_ACCOUNT`, `UPGRADER_ACCOUNT`, `RATE_LIMITER_ACCOUNT`, `MISBEHAVIOUR_WATCHER`, `SECURITY_DELAY`, `PRODUCTION_ESCROW_CONFIG`, `VERIFIER_N4` to `VERIFIER_N128`, and the optional `UPGRADE_GUARDIAN_ACCOUNT` |
