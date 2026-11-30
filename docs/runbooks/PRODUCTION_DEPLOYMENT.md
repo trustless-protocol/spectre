@@ -125,6 +125,18 @@ included in the activation call remain uncapped. Governance and the rate-limiter
 must therefore treat later token additions and limit changes as separate safety
 decisions.
 
+A limit caps what the escrow pays out on proofs from the counterparty: receives,
+and refunds on an error acknowledgement or a timeout. Outgoing transfers free none
+of it. The full limit can leave at once and usage then decays at the limit per
+24 hours, so **up to twice the limit can leave within any 24 hours**. Set each
+limit to at most half of what may leave in a day, and above the honest daily peak
+of receives plus refunds. A transfer above its limit is refused, because its
+refund could never pass. A refund the limit refuses reverts its acknowledgement or
+timeout: the packet stays pending, and the relayer logs it as a dropped
+acknowledgement or timeout and retries it with backoff (10 minutes, doubling to
+6 hours) until usage has decayed. Lowering a limit below the amount of a packet in
+flight holds that packet's refund until the limit is raised again.
+
 When upgrading an existing live deployment, activate every existing escrow with
 its required token list **before** calling `enableEscrowLaunchGate()`. The active
 mapping defaults to `false`, so enabling the permanent gate first would halt
@@ -420,20 +432,20 @@ If that is not possible, upgrade the Escrow beacon first, then the IBCERC20 beac
 ICS20Transfer atomically with each other.** The rest of this section gives the reasons.
 
 The token-layer correctness upgrade changes the `Escrow.recvCallback` and
-`Escrow.sendRefund` ABI. Upgrade the Escrow beacon before, or atomically with,
-the ICS20Transfer implementation; against the old escrow implementation, the new
-transfer implementation lets a send through, but its acknowledgement or timeout
-then reverts, and the tokens stay in escrow until the Escrow beacon is upgraded.
+`Escrow.sendRefund` ABI, but ICS20Transfer no longer calls either: receives and
+refunds both go through `Escrow.send`, which every escrow implementation has.
 
-A deposit frees escrow rate-limit capacity only once its packet is acknowledged
-as successful, so that capacity lags outgoing transfers by one acknowledgement
-round trip. Refunds restore no usage, except for a packet that still holds a
-credit recorded at send by an earlier implementation.
+From this ICS20Transfer implementation on, outgoing transfers free no escrow
+rate-limit capacity and refunds count toward the limit (see
+[Escrow launch gate](#escrow-launch-gate)). A credit an earlier implementation
+recorded at send is deleted when its packet settles, and the refund is charged in
+full. A packet in flight at the upgrade that carries more than its limit is
+refunded only once the limit is raised.
 
-The burn-signature change adds a second constraint of the same shape, in the
-same direction. `Escrow` gains `burn(IMintableAndBurnable,uint256)` and
+The order comes from the burn-signature change. `Escrow` gains
+`burn(IMintableAndBurnable,uint256)` and
 ICS20Transfer starts calling it instead of burning through the token directly,
-so the Escrow beacon must again be upgraded before, or atomically with, the
+so the Escrow beacon must be upgraded before, or atomically with, the
 ICS20Transfer implementation. A new transfer implementation against an old
 escrow reverts on any send that returns a voucher to its source chain, because the
 function it calls does not exist there.

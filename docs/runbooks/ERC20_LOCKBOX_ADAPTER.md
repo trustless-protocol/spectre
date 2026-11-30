@@ -82,7 +82,7 @@ real token moves in and out of a reserve the adapter itself holds. Holding the r
 | **Return to origin** (ETH→Cosmos) | `S.transferFrom(user, escrow, amt)` | pulls `amt · scale` of `T` into the reserve; credits `_balances[escrow]` |
 | | `escrow.burn(S, amt)` → `S.burn(amt)` | debits the calling escrow's credit; `T` stays in the reserve |
 | **Forward elsewhere** | `S.transferFrom(user, otherEscrow, amt)` | locks `T`; the credit remains in `otherEscrow` until return or refund |
-| **Refund** (error ack / timeout) | return-to-origin refunds mint first; all refunds end in `escrow.sendRefund(...)` | releases `T` and clears the escrow credit |
+| **Refund** (error ack / timeout) | return-to-origin refunds mint first; all refunds end in `escrow.send(S, sender, amt)`, inside the rate limit | releases `T` and clears the escrow credit |
 
 `balanceOf(escrow)` returns the credited amount, which is what the balance-snapshot check in
 `ICS20Transfer._transferFrom` verifies. Receive, return-to-origin and refund callbacks clear their
@@ -353,7 +353,7 @@ forge test --match-contract ERC20LockboxAdapterTest -vvv
 ```
 
 Tests cover both directions, decimal scaling, refunds on error-ack and timeout, reserve
-exhaustion, exact underlying transfers, launch-gate configuration, rate-limit credit on settlement,
+exhaustion, exact underlying transfers, launch-gate configuration, rate-limit usage on settlement,
 multi-hop forwarding, direct reserve funding, amount-scaling overflow, absence of the legacy
 operator API, Permit2 rejection, and access control. The suite drives the real `ICS20Transfer` with
 a mocked `ICS26Router` caller, so the call sequences above are exercised as the router would produce
