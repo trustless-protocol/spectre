@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
@@ -54,6 +55,9 @@ type EVMNode struct {
 	// nobody set answers zero, which is what a real node says about an empty
 	// mapping entry -- the honest default for "no commitment here".
 	storage map[common.Address]map[common.Hash]common.Hash
+	// rawHeaders is served by debug_getRawHeader, keyed by block hash. A hash
+	// nobody set answers "header not found", as a node does for a block it lacks.
+	rawHeaders map[common.Hash][]byte
 	// logs is served by eth_getLogs, filtered the way a node filters: by
 	// address, by positional topic (each position an OR-list), by block range.
 	logs        []RawLog
@@ -127,6 +131,7 @@ func NewEVMNode(t testing.TB) *EVMNode {
 		methodCalls:    make(map[string]int),
 		code:           make(map[common.Address]string),
 		storage:        make(map[common.Address]map[common.Hash]common.Hash),
+		rawHeaders:     make(map[common.Hash][]byte),
 		blockNumber:    1,
 	}
 	n.server = httptest.NewServer(n)
@@ -200,6 +205,12 @@ func (n *EVMNode) Client(t testing.TB) *ethclient.Client {
 }
 
 // --- knobs ---
+
+// SetRawHeader makes debug_getRawHeader return raw, an RLP execution block
+// header, for hash.
+func (n *EVMNode) SetRawHeader(hash common.Hash, raw []byte) {
+	n.withLock(func() { n.rawHeaders[hash] = append([]byte(nil), raw...) })
+}
 
 // SetChainID changes the id reported by eth_chainId. Distinct ids are what keep
 // nonce state separate per chain, so tests about that must set it.
@@ -510,6 +521,12 @@ func (n *EVMNode) dispatch(req rpcRequest) (any, *rpcError) {
 		return n.storage[addr][slot].Hex(), nil
 	case "eth_getLogs":
 		return n.getLogs(req.Params)
+	case "debug_getRawHeader":
+		raw, ok := n.rawHeaders[common.HexToHash(stringParam(req.Params, 0))]
+		if !ok {
+			return nil, &rpcError{Code: -32000, Message: "header not found"}
+		}
+		return hexutil.Bytes(raw), nil
 	default:
 		return nil, &rpcError{Code: -32601, Message: "method not found: " + req.Method}
 	}

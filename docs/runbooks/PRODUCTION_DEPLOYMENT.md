@@ -281,22 +281,28 @@ For a production client:
 `./relayer create-clients-cosmos` builds the Ethereum client from one beacon
 API: the genesis, the fork schedule, a finalized checkpoint with its sync
 committee, and the next sync committee from a light client update. The client
-stores both committees as given and trusts what they sign. `--witness-beacon URL`
+stores both committees as given and trusts what they sign, so the command first
+checks that the bootstrap belongs to the checkpoint block and that at least two
+thirds of its committee signed the update that names the next one. A check that
+fails stops it before `MsgCreateClient` is sent. `--witness-beacon URL`
 (repeatable) refuses if a witness reports another genesis, fork
 schedule, block root at the checkpoint slot, checkpoint header (with the
 execution block's hash, state root, timestamp and number), or current or next
 sync committee. A witness that disagrees stops the command before
 `MsgCreateClient` is sent, and one that does not serve its genesis or spec is
-skipped with a warning. The beacon node in the config chooses the checkpoint, so
-a witness that cannot serve its block root, bootstrap or light client update
-stops the command too. When no witness confirms the trust root, the command
+skipped with a warning. The checkpoint is not the witness's choice, so a
+witness that cannot serve its block root, bootstrap or light client update stops
+the command too. When no witness confirms the trust root, the command
 logs that it was not cross-checked.
 
-This client has no out-of-band pin yet. Pinning the checkpoint root would bind
-the current committee but not the next one, which comes from a light client
-update: binding it needs that update's sync aggregate signature verified, and
-the relayer does not do that. Until it does, pass the beacon nodes of your list
-of trusted endpoints as `--witness-beacon`.
+`--trusted-block-root 0x…` pins the checkpoint: the client is created from that
+block or not at all, and the beacon node in the config must hold it as
+finalized. Take the root of a recent finalized checkpoint from a source that does
+not depend on that beacon node, such as your own beacon node (`data.finalized.root`
+of `/eth/v1/beacon/states/finalized/finality_checkpoints`). A beacon node serves
+no bootstrap for a checkpoint whose first slot has no block; take a later one
+then. The pin does not cover the fork schedule or the slot timing, so also pass
+the beacon nodes of your list of trusted endpoints as `--witness-beacon`.
 
 ### Governed client migration
 

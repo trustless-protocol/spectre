@@ -138,13 +138,7 @@ func sszTreeHashBLSPubkeys(pubkeys [][]byte) [32]byte {
 	// Step 1: leaf hash per pubkey (2-chunk SSZ vector hash)
 	leaves := make([][32]byte, len(pubkeys))
 	for i, pk := range pubkeys {
-		var chunk0, chunk1 [32]byte
-		copy(chunk0[:], pk[:32])
-		copy(chunk1[:], pk[32:]) // 16 bytes of key + 16 implicit zeros
-		h := sha256.New()
-		h.Write(chunk0[:])
-		h.Write(chunk1[:])
-		copy(leaves[i][:], h.Sum(nil))
+		leaves[i] = blsPubkeyRoot(pk)
 	}
 
 	// Step 2: merkleize (Vector type — no mix_in_length)

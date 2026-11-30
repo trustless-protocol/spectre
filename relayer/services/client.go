@@ -662,7 +662,7 @@ func (w *Worker) buildCosmosClientUpdateMsg(stdCtx context.Context, ctx cosmosCl
 	return result, nil
 }
 
-func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, counterpartyClientID string, checksum string, witnesses []BeaconWitness) (string, error) {
+func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, counterpartyClientID string, checksum string, trustRoot EthTrustRootCheck) (string, error) {
 	beaconAPIURL := evm.BeaconAPIURL
 	if beaconAPIURL == "" {
 		return "", fmt.Errorf("beacon API URL is not configured")
@@ -704,9 +704,25 @@ func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, 
 	if err != nil {
 		return "", fmt.Errorf("parse slots_per_epoch %q: %w", spec.SlotsPerEpoch, err)
 	}
-	checkpointSlot, blockRoot, bootstrap, err := resolveBootstrapCheckpoint(beaconAPIURL, checkpointSlot, slotsPerEpoch)
-	if err != nil {
-		return "", err
+	var blockRoot string
+	var bootstrap *relayerclient.BootstrapResponse
+	if trustRoot.TrustedBlockRoot != "" {
+		// The checkpoint is pinned out of band (#599 LC-12): the client is created
+		// from that block or not at all.
+		finalizedSlot, err := strconv.ParseUint(checkpointSlot, 10, 64)
+		if err != nil {
+			return "", fmt.Errorf("parse finalized slot %q: %w", checkpointSlot, err)
+		}
+		blockRoot = trustRoot.TrustedBlockRoot
+		checkpointSlot, bootstrap, err = pinnedCheckpoint(stdCtx, beaconAPIURL, blockRoot, finalizedSlot)
+		if err != nil {
+			return "", fmt.Errorf("refusing the trusted block root: %w", err)
+		}
+	} else {
+		checkpointSlot, blockRoot, bootstrap, err = resolveBootstrapCheckpoint(beaconAPIURL, checkpointSlot, slotsPerEpoch)
+		if err != nil {
+			return "", err
+		}
 	}
 	log.Printf("[CreateEthClient] bootstrap checkpoint slot=%s root=%s", checkpointSlot, blockRoot)
 	log.Printf("[CreateEthClient] checkpointSlot=%s syncCommittee.AggregatePubkey=%s",
@@ -802,6 +818,12 @@ func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, 
 	}
 	log.Printf("[CreateEthClient] clientState prepared: latestSlot=%d latestExecutionBlock=%d minSyncCommitteeParticipants=%d",
 		clientState.LatestSlot, clientState.LatestExecutionBlockNumber, clientState.MinSyncCommitteeParticipants)
+	// The client stores the bootstrap's current sync committee and execution
+	// values: refuse them unless they belong to the checkpoint block (#599 LC-12).
+	if err := relayerclient.VerifyBootstrap(&clientState, bootstrap, blockRoot); err != nil {
+		return "", fmt.Errorf("refusing the bootstrap of checkpoint %s at slot %s: %w", blockRoot, checkpointSlot, err)
+	}
+	log.Printf("[CreateEthClient] bootstrap verified against checkpoint root %s", blockRoot)
 	clientStateBz, err := json.Marshal(clientState)
 	if err != nil {
 		return "", fmt.Errorf("error serializing client state: %w", err)
@@ -841,6 +863,15 @@ func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, 
 	if lightClientUpdates[0].NextSyncCommittee == nil {
 		return "", fmt.Errorf("the light client update for period %d carries no next sync committee", latestPeriod)
 	}
+	// The client stores the next sync committee too and trusts what it signs once
+	// the period turns: refuse it unless the checkpoint's committee signed for it
+	// (#599 LC-12).
+	signers, err := relayerclient.VerifyNextSyncCommittee(&clientState, &lightClientUpdates[0], &bootstrap.Data.CurrentSyncCommittee)
+	if err != nil {
+		return "", fmt.Errorf("refusing the next sync committee of period %d: %w", latestPeriod, err)
+	}
+	log.Printf("[CreateEthClient] next sync committee verified: signed by %d of the %d members of the checkpoint's committee",
+		signers, clientState.SyncCommitteeSize)
 	nextSyncCommittee, err := lightClientUpdates[0].NextSyncCommittee.ToSummarizedSyncCommittee()
 	if err != nil {
 		return "", fmt.Errorf("failed to hash pubkeys for NextSyncCommittee: %w", err)
@@ -862,7 +893,7 @@ func (w *Worker) CreateEthClient(stdCtx context.Context, cosmos CosmosEndpoint, 
 		currentSyncCommittee:         *currentSyncCommittee,
 		nextSyncCommittee:            *nextSyncCommittee,
 	}
-	if _, err := checkEthTrustRootWitnesses(stdCtx, witnesses, primary, latestPeriod); err != nil {
+	if _, err := checkEthTrustRootWitnesses(stdCtx, trustRoot.Witnesses, primary, latestPeriod, trustRoot.TrustedBlockRoot != ""); err != nil {
 		return "", err
 	}
 

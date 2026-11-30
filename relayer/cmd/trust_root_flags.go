@@ -4,7 +4,9 @@
 package main
 
 import (
+	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"attestor/types/redact"
 
@@ -13,6 +15,39 @@ import (
 	tendermintClient "relayer/client"
 	"relayer/services"
 )
+
+// ethTrustRootCheckFromFlags reads --trusted-block-root and --witness-beacon, the
+// flags that pin and cross-check the trust root of a new Ethereum light client on
+// Cosmos.
+func ethTrustRootCheckFromFlags(cmd *cobra.Command) (services.EthTrustRootCheck, error) {
+	var check services.EthTrustRootCheck
+	root, err := cmd.Flags().GetString(flagTrustedRoot)
+	if err != nil {
+		return check, fmt.Errorf("failed to get trusted block root: %w", err)
+	}
+	if root != "" {
+		raw, err := hex.DecodeString(strings.TrimPrefix(root, "0x"))
+		if err != nil || len(raw) != 32 {
+			return check, fmt.Errorf("--%s %q is not a 32-byte hex block root", flagTrustedRoot, root)
+		}
+		check.TrustedBlockRoot = "0x" + hex.EncodeToString(raw)
+	}
+	if check.Witnesses, err = beaconWitnessesFromFlags(cmd); err != nil {
+		return check, err
+	}
+	return check, nil
+}
+
+// refuseEthTrustRootFlagsWithL2 refuses --trusted-block-root and --witness-beacon
+// on a run with --l2-config, which creates L2 clients only: the Ethereum client
+// they check is not created, so they would check nothing.
+func refuseEthTrustRootFlagsWithL2(trustRoot services.EthTrustRootCheck, l2Configs []string) error {
+	if (trustRoot.TrustedBlockRoot != "" || len(trustRoot.Witnesses) != 0) && len(l2Configs) != 0 {
+		return fmt.Errorf("--%s and --%s check the Ethereum client, which a run with --%s does not create",
+			flagTrustedRoot, flagWitnessBeacon, flagL2Config)
+	}
+	return nil
+}
 
 // beaconWitnessesFromFlags reads --witness-beacon: other beacon APIs that must
 // report the same trust root for a new Ethereum light client on Cosmos.
