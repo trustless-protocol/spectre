@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	ibcexported "github.com/cosmos/ibc-go/v10/modules/core/exported"
+	"github.com/ethereum/go-ethereum/common"
 
 	relayerclient "relayer/client"
 	"relayer/client/beacontest"
@@ -439,9 +440,16 @@ func TestCreateEthClient_SendsNothingWhenAWitnessDisagrees(t *testing.T) {
 // config, and counts the MsgCreateClient broadcasts.
 func createEthClientFrom(t *testing.T, primary ethTrustRootNode, check EthTrustRootCheck) (int, error) {
 	t.Helper()
+	return createEthClientWith(t, rpcmock.NewEVMNode(t), primary, check)
+}
+
+// createEthClientWith is createEthClientFrom with executionNode as the execution
+// node in the config.
+func createEthClientWith(t *testing.T, executionNode *rpcmock.EVMNode, primary ethTrustRootNode, check EthTrustRootCheck) (int, error) {
+	t.Helper()
 	recorder := &wasmClientRecorder{}
 	evm := EVMEndpoint{
-		Client:       rpcmock.NewEVMNode(t).Client(t),
+		Client:       executionNode.Client(t),
 		BeaconAPIURL: serveEthTrustRoot(t, primary).URL(),
 	}
 	_, err := NewWorker(recorder, nil).CreateEthClient(t.Context(), CosmosEndpoint{}, evm, "client-0", "deadbeef", check)
@@ -618,4 +626,48 @@ func TestEthTrustRootAgreement_Warnings(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCreateEthClient_ChecksTheExecutionBlockOfAGloasCheckpoint: a Gloas-format
+// bootstrap names its execution block by hash only, and the client takes its
+// first state root, timestamp and block number from the header the execution
+// node serves for that hash. The hash must be the one the checkpoint block
+// proves, or nothing is broadcast.
+func TestCreateEthClient_ChecksTheExecutionBlockOfAGloasCheckpoint(t *testing.T) {
+	gloasSpec := strings.Replace(ethTrustRootSpec, `"SYNC_COMMITTEE_SIZE":"8"}}`,
+		`"SYNC_COMMITTEE_SIZE":"8","FULU_FORK_VERSION":"0x06000000","FULU_FORK_EPOCH":"0",`+
+			`"GLOAS_FORK_VERSION":"0x07000000","GLOAS_FORK_EPOCH":"0"}}`, 1)
+	setup := func(t *testing.T) (*beacontest.Chain, ethTrustRootNode, *rpcmock.EVMNode) {
+		t.Helper()
+		chain := beacontest.NewChain(t, beacontest.GloasSpec(0), beacontest.Options{})
+		node := ethTrustRootNodeOf(chain)
+		node.spec = gloasSpec
+		executionNode := rpcmock.NewEVMNode(t)
+		executionNode.SetRawHeader(common.HexToHash(chain.Bootstrap.Data.Header.ExecutionBlockHash), chain.ExecutionHeaderRLP)
+		return chain, node, executionNode
+	}
+
+	t.Run("the execution block the checkpoint proves", func(t *testing.T) {
+		_, node, executionNode := setup(t)
+		created, err := createEthClientWith(t, executionNode, node, EthTrustRootCheck{})
+		if err != nil || created != 1 {
+			t.Fatalf("created %d client(s), err = %v; want one and no error", created, err)
+		}
+	})
+
+	t.Run("another execution block, which the execution node also serves", func(t *testing.T) {
+		chain, node, executionNode := setup(t)
+		forged := chain.Execution
+		forged.StateRoot = "0x" + strings.Repeat("66", 32)
+		hash, raw := beacontest.ExecutionHeaderRLP(t, forged)
+		executionNode.SetRawHeader(hash, raw)
+		node.bootstrap.Data.Header.ExecutionBlockHash = hash.Hex()
+		created, err := createEthClientWith(t, executionNode, node, EthTrustRootCheck{})
+		if err == nil || !strings.Contains(err.Error(), "the execution block hash is not proven against the body root") {
+			t.Fatalf("err = %v; want the execution block refused", err)
+		}
+		if created != 0 {
+			t.Fatalf("%d MsgCreateClient broadcast(s) after the refusal; want none", created)
+		}
+	})
 }

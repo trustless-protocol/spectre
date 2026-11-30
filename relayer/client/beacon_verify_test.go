@@ -9,15 +9,6 @@ import (
 	"relayer/client/beacontest"
 )
 
-// gloasSpec is a chain whose Fulu fork is at genesis and whose Gloas fork is at
-// gloasEpoch.
-func gloasSpec(gloasEpoch uint64) beacontest.Spec {
-	spec := beacontest.ElectraSpec()
-	spec.Forks.Fulu = client.Fork{Epoch: 0, Version: "0x06000000"}
-	spec.Forks.Gloas = client.Fork{Epoch: gloasEpoch, Version: "0x07000000"}
-	return spec
-}
-
 // refused fails unless err mentions want.
 func refused(t *testing.T, err error, want string) {
 	t.Helper()
@@ -34,8 +25,8 @@ func TestVerifyBootstrap(t *testing.T) {
 	t.Run("a bootstrap that belongs to its block", func(t *testing.T) {
 		for name, chain := range map[string]*beacontest.Chain{
 			"electra":                     beacontest.NewChain(t, beacontest.ElectraSpec(), beacontest.Options{}),
-			"gloas":                       beacontest.NewChain(t, gloasSpec(0), beacontest.Options{}),
-			"gloas format, before gloas":  beacontest.NewChain(t, gloasSpec(1000), beacontest.Options{GloasFormat: true}),
+			"gloas":                       beacontest.NewChain(t, beacontest.GloasSpec(0), beacontest.Options{}),
+			"gloas format, before gloas":  beacontest.NewChain(t, beacontest.GloasSpec(1000), beacontest.Options{GloasFormat: true}),
 			"electra, another checkpoint": beacontest.NewChain(t, beacontest.ElectraSpec(), beacontest.Options{CheckpointSlot: 8192}),
 		} {
 			if err := verify(chain); err != nil {
@@ -60,7 +51,7 @@ func TestVerifyBootstrap(t *testing.T) {
 	})
 
 	t.Run("an execution block hash the block does not carry", func(t *testing.T) {
-		chain := beacontest.NewChain(t, gloasSpec(0), beacontest.Options{})
+		chain := beacontest.NewChain(t, beacontest.GloasSpec(0), beacontest.Options{})
 		chain.Bootstrap.Data.Header.ExecutionBlockHash = "0x" + strings.Repeat("66", 32)
 		refused(t, verify(chain), "the execution block hash is not proven against the body root")
 	})
@@ -68,13 +59,13 @@ func TestVerifyBootstrap(t *testing.T) {
 	t.Run("a Gloas-format branch checked at the Gloas index before Gloas", func(t *testing.T) {
 		// The same header is only valid with the Deneb index: a client state that
 		// puts Gloas at genesis checks it against the Gloas one.
-		chain := beacontest.NewChain(t, gloasSpec(1000), beacontest.Options{GloasFormat: true})
-		refused(t, client.VerifyBootstrap(gloasSpec(0).ClientState(64), &chain.Bootstrap, chain.CheckpointRoot),
+		chain := beacontest.NewChain(t, beacontest.GloasSpec(1000), beacontest.Options{GloasFormat: true})
+		refused(t, client.VerifyBootstrap(beacontest.GloasSpec(0).ClientState(64), &chain.Bootstrap, chain.CheckpointRoot),
 			"the execution block hash is not proven")
 	})
 
 	t.Run("a full execution payload header from Gloas on", func(t *testing.T) {
-		chain := beacontest.NewChain(t, gloasSpec(0), beacontest.Options{})
+		chain := beacontest.NewChain(t, beacontest.GloasSpec(0), beacontest.Options{})
 		header := &chain.Bootstrap.Data.Header
 		header.Execution = beacontest.ExecutionPayloadHeader(chain.Execution)
 		header.ExecutionBlockHash = ""
@@ -167,7 +158,7 @@ func TestVerifyNextSyncCommittee(t *testing.T) {
 	t.Run("a next sync committee the current one signed", func(t *testing.T) {
 		for name, chain := range map[string]*beacontest.Chain{
 			"electra": electra(t),
-			"gloas":   beacontest.NewChain(t, gloasSpec(0), beacontest.Options{}),
+			"gloas":   beacontest.NewChain(t, beacontest.GloasSpec(0), beacontest.Options{}),
 		} {
 			if signed, err := verify(chain); err != nil || signed != 8 {
 				t.Errorf("%s: signed = %d, err = %v; want all 8 members", name, signed, err)
@@ -206,7 +197,7 @@ func TestVerifyNextSyncCommittee(t *testing.T) {
 
 	t.Run("checked under a fork schedule the signers did not use", func(t *testing.T) {
 		chain := electra(t)
-		spec := gloasSpec(^uint64(0))
+		spec := beacontest.GloasSpec(^uint64(0))
 		spec.Forks.Fulu.Epoch = 1
 		_, err := client.VerifyNextSyncCommittee(spec.ClientState(64), &chain.Update, &chain.Bootstrap.Data.CurrentSyncCommittee)
 		refused(t, err, "the signature does not verify")

@@ -19,6 +19,10 @@ import (
 	"testing"
 
 	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rlp"
 
 	"relayer/client"
 )
@@ -58,6 +62,14 @@ func ElectraSpec() Spec {
 	}
 }
 
+// GloasSpec is ElectraSpec with Fulu at genesis and Gloas at gloasEpoch.
+func GloasSpec(gloasEpoch uint64) Spec {
+	spec := ElectraSpec()
+	spec.Forks.Fulu = client.Fork{Epoch: 0, Version: "0x06000000"}
+	spec.Forks.Gloas = client.Fork{Epoch: gloasEpoch, Version: "0x07000000"}
+	return spec
+}
+
 // ClientState is the part of a client state that the checks read.
 func (s Spec) ClientState(latestSlot uint64) *client.EthereumClientState {
 	return &client.EthereumClientState{
@@ -87,6 +99,10 @@ type Chain struct {
 	Execution      Execution
 	Bootstrap      client.BootstrapResponse
 	Update         client.LightClientUpdate
+	// ExecutionHeaderRLP is the execution block header of a Gloas-format
+	// checkpoint, which names the block by hash only: an execution node serves it
+	// by that hash. It is nil for a checkpoint that carries its payload header.
+	ExecutionHeaderRLP []byte
 
 	current, next []*big.Int
 }
@@ -141,13 +157,14 @@ func NewChain(t testing.TB, spec Spec, opts Options) *Chain {
 		StateRoot:     hexRoot(checkpointStateRoot[:]),
 	}}
 	if gloas || opts.GloasFormat {
-		blockHash := seeded("checkpoint execution block")
+		blockHash, raw := ExecutionHeaderRLP(t, opts.Execution)
+		c.ExecutionHeaderRLP = raw
 		gindex, zeros := uint64(812), 2
 		if gloas {
 			gindex, zeros = 2856, 0
 		}
-		branch, bodyRoot := Branch([32]byte(blockHash), gindex, "checkpoint body", zeros)
-		header.ExecutionBlockHash = hexRoot(blockHash)
+		branch, bodyRoot := Branch(blockHash, gindex, "checkpoint body", zeros)
+		header.ExecutionBlockHash = blockHash.Hex()
 		header.ExecutionBranch = branch
 		header.Beacon.BodyRoot = hexRoot(bodyRoot[:])
 	} else {
@@ -179,7 +196,7 @@ func NewChain(t testing.TB, spec Spec, opts Options) *Chain {
 		}},
 		NextSyncCommittee:       nextCommittee,
 		NextSyncCommitteeBranch: nextBranch,
-		FinalizedHeader:         header,
+		FinalizedHeader:         copyHeader(header),
 		SignatureSlot:           strconv.FormatUint(opts.AttestedSlot+1, 10),
 	}
 	members := make([]int, spec.SyncCommitteeSize)
@@ -195,18 +212,18 @@ func NewChain(t testing.TB, spec Spec, opts Options) *Chain {
 // genesisValidatorsRoot and the fork active one slot before the signature slot.
 func (c *Chain) Sign(t testing.TB, genesisValidatorsRoot string, members ...int) {
 	t.Helper()
-	c.SignWith(t, c.current, genesisValidatorsRoot, members...)
+	c.signWith(t, c.current, genesisValidatorsRoot, members...)
 }
 
 // SignByNext signs like Sign, but with the next committee's keys: a signature
 // that the current committee did not make.
 func (c *Chain) SignByNext(t testing.TB, members ...int) {
 	t.Helper()
-	c.SignWith(t, c.next, c.Spec.GenesisValidatorsRoot, members...)
+	c.signWith(t, c.next, c.Spec.GenesisValidatorsRoot, members...)
 }
 
-// SignWith signs like Sign with the given secret keys.
-func (c *Chain) SignWith(t testing.TB, keys []*big.Int, genesisValidatorsRoot string, members ...int) {
+// signWith signs like Sign with the given secret keys.
+func (c *Chain) signWith(t testing.TB, keys []*big.Int, genesisValidatorsRoot string, members ...int) {
 	t.Helper()
 	signatureSlot, err := strconv.ParseUint(c.Update.SignatureSlot, 10, 64)
 	if err != nil {
@@ -272,6 +289,39 @@ func Branch(leaf [32]byte, gindex uint64, seed string, zeros int) ([]string, [32
 	return branch, value
 }
 
+// ExecutionHeaderRLP is the RLP encoding of an execution block header carrying e,
+// with the fields of a block from Prague on, and its hash.
+func ExecutionHeaderRLP(t testing.TB, e Execution) (common.Hash, []byte) {
+	t.Helper()
+	withdrawalsHash := common.Hash(seeded("withdrawals"))
+	parentBeaconRoot := common.Hash(seeded("parent beacon root"))
+	requestsHash := common.Hash(seeded("requests"))
+	var blobGasUsed, excessBlobGas uint64
+	raw, err := rlp.EncodeToBytes(&types.Header{
+		ParentHash:       common.Hash(seeded("execution parent")),
+		UncleHash:        types.EmptyUncleHash,
+		Coinbase:         common.HexToAddress("0x8943545177806ed17b9f23f0a21ee5948ecaa776"),
+		Root:             common.HexToHash(e.StateRoot),
+		TxHash:           types.EmptyTxsHash,
+		ReceiptHash:      types.EmptyReceiptsHash,
+		Difficulty:       new(big.Int),
+		Number:           new(big.Int).SetUint64(e.BlockNumber),
+		GasLimit:         30_000_000,
+		Time:             e.Timestamp,
+		MixDigest:        common.Hash(seeded("randao")),
+		BaseFee:          big.NewInt(7),
+		WithdrawalsHash:  &withdrawalsHash,
+		BlobGasUsed:      &blobGasUsed,
+		ExcessBlobGas:    &excessBlobGas,
+		ParentBeaconRoot: &parentBeaconRoot,
+		RequestsHash:     &requestsHash,
+	})
+	if err != nil {
+		t.Fatalf("encode execution header: %v", err)
+	}
+	return crypto.Keccak256Hash(raw), raw
+}
+
 // ExecutionPayloadHeader is a Deneb-layout execution payload header carrying e.
 func ExecutionPayloadHeader(e Execution) *client.ExecutionPayloadHeader {
 	return &client.ExecutionPayloadHeader{
@@ -293,6 +343,17 @@ func ExecutionPayloadHeader(e Execution) *client.ExecutionPayloadHeader {
 		BlobGasUsed:      "0",
 		ExcessBlobGas:    "0",
 	}
+}
+
+// copyHeader is a copy of h that shares no memory with it.
+func copyHeader(h client.LightClientHeader) client.LightClientHeader {
+	c := h
+	if h.Execution != nil {
+		execution := *h.Execution
+		c.Execution = &execution
+	}
+	c.ExecutionBranch = append([]string(nil), h.ExecutionBranch...)
+	return c
 }
 
 func (c *Chain) isGloasSlot(slot uint64) bool {

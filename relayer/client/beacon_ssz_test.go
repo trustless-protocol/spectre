@@ -14,7 +14,8 @@ import (
 
 // recordedDevnetFixture is a run of the Ethereum light client recorded on an
 // Electra devnet (minimal preset: 8 slots per epoch, a committee of 32), which
-// the Rust light client's tests replay.
+// the Rust light client's tests replay. It is read in place, outside this module,
+// so the Go and the Rust checks are tested against the same recorded run.
 const recordedDevnetFixture = "../../packages/ethereum/light-client/src/test_utils/fixtures/Test_TimeoutPacketFromCosmos.json"
 
 // recordedDevnetUpdate returns the fixture's client state and the first header
