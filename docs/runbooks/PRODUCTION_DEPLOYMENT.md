@@ -287,9 +287,10 @@ logs that it was not cross-checked.
 block or not at all, and the beacon node in the config must hold it as
 finalized. Take the root of a recent finalized checkpoint from a source that does
 not depend on that beacon node, such as your own beacon node (`data.finalized.root`
-of `/eth/v1/beacon/states/finalized/finality_checkpoints`). The pin does not
-cover the fork schedule or the slot timing, so also pass the beacon nodes of your
-list of trusted endpoints as `--witness-beacon`.
+of `/eth/v1/beacon/states/finalized/finality_checkpoints`). A beacon node serves
+no bootstrap for a checkpoint whose first slot has no block; take a later one
+then. The pin does not cover the fork schedule or the slot timing, so also pass
+the beacon nodes of your list of trusted endpoints as `--witness-beacon`.
 
 ### Governed client migration
 
