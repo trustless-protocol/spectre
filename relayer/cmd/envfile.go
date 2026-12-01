@@ -55,7 +55,9 @@ func registerEnvFileFlag(cmd *cobra.Command) {
 // Without the flag it reads nothing. A command that reads the environment
 // (readsEnvironment) then warns when the working directory has a .env file, which
 // an earlier relayer would have read: the commands that need a key from it now
-// fail asking for that key, and the warning says why.
+// fail asking for that key, and the warning says why. It also says that the
+// tracked relayer/.env holds devnet sample keys: run from relayer/, following the
+// advice signs with them.
 func loadEnvFile(cmd *cobra.Command, logger *zap.Logger) error {
 	path, err := cmd.Flags().GetString(flagEnvFile)
 	if err != nil {
@@ -65,7 +67,7 @@ func loadEnvFile(cmd *cobra.Command, logger *zap.Logger) error {
 		if _, readsEnv := cmd.Annotations[annotationReadsEnvironment]; readsEnv {
 			if info, err := os.Stat(".env"); err == nil && info.Mode().IsRegular() {
 				logger.Warn("the .env file in the working directory is not read; pass --" + flagEnvFile +
-					" .env to read it")
+					" .env to read it (the tracked relayer/.env holds devnet sample keys)")
 			}
 		}
 		return nil
