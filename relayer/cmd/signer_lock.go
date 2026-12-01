@@ -25,7 +25,7 @@ const signerLockRoot = "/tmp"
 // this machine, agrees on. It is a seam for lock tests, which must not write
 // outside their temporary directory.
 //
-// It reads no environment variable. start loads .env before taking the lock;
+// It reads no environment variable. --env-file is applied before the lock is taken;
 // using os.UserCacheDir here would let processes with different HOME or
 // XDG_CACHE_HOME values acquire different files and both start.
 var signerLockDir = func() (string, error) {

@@ -37,7 +37,7 @@ func (s *envSigner) EthKey() (*ecdsa.PrivateKey, error) {
 	s.ethOnce.Do(func() {
 		raw := os.Getenv("ETH_PRIVATE_KEY")
 		if raw == "" {
-			s.ethErr = fmt.Errorf("ETH_PRIVATE_KEY environment variable is required in .env file")
+			s.ethErr = fmt.Errorf("ETH_PRIVATE_KEY environment variable is required (a .env file is read only with --env-file)")
 			return
 		}
 		s.ethKey, s.ethErr = keys.RestoreKey(raw)
@@ -52,7 +52,7 @@ func (s *envSigner) CosmosKeyBytes() ([]byte, error) {
 	s.cosmosOnce.Do(func() {
 		raw := strings.TrimPrefix(os.Getenv("COSMOS_PRIVATE_KEY"), "0x")
 		if raw == "" {
-			s.cosmosErr = fmt.Errorf("COSMOS_PRIVATE_KEY environment variable is required in .env file")
+			s.cosmosErr = fmt.Errorf("COSMOS_PRIVATE_KEY environment variable is required (a .env file is read only with --env-file)")
 			return
 		}
 		s.cosmosBytes, s.cosmosErr = hex.DecodeString(raw)
