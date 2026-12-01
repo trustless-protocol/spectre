@@ -238,7 +238,7 @@ func TestSubscribe(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 		cancel()
-		<-done
+		<-done //nolint:errcheck // only waits for the goroutine to return
 		if cursors == nil {
 			t.Fatal("nothing was persisted")
 		}
@@ -310,7 +310,7 @@ func TestSubscribe(t *testing.T) {
 		// so a loop that gates the handler on new blocks calls it exactly once.
 		time.Sleep(600 * time.Millisecond)
 		cancel()
-		<-done
+		<-done //nolint:errcheck // only waits for the goroutine to return
 
 		mu.Lock()
 		gotCalls, gotSize := calls, lastSize
@@ -413,7 +413,7 @@ func TestSubscribe(t *testing.T) {
 		node.setHead(afterHead)
 		time.Sleep(300 * time.Millisecond)
 		cancel()
-		<-done
+		<-done //nolint:errcheck // only waits for the goroutine to return
 
 		mu.Lock()
 		gotSize := lastBatchSize
@@ -501,7 +501,7 @@ func TestSubscribe(t *testing.T) {
 		// The cursor must be seeded from the head that finally answered, not from zero:
 		// a scan starting at block 0 would hammer the endpoint that just rate-limited us.
 		cancel()
-		<-errCh
+		<-errCh //nolint:errcheck // only waits for the goroutine to return
 		ranges := node.scannedRanges()
 		if len(ranges) == 0 {
 			t.Fatal("no eth_getLogs range recorded")
@@ -591,7 +591,7 @@ func TestSubscribe(t *testing.T) {
 			case <-offered:
 			case <-time.After(3 * time.Second):
 				cancel()
-				<-done
+				<-done //nolint:errcheck // only waits for the goroutine to return
 				t.Fatal("the pending packet was never re-offered to the handler")
 			}
 		}
@@ -610,13 +610,13 @@ func TestSubscribe(t *testing.T) {
 		select {
 		case <-offered:
 			cancel()
-			<-done
+			<-done //nolint:errcheck // only waits for the goroutine to return
 			t.Fatal("the handler was offered a packet Cosmos already has a receipt for; " +
 				"the pending buffer is never re-checked against the destination")
 		case <-time.After(300 * time.Millisecond):
 		}
 		cancel()
-		<-done
+		<-done //nolint:errcheck // only waits for the goroutine to return
 	})
 }
 
@@ -633,7 +633,7 @@ func runUntilScanned(t *testing.T, src *Source, node *idleL2Node) {
 	}()
 	waitForScan(t, node)
 	cancel()
-	<-done
+	<-done //nolint:errcheck // only waits for the goroutine to return
 }
 
 // runUntilCursor waits for the postcondition that actually matters -- a cursor
@@ -653,13 +653,13 @@ func runUntilCursor(t *testing.T, src *Source, store *services.RecoveryStateStor
 	for time.Now().Before(deadline) {
 		if cursors, ok := store.Get(); ok && cursors[cursorL2] != 0 {
 			cancel()
-			<-done
+			<-done //nolint:errcheck // only waits for the goroutine to return
 			return cursors[cursorL2]
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
-	<-done
+	<-done //nolint:errcheck // only waits for the goroutine to return
 	t.Fatal("no cursor was persisted after a successful scan")
 	return 0
 }

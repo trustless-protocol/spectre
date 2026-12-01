@@ -309,7 +309,7 @@ func Start(logger *zap.Logger) *cobra.Command {
 				}()
 				select {
 				case err := <-statusErrCh:
-					stopAndCleanup()
+					_ = stopAndCleanup()
 					return err
 				case <-time.After(statusBindGrace):
 				}
@@ -329,7 +329,7 @@ func Start(logger *zap.Logger) *cobra.Command {
 				// sockets and begun advancing the cursors this one owns.
 				lock, err := lockStateDir(stateDir)
 				if err != nil {
-					stopAndCleanup()
+					_ = stopAndCleanup()
 					return err
 				}
 				stateLocks = append(stateLocks, lock)
@@ -350,7 +350,7 @@ func Start(logger *zap.Logger) *cobra.Command {
 					},
 				)
 				if err != nil {
-					stopAndCleanup()
+					_ = stopAndCleanup()
 					return fmt.Errorf("cosmos_to_eth source %q: %w", c2e.ICS26ClientID, err)
 				}
 				cleanup = onceCleanup(cleanup)
@@ -387,7 +387,7 @@ func Start(logger *zap.Logger) *cobra.Command {
 				})
 				l2Lock, err := lockStateDir(l2StateDir)
 				if err != nil {
-					stopAndCleanup()
+					_ = stopAndCleanup()
 					return err
 				}
 				stateLocks = append(stateLocks, l2Lock)
@@ -396,7 +396,7 @@ func Start(logger *zap.Logger) *cobra.Command {
 					l2StateDir, proofBudgets,
 				)
 				if err != nil {
-					stopAndCleanup()
+					_ = stopAndCleanup()
 					return fmt.Errorf("cosmos_to_l2 dest %q: %w", d.ICS26ClientID, err)
 				}
 				cleanup = onceCleanup(cleanup)
@@ -408,7 +408,7 @@ func Start(logger *zap.Logger) *cobra.Command {
 				if cfg.HasL2ToCosmos {
 					returnPath, err := l2TimeoutReturnPathConfigForDest(runCtx, cfg.CosmosToL2Name, d, l2TimeoutReturnPath{svc: svc, deps: deps})
 					if err != nil {
-						stopAndCleanup()
+						_ = stopAndCleanup()
 						return fmt.Errorf("cosmos_to_l2 dest %q: %w", d.ICS26ClientID, err)
 					}
 					l2ReturnPaths = append(l2ReturnPaths, returnPath)
@@ -429,7 +429,7 @@ func Start(logger *zap.Logger) *cobra.Command {
 				src := cfg.L2ToCosmosConfig
 				timeoutReturn, err := findL2TimeoutReturnPath(runCtx, src, l2ReturnPaths)
 				if err != nil {
-					stopAndCleanup()
+					_ = stopAndCleanup()
 					return fmt.Errorf("l2_to_cosmos source %q: %w", src.AttestorSrcChain, err)
 				}
 				l2SrcStateDir := relayStateDir(configPath, "l2-to-cosmos", relayClientIDs{
@@ -438,13 +438,13 @@ func Start(logger *zap.Logger) *cobra.Command {
 				})
 				l2SrcLock, err := lockStateDir(l2SrcStateDir)
 				if err != nil {
-					stopAndCleanup()
+					_ = stopAndCleanup()
 					return err
 				}
 				stateLocks = append(stateLocks, l2SrcLock)
 				module, timeoutRecovery, cleanup, err := buildL2ToCosmosModule(logger, src, txHandler, timeoutReturn, l2SrcStateDir)
 				if err != nil {
-					stopAndCleanup()
+					_ = stopAndCleanup()
 					return fmt.Errorf("l2_to_cosmos source %q: %w", src.AttestorSrcChain, err)
 				}
 				cleanup = onceCleanup(cleanup)

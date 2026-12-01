@@ -233,7 +233,7 @@ func fillDistinct(t *testing.T, v reflect.Value, path string, next *uint64) {
 			}
 			fillDistinct(t, v.Field(i), path+"."+v.Type().Field(i).Name, next)
 		}
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if v.IsNil() {
 			v.Set(reflect.New(v.Type().Elem()))
 		}
@@ -323,7 +323,7 @@ func assertFieldsCarriedAcross(t *testing.T, src, dst reflect.Value, path string
 		for i := 0; i < src.Len(); i++ {
 			assertFieldsCarriedAcross(t, src.Index(i), dst.Index(i), fmt.Sprintf("%s[%d]", path, i), renames)
 		}
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if src.IsNil() != dst.IsNil() {
 			t.Errorf("%s: source nil=%v, destination nil=%v", path, src.IsNil(), dst.IsNil())
 			return
@@ -368,7 +368,7 @@ func assertFixtureValuesAreDistinct(t *testing.T, v reflect.Value, path string) 
 			for i := 0; i < v.NumField(); i++ {
 				walk(v.Field(i), path+"."+v.Type().Field(i).Name)
 			}
-		case reflect.Ptr:
+		case reflect.Pointer:
 			if !v.IsNil() {
 				walk(v.Elem(), path)
 			}
@@ -406,7 +406,7 @@ func assertNoZeroFields(t *testing.T, v reflect.Value, path string) {
 		for i := 0; i < v.NumField(); i++ {
 			assertNoZeroFields(t, v.Field(i), path+"."+v.Type().Field(i).Name)
 		}
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if v.IsNil() {
 			t.Errorf("%s is nil after conversion", path)
 			return

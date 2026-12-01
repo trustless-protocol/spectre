@@ -6,7 +6,6 @@ import (
 	"os"
 	"regexp"
 	client "relayer/client"
-	relayerclient "relayer/client"
 	"strings"
 	"testing"
 	"time"
@@ -193,7 +192,7 @@ func TestTimeoutOutcomeForError_ChargesOnlyPacketAttributableProofFailures(t *te
 		{
 			"receipt slot already holds a value",
 			fmt.Errorf("failed to get ETH non-membership proof: storage slot not empty at key 0xabc: value=0x1: %w",
-				relayerclient.ErrPacketAlreadyReceived),
+				client.ErrPacketAlreadyReceived),
 			// Delivered, not failed: it leaves the tracker without charging.
 			timeoutAlreadyReceived,
 		},
@@ -224,11 +223,11 @@ func TestTimeoutOutcomeForError_ChargesOnlyPacketAttributableProofFailures(t *te
 func TestPacketIsDone_EthTimeoutTreatsAReceivedPacketAsDone(t *testing.T) {
 	t.Parallel()
 
-	received := fmt.Errorf("build non-membership proof: %w", relayerclient.ErrPacketAlreadyReceived)
+	received := fmt.Errorf("build non-membership proof: %w", client.ErrPacketAlreadyReceived)
 
 	// Built by the production path, not hand-assembled: this is what catches the
 	// sentinel being dropped from cosmosNonMembership's receipt check.
-	if !errors.Is(cosmosReceiptPresentError(1234, 32), relayerclient.ErrPacketAlreadyReceived) {
+	if !errors.Is(cosmosReceiptPresentError(1234, 32), client.ErrPacketAlreadyReceived) {
 		t.Fatal("a Cosmos receipt at the non-membership path must carry ErrPacketAlreadyReceived; " +
 			"without it the packet is deferred forever and raises a false STUCK alert")
 	}

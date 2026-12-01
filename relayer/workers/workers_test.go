@@ -108,7 +108,7 @@ func TestRecover(t *testing.T) {
 	}
 	err := Recover("cosmos<->eth engine", func() error {
 		var m map[string]int
-		m["x"]++ // a nil-map write, the kind of panic an unchecked RPC answer causes
+		m["x"]++ //nolint:staticcheck // a nil-map write, the kind of panic an unchecked RPC answer causes
 		return nil
 	})
 	if !errors.Is(err, ErrWorkerPanicked) || !strings.Contains(err.Error(), "cosmos<->eth engine panicked") {

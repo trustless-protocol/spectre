@@ -122,7 +122,7 @@ func TestSubscribe_AnImplausibleHeadDoesNotSizeTheScan(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
-	<-done
+	<-done //nolint:errcheck // only waits for the goroutine to return
 
 	ranges := node.scannedRanges()
 	if len(ranges) < seeded+4 {
@@ -173,7 +173,7 @@ type panicClient struct{ *fakeAttestor }
 
 func (panicClient) AttestedUpTo(context.Context, string, bool) (*attestorpb.AttestedRoot, bool, error) {
 	var m map[string]int
-	m["x"]++
+	m["x"]++ //nolint:staticcheck // a deliberate nil-map write: the test needs a panic
 	return nil, false, nil
 }
 

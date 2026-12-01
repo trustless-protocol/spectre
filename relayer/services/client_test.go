@@ -40,7 +40,7 @@ func TestWaitForCosmosCatchUp_AbortsOnCancelledContext(t *testing.T) {
 	go func() {
 		// A zero endpoint set is fine: the cancelled stdCtx short-circuits
 		// before ctx.CosmosClient() is ever called.
-		w.WaitForCosmosCatchUp(stdCtx, CosmosEndpoint{}, &relayerclient.EthereumClientState{}, 0)
+		_ = w.WaitForCosmosCatchUp(stdCtx, CosmosEndpoint{}, &relayerclient.EthereumClientState{}, 0)
 		close(done)
 	}()
 	select {

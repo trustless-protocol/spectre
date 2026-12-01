@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
@@ -60,7 +59,7 @@ func TestGetEthMembershipProof(t *testing.T) {
 				t.Cleanup(c.Close)
 
 				_, err = GetEthMembershipProof(
-					context.Background(), c, ethcommon.Address{}, []byte("path"), ethcommon.Hash{}, big.NewInt(7))
+					context.Background(), c, common.Address{}, []byte("path"), common.Hash{}, big.NewInt(7))
 				if err == nil {
 					t.Fatal("an empty slot produced a proof; the chain would reject it and the packet would be dropped")
 				}
@@ -85,7 +84,7 @@ func TestGetEthMembershipProof(t *testing.T) {
 		t.Cleanup(c.Close)
 
 		raw, err := GetEthMembershipProof(
-			context.Background(), c, ethcommon.Address{}, []byte("path"), ethcommon.Hash{}, big.NewInt(7))
+			context.Background(), c, common.Address{}, []byte("path"), common.Hash{}, big.NewInt(7))
 		if err != nil {
 			t.Fatalf("a non-empty slot must still prove: %v", err)
 		}
@@ -115,7 +114,7 @@ func TestGetEthMembershipProof(t *testing.T) {
 
 		done := make(chan error, 1)
 		go func() {
-			_, err := GetEthMembershipProof(ctx, c, ethcommon.Address{}, []byte("path"), ethcommon.Hash{}, big.NewInt(1))
+			_, err := GetEthMembershipProof(ctx, c, common.Address{}, []byte("path"), common.Hash{}, big.NewInt(1))
 			done <- err
 		}()
 
@@ -176,7 +175,7 @@ func TestGetEthNonMembershipProof_HonoursContext(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := GetEthNonMembershipProof(ctx, c, ethcommon.Address{}, []byte("path"), ethcommon.Hash{}, big.NewInt(1))
+		_, err := GetEthNonMembershipProof(ctx, c, common.Address{}, []byte("path"), common.Hash{}, big.NewInt(1))
 		done <- err
 	}()
 

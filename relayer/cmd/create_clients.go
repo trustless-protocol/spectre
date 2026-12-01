@@ -125,7 +125,7 @@ func runCreateClientsCosmos(logger *zap.Logger, cfg *appConfig, configPath, wasm
 	if err != nil {
 		return "", err
 	}
-	defer cosmosClient.Stop()
+	defer func() { _ = cosmosClient.Stop() }()
 
 	// Validate the checksum is already stored on Cosmos before mutating anything.
 	logger.Sugar().Infof("create-clients-cosmos: validating wasm checksum on Cosmos: %s", wasmChecksum)
@@ -170,7 +170,7 @@ func runCreateClientsEth(logger *zap.Logger, cfg *appConfig, configPath, wasmCli
 	if err != nil {
 		return common.Address{}, err
 	}
-	defer cosmosClient.Stop()
+	defer func() { _ = cosmosClient.Stop() }()
 
 	return deployCosmosClientOnEth(logger, cfg, configPath, wasmClientID, trustLevel, trustingPeriod, trustRoot, deps, cosmosClient, txHandler)
 }

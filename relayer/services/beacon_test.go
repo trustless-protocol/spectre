@@ -292,7 +292,7 @@ func assertNoReferenceFields(t *testing.T, typ reflect.Type, path string) {
 		for i := 0; i < typ.NumField(); i++ {
 			assertNoReferenceFields(t, typ.Field(i).Type, path+"."+typ.Field(i).Name)
 		}
-	case reflect.Slice, reflect.Map, reflect.Ptr, reflect.Chan, reflect.Func, reflect.Interface:
+	case reflect.Slice, reflect.Map, reflect.Pointer, reflect.Chan, reflect.Func, reflect.Interface:
 		t.Errorf("%s is a %s, so `cloned := *state` now shares it with the original;"+
 			" cloneEthereumClientState must copy it explicitly", path, typ.Kind())
 	}

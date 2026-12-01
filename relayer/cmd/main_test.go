@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"relayer/workers"
-	workergroup "relayer/workers"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -306,13 +305,13 @@ func TestReleaseOrHold(t *testing.T) {
 		{name: "an ordinary failure still closes them", err: errors.New("rpc broke"), wantClosed: true},
 		{
 			name: "a stuck worker holds them open and raises the flag",
-			err:  errWrap(workergroup.ErrWorkersStillRunning),
+			err:  errWrap(workers.ErrWorkersStillRunning),
 			// no close, and the central cleanups must stand down as well
 			wantFlag: true,
 		},
 		{
 			name:     "a stuck worker joined with a real failure still holds them",
-			err:      errors.Join(errors.New("proof failed"), errWrap(workergroup.ErrWorkersStillRunning)),
+			err:      errors.Join(errors.New("proof failed"), errWrap(workers.ErrWorkersStillRunning)),
 			wantFlag: true,
 		},
 	} {
@@ -473,7 +472,7 @@ func TestAwaitRelayExit(t *testing.T) {
 func TestStopRelaysAndCleanup(t *testing.T) {
 	t.Run("client cleanup runs after relay drain", func(t *testing.T) {
 		var order []string
-		stopRelaysAndCleanup(
+		_ = stopRelaysAndCleanup(
 			func() { order = append(order, "cancel") },
 			func() { order = append(order, "drain") },
 			[]func(){func() { order = append(order, "cleanup") }},

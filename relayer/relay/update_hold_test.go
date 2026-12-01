@@ -12,9 +12,9 @@ import (
 	"relayer/services"
 )
 
-// updateRefusal is what the EVM handler returns for a client update the
+// errUpdateRefusal is what the EVM handler returns for a client update the
 // simulation shows reverting: a proof the on-chain verifier rejects.
-var updateRefusal = fmt.Errorf("updateApplicationState would revert with ProofVerificationFailed() at block 100; "+
+var errUpdateRefusal = fmt.Errorf("updateApplicationState would revert with ProofVerificationFailed() at block 100; "+
 	"not broadcast, no gas spent: %w", services.ErrPermanentRelayFailure)
 
 // unprovableBuilder is a builder whose prover reports it cannot make the proof.
@@ -55,20 +55,20 @@ func TestRefusedClientUpdateHoldsTheDirection(t *testing.T) {
 		src     *mockSource
 		builder chain.Builder
 	}{
-		{"refused update on a destination that does not fold", &mockDest{updateErr: updateRefusal}, &mockSource{latest: 100}, nil},
+		{"refused update on a destination that does not fold", &mockDest{updateErr: errUpdateRefusal}, &mockSource{latest: 100}, nil},
 		{
 			"refused folded transaction, then its update refused alone",
-			&foldingMockDest{enabled: true, foldErr: chain.Permanent(updateRefusal), mockDest: mockDest{updateErr: updateRefusal}},
+			&foldingMockDest{enabled: true, foldErr: chain.Permanent(errUpdateRefusal), mockDest: mockDest{updateErr: errUpdateRefusal}},
 			&mockSource{latest: 100}, nil,
 		},
 		{
 			"refused update sent with no provable packet",
-			&foldingMockDest{enabled: true, mockDest: mockDest{updateErr: updateRefusal}},
+			&foldingMockDest{enabled: true, mockDest: mockDest{updateErr: errUpdateRefusal}},
 			&mockSource{latest: 100, failMembershipOn: unprovable}, nil,
 		},
 		{
 			"spending cap refused the folded transaction, then its update refused apart",
-			&foldingMockDest{enabled: true, foldErr: capRefusal, mockDest: mockDest{updateErr: updateRefusal}},
+			&foldingMockDest{enabled: true, foldErr: errCapRefusal, mockDest: mockDest{updateErr: errUpdateRefusal}},
 			&mockSource{latest: 100}, nil,
 		},
 		{
@@ -141,7 +141,7 @@ func TestClientUpdateHoldOnlyOnARefusal(t *testing.T) {
 		{"RPC failure", errors.New("connection refused"), false},
 		{"abandoned nonce", fmt.Errorf("evm: submit client update (height 100): wait timed out: %w",
 			errors.Join(services.ErrUnresolvedEVMNonce, services.ErrPermanentRelayFailure)), false},
-		{"frozen client", frozenRevert, false},
+		{"frozen client", errFrozenRevert, false},
 		{
 			"client moved past the update",
 			fmt.Errorf("evm: submit client update (height 100): updateApplicationState would revert with "+
@@ -190,7 +190,7 @@ func TestClientUpdateHoldIsLiftedWhereverTheClientCatchesUp(t *testing.T) {
 		},
 		{
 			"update lands apart after the spending cap refused the folded transaction",
-			&foldingMockDest{enabled: true, foldErr: capRefusal},
+			&foldingMockDest{enabled: true, foldErr: errCapRefusal},
 			&mockSource{latest: 100}, &mockBuilder{},
 		},
 		{
@@ -217,7 +217,7 @@ func TestClientUpdateHoldIsLiftedWhereverTheClientCatchesUp(t *testing.T) {
 // The hold is tried again once it expires: a repeat refusal widens it on the
 // 1m -> 15m ladder, and an update that lands lifts it.
 func TestClientUpdateHoldIsProbedAndLifted(t *testing.T) {
-	dst := &foldingMockDest{enabled: true, foldErr: chain.Permanent(updateRefusal), mockDest: mockDest{updateErr: updateRefusal}}
+	dst := &foldingMockDest{enabled: true, foldErr: chain.Permanent(errUpdateRefusal), mockDest: mockDest{updateErr: errUpdateRefusal}}
 	m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
 	m.handleBatch(context.Background(), threePackets())
@@ -262,7 +262,7 @@ func TestClientUpdateHoldEndsTheFlushPass(t *testing.T) {
 
 	t.Run("refused during the pass", func(t *testing.T) {
 		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 100}, candidate: backlog(1, 15, 40)}
-		dst := &batchRecordingDest{mockDest: mockDest{updateErr: updateRefusal}}
+		dst := &batchRecordingDest{mockDest: mockDest{updateErr: errUpdateRefusal}}
 		m := NewModule("cosmos->eth", "client-0", src, dst, &mockBuilder{}, WithPacketFlush(0, 5))
 
 		out := captureLog(func() { m.flushOnce(context.Background(), src) })

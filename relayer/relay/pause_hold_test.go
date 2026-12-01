@@ -12,9 +12,9 @@ import (
 	"relayer/services"
 )
 
-// pausedRevert is what the EVM transaction handler returns when a receive hits
+// errPausedRevert is what the EVM transaction handler returns when a receive hits
 // a paused ICS26Router, in the pre-flight or in a mined receipt.
-var pausedRevert = fmt.Errorf("multicall labels=recvPacket: tx 0xabc reverted with EnforcedPause (status=0, gasUsed=1): %w",
+var errPausedRevert = fmt.Errorf("multicall labels=recvPacket: tx 0xabc reverted with EnforcedPause (status=0, gasUsed=1): %w",
 	services.ErrRouterPaused)
 
 // pausableRouterDest models an ICS26Router that can be paused: while paused it
@@ -57,7 +57,7 @@ func (d *pausableRouterDest) RelayPackets(ctx context.Context, packets []chain.R
 	}
 	if d.paused && carriesReceive(packets) {
 		d.relayCalls++
-		return 0, pausedRevert
+		return 0, errPausedRevert
 	}
 	return d.mockDest.RelayPackets(ctx, packets)
 }
@@ -185,7 +185,7 @@ func TestPauseHold(t *testing.T) {
 				"the router reads not paused"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				dst := &pausableRouterDest{mockDest: mockDest{relayErr: pausedRevert}}
+				dst := &pausableRouterDest{mockDest: mockDest{relayErr: errPausedRevert}}
 				m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
 				var rq []int
@@ -270,7 +270,7 @@ func TestPauseHold(t *testing.T) {
 				return 0, chain.Permanent(errors.New("poison acknowledgement reverted the batch"))
 			case carriesReceive(packets):
 				dst.paused = true // the pause lands now
-				return 0, pausedRevert
+				return 0, errPausedRevert
 			default:
 				return 0, chain.Permanent(errors.New("poison acknowledgement"))
 			}

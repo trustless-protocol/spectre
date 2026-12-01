@@ -87,7 +87,7 @@ func acquireCosmosSignerLock() (release func(), err error) {
 	// The file is kept open on purpose: closing it drops the flock, so the
 	// descriptor IS the lock.
 	return func() {
-		syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
 		file.Close()
 	}, nil
 }

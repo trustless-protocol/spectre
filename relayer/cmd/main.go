@@ -212,7 +212,7 @@ func runBounded(fn func(), budget time.Duration) error {
 func main() {
 	settings := resolveLogSettings(os.Args[1:], os.Getenv, stderrIsTerminal())
 	zLogger := newLogger(settings, zapcore.Lock(os.Stderr))
-	defer zLogger.Sync()
+	defer func() { _ = zLogger.Sync() }()
 	for _, msg := range settings.ignored {
 		zLogger.Warn(msg)
 	}
@@ -239,7 +239,7 @@ func newRootCmd(zLogger *zap.Logger) *cobra.Command {
 		Short:         "Spectre relayer — relay IBC packets between Cosmos and Ethereum",
 		SilenceErrors: true,
 		Run: func(cmd *cobra.Command, args []string) {
-			cmd.Help()
+			_ = cmd.Help()
 		},
 		// The one place a file of variables is read, for every command (#613 9.2).
 		// No subcommand defines a persistent pre-run of its own, which would replace

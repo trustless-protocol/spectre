@@ -882,6 +882,7 @@ func TestCosmosEventKeyForPacket(t *testing.T) {
 			}
 		}
 
+		//nolint:staticcheck // the same call twice on purpose: the key must be deterministic
 		if cosmosEventKeyForPacket(packet(100)) != cosmosEventKeyForPacket(packet(100)) {
 			t.Fatal("the same event at the same height must produce the same key")
 		}

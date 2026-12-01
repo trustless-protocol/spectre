@@ -140,7 +140,7 @@ func UpdateClient(logger *zap.Logger) *cobra.Command {
 			if err := cosmosClient.Start(); err != nil {
 				return fmt.Errorf("failed to start Cosmos WS client: %w", err)
 			}
-			defer cosmosClient.Stop()
+			defer func() { _ = cosmosClient.Stop() }()
 
 			trustedBlock, err := cmd.Flags().GetInt64(flagTrustedBlock)
 			if err != nil {

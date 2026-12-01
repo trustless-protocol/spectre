@@ -154,7 +154,7 @@ func runCreateClientsL2(logger *zap.Logger, cfg *appConfig, l2cfg *l2ClientConfi
 	if err != nil {
 		return "", err
 	}
-	defer cosmosClient.Stop()
+	defer func() { _ = cosmosClient.Stop() }()
 
 	// The L2 client's wasm code must already be governance-stored on Cosmos.
 	logger.Sugar().Infof("create-clients-cosmos[l2]: validating wasm checksum on Cosmos: %s", l2cfg.WasmChecksum)

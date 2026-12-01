@@ -83,7 +83,7 @@ func serveHost(t *testing.T, config host.Config) attestorpb.AttestorServiceClien
 	go func() { done <- attestorHost.Run(ctx) }()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		<-done //nolint:errcheck // only waits for the goroutine to return
 	})
 	connection, err := googlegrpc.NewClient(
 		"passthrough:///attestor-e2e",

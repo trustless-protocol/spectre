@@ -332,20 +332,20 @@ func (s *AttestedRootStore) persist(data []byte) error {
 	tmpName := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
-		fs.Remove(tmpName)
+		_ = fs.Remove(tmpName)
 		return fmt.Errorf("failed to write temp state file: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
-		fs.Remove(tmpName)
+		_ = fs.Remove(tmpName)
 		return fmt.Errorf("failed to sync temp state file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		fs.Remove(tmpName)
+		_ = fs.Remove(tmpName)
 		return fmt.Errorf("failed to close temp state file: %w", err)
 	}
 	if err := fs.Rename(tmpName, s.path); err != nil {
-		fs.Remove(tmpName)
+		_ = fs.Remove(tmpName)
 		return fmt.Errorf("failed to replace state file: %w", err)
 	}
 	if err := fs.SyncDir(dir); err != nil {

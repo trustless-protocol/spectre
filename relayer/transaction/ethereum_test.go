@@ -28,7 +28,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
@@ -666,7 +665,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 				Error:   rpcErr,
 			}
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(resp)
+			_ = json.NewEncoder(w).Encode(resp)
 		}))
 		defer srv.Close()
 
@@ -1318,7 +1317,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 				Error:   rpcErr,
 			}
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(resp)
+			_ = json.NewEncoder(w).Encode(resp)
 		}))
 		defer srv.Close()
 
@@ -1405,7 +1404,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 				Error:   rpcErr,
 			}
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(resp)
+			_ = json.NewEncoder(w).Encode(resp)
 		}))
 		defer srv.Close()
 
@@ -2059,7 +2058,7 @@ func (m *mockJSONRPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(resp)
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func TestWaitForReceipts_ReverseOrder(t *testing.T) {
@@ -2844,7 +2843,7 @@ func TestValidateKeys(t *testing.T) {
 	// Cosmos key fails on its first send instead of at startup, which is the whole
 	// point of validating.
 	t.Run("checks both keys", func(t *testing.T) {
-		priv, err := ethcrypto.GenerateKey()
+		priv, err := crypto.GenerateKey()
 		if err != nil {
 			t.Fatalf("generate key: %v", err)
 		}

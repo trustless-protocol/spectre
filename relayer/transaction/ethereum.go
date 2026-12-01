@@ -31,7 +31,6 @@ import (
 	"sync"
 	"time"
 
-	contractICS26Router "relayer/bindings/ICS26Router"
 	routerContract "relayer/bindings/ICS26Router"
 	spectreContract "relayer/bindings/SpectreClient"
 	"relayer/chain"
@@ -694,7 +693,7 @@ func (h *Handler) SendEthTx(stdCtx context.Context, endpoint services.EVMEndpoin
 		return fmt.Errorf("failed to bind SpectreClient contract: %w", err)
 	}
 
-	ics26Router, err := contractICS26Router.NewContractICS26Router(
+	ics26Router, err := routerContract.NewContractICS26Router(
 		*endpoint.RouterContract(),
 		endpoint.EthClient(),
 	)
@@ -749,15 +748,15 @@ func (h *Handler) SendEthTx(stdCtx context.Context, endpoint services.EVMEndpoin
 			}
 			log.Printf("[SendEthTx] Sending verifyNonMembership tx...")
 			return spectreClient.VerifyNonMembership(auth, msg)
-		case contractICS26Router.IICS26RouterMsgsMsgRecvPacket:
+		case routerContract.IICS26RouterMsgsMsgRecvPacket:
 			txLabel = fmt.Sprintf("recvPacket seq=%d", msg.Packet.Sequence)
 			log.Printf("[SendEthTx] Sending recvPacket seq=%d...", msg.Packet.Sequence)
 			return ics26Router.RecvPacket(auth, msg)
-		case contractICS26Router.IICS26RouterMsgsMsgAckPacket:
+		case routerContract.IICS26RouterMsgsMsgAckPacket:
 			txLabel = fmt.Sprintf("ackPacket seq=%d", msg.Packet.Sequence)
 			log.Printf("[SendEthTx] Sending ackPacket seq=%d...", msg.Packet.Sequence)
 			return ics26Router.AckPacket(auth, msg)
-		case contractICS26Router.IICS26RouterMsgsMsgTimeoutPacket:
+		case routerContract.IICS26RouterMsgsMsgTimeoutPacket:
 			txLabel = fmt.Sprintf("timeoutPacket seq=%d", msg.Packet.Sequence)
 			log.Printf("[SendEthTx] Sending timeoutPacket seq=%d...", msg.Packet.Sequence)
 			return ics26Router.TimeoutPacket(auth, msg)
@@ -835,7 +834,7 @@ func (h *Handler) SubmitMisbehaviour(
 	}
 
 	useRouter := endpoint.RouterManagesProofSubmission()
-	var router *contractICS26Router.ContractICS26Router
+	var router *routerContract.ContractICS26Router
 	if useRouter {
 		if endpoint.RouterContract() == nil || *endpoint.RouterContract() == (common.Address{}) {
 			return fmt.Errorf("router contract address is required")
@@ -855,7 +854,7 @@ func (h *Handler) SubmitMisbehaviour(
 				endpoint.RouterContract().Hex(),
 			)
 		}
-		router, err = contractICS26Router.NewContractICS26Router(*endpoint.RouterContract(), endpoint.EthClient())
+		router, err = routerContract.NewContractICS26Router(*endpoint.RouterContract(), endpoint.EthClient())
 		if err != nil {
 			return fmt.Errorf("failed to bind ICS26 router: %w", err)
 		}
@@ -910,7 +909,7 @@ func (h *Handler) SendEthTxBatch(stdCtx context.Context, endpoint services.EVMEn
 		return h.SendEthTx(stdCtx, endpoint, cosmosRouterID, msgs[0])
 	}
 
-	parsedABI, err := contractICS26Router.ContractICS26RouterMetaData.GetAbi()
+	parsedABI, err := routerContract.ContractICS26RouterMetaData.GetAbi()
 	if err != nil {
 		return fmt.Errorf("[SendEthTx] failed to load ICS26Router ABI: %w", err)
 	}
@@ -932,13 +931,13 @@ func (h *Handler) SendEthTxBatch(stdCtx context.Context, endpoint services.EVMEn
 			perr error
 		)
 		switch m := msg.(type) {
-		case contractICS26Router.IICS26RouterMsgsMsgRecvPacket:
+		case routerContract.IICS26RouterMsgsMsgRecvPacket:
 			data, perr = parsedABI.Pack("recvPacket", m)
 			lbl = fmt.Sprintf("recvPacket:%d", m.Packet.Sequence)
-		case contractICS26Router.IICS26RouterMsgsMsgAckPacket:
+		case routerContract.IICS26RouterMsgsMsgAckPacket:
 			data, perr = parsedABI.Pack("ackPacket", m)
 			lbl = fmt.Sprintf("ackPacket:%d", m.Packet.Sequence)
-		case contractICS26Router.IICS26RouterMsgsMsgTimeoutPacket:
+		case routerContract.IICS26RouterMsgsMsgTimeoutPacket:
 			data, perr = parsedABI.Pack("timeoutPacket", m)
 			lbl = fmt.Sprintf("timeoutPacket:%d", m.Packet.Sequence)
 		case services.CosmosClientUpdateBuildResult:
@@ -996,7 +995,7 @@ func (h *Handler) SendEthTxBatch(stdCtx context.Context, endpoint services.EVMEn
 		return fmt.Errorf("[SendEthTx] %w", err)
 	}
 
-	ics26Router, err := contractICS26Router.NewContractICS26Router(*endpoint.RouterContract(), endpoint.EthClient())
+	ics26Router, err := routerContract.NewContractICS26Router(*endpoint.RouterContract(), endpoint.EthClient())
 	if err != nil {
 		return fmt.Errorf("[SendEthTx] failed to bind ICS26Router: %w", err)
 	}

@@ -1,0 +1,23 @@
+# Shared golangci-lint v2 config for every Go module `just lint-go` covers, except
+# e2e/interchaintestv8, which keeps its own .golangci.yml. golangci-lint looks for a config
+# in the directory it runs in and then in each parent, so this file serves relayer/,
+# attestor/*/ and packages/go-abigen/.
+version: "2"
+run:
+  tests: true
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  settings:
+    staticcheck:
+      # golangci-lint's default list, plus:
+      # -ST1005: error strings here start with chain names (Arbitrum, Cosmos), which it cannot tell
+      #          from ordinary capitalised words;
+      # -QF*: the quick-fix checks suggest rewrites, not defects.
+      checks: ["all", "-ST1000", "-ST1003", "-ST1005", "-ST1016", "-ST1020", "-ST1021", "-ST1022", "-QF*"]
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling

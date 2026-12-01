@@ -12,9 +12,9 @@ import (
 	"relayer/services"
 )
 
-// capRefusal is what a transaction handler returns when an operator spending cap
+// errCapRefusal is what a transaction handler returns when an operator spending cap
 // refuses to sign.
-var capRefusal = fmt.Errorf("base fee 90 + tip 2 wei per gas is above ETH_MAX_FEE_PER_GAS=50; not signed: %w",
+var errCapRefusal = fmt.Errorf("base fee 90 + tip 2 wei per gas is above ETH_MAX_FEE_PER_GAS=50; not signed: %w",
 	services.ErrSpendCapExceeded)
 
 // capOnIsolateDest reverts any multi-packet batch and refuses every singleton at
@@ -26,7 +26,7 @@ func (d *capOnIsolateDest) RelayPackets(_ context.Context, packets []chain.Relay
 	if len(packets) > 1 {
 		return 0, chain.Permanent(errors.New("batch reverted"))
 	}
-	return 0, fmt.Errorf("send: %w", capRefusal)
+	return 0, fmt.Errorf("send: %w", errCapRefusal)
 }
 
 // packetSends counts the packet transactions a test destination was asked for.
@@ -55,26 +55,26 @@ func TestSpendCapHoldsTheDirection(t *testing.T) {
 		dst  chain.Destination
 		src  *mockSource
 	}{
-		{"refused client update", &mockDest{updateErr: capRefusal}, &mockSource{latest: 100}},
-		{"refused packet transaction", &mockDest{relayErr: capRefusal}, &mockSource{latest: 100}},
+		{"refused client update", &mockDest{updateErr: errCapRefusal}, &mockSource{latest: 100}},
+		{"refused packet transaction", &mockDest{relayErr: errCapRefusal}, &mockSource{latest: 100}},
 		{
 			"refused folded transaction, then its update sent apart",
-			&foldingMockDest{enabled: true, foldErr: capRefusal, mockDest: mockDest{updateErr: capRefusal}},
+			&foldingMockDest{enabled: true, foldErr: errCapRefusal, mockDest: mockDest{updateErr: errCapRefusal}},
 			&mockSource{latest: 100},
 		},
 		{
 			"refused folded transaction, then its packets sent apart",
-			&foldingMockDest{enabled: true, foldErr: capRefusal, mockDest: mockDest{relayErr: capRefusal}},
+			&foldingMockDest{enabled: true, foldErr: errCapRefusal, mockDest: mockDest{relayErr: errCapRefusal}},
 			&mockSource{latest: 100},
 		},
 		{
 			"refused update sent with no provable packet",
-			&foldingMockDest{enabled: true, mockDest: mockDest{updateErr: capRefusal}},
+			&foldingMockDest{enabled: true, mockDest: mockDest{updateErr: errCapRefusal}},
 			&mockSource{latest: 100, failMembershipOn: unprovable},
 		},
 		{
 			"refused update after a reverted folded transaction",
-			&foldingMockDest{enabled: true, foldErr: chain.Permanent(errors.New("reverted")), mockDest: mockDest{updateErr: capRefusal}},
+			&foldingMockDest{enabled: true, foldErr: chain.Permanent(errors.New("reverted")), mockDest: mockDest{updateErr: errCapRefusal}},
 			&mockSource{latest: 100},
 		},
 		{"refused singleton while isolating", &capOnIsolateDest{}, &mockSource{latest: 100}},
@@ -124,7 +124,7 @@ func TestSpendCapHoldsTheDirection(t *testing.T) {
 // and an L2->Cosmos path, whose client nothing else updates, stopped. The parts
 // now go apart: the update alone, then the packets on the path that splits.
 func TestSpendCapRefusedFoldedTransactionIsSentApart(t *testing.T) {
-	dst := &foldingMockDest{enabled: true, foldErr: capRefusal}
+	dst := &foldingMockDest{enabled: true, foldErr: errCapRefusal}
 	src := &mockSource{latest: 100}
 	trusted := time.Unix(1_700_000_000, 0)
 	var observed []time.Time
@@ -156,7 +156,7 @@ func TestSpendCapRefusedFoldedTransactionIsSentApart(t *testing.T) {
 	// failure: it is isolated like any packets-only send, and the update is not
 	// submitted a second time to attribute it.
 	t.Run("a reverting packet after the update landed is isolated", func(t *testing.T) {
-		dst := &foldingMockDest{enabled: true, foldErr: capRefusal, mockDest: mockDest{poison: map[string]bool{"b": true}}}
+		dst := &foldingMockDest{enabled: true, foldErr: errCapRefusal, mockDest: mockDest{poison: map[string]bool{"b": true}}}
 		m := NewModule("l2->cosmos", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
 		var rq []int
@@ -172,7 +172,7 @@ func TestSpendCapRefusedFoldedTransactionIsSentApart(t *testing.T) {
 	// The client froze between the folded refusal and the update sent apart: that
 	// arms the client hold, not the spending-cap one, and nothing is dropped.
 	t.Run("a client frozen before the update apart holds as frozen", func(t *testing.T) {
-		dst := &foldingMockDest{enabled: true, foldErr: capRefusal, mockDest: mockDest{updateErr: frozenRevert}}
+		dst := &foldingMockDest{enabled: true, foldErr: errCapRefusal, mockDest: mockDest{updateErr: errFrozenRevert}}
 		src := &mockSource{latest: 100}
 		b := &mockBuilder{}
 		m := NewModule("l2->cosmos", "client-0", src, dst, b)
@@ -195,7 +195,7 @@ func TestSpendCapRefusedFoldedTransactionIsSentApart(t *testing.T) {
 // The hold is tried again once it expires: a repeat refusal widens it on the
 // 1m -> 15m ladder, and a send that lands lifts it.
 func TestSpendCapHoldIsProbedAndLifted(t *testing.T) {
-	dst := &mockDest{relayErr: capRefusal}
+	dst := &mockDest{relayErr: errCapRefusal}
 	m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
 	m.handleBatch(context.Background(), threePackets())
