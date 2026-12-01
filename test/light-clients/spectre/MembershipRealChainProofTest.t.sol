@@ -155,6 +155,32 @@ contract MembershipRealChainProofTest is Test {
         this.verify(_appHash, kv, proof);
     }
 
+    /// @dev The forged timeout MB-01 names, built from real proofs only. The key claimed absent is a commitment the
+    /// chain holds; both neighbours are real proofs under the receipt proof's root and sort around it, so the order
+    /// and root checks pass and only the check that the neighbours are adjacent can refuse them. Here the right
+    /// neighbour, the highest commitment, is not the first key after the left one, the packet's commitment.
+    function test_realChain_nonMembership_rightNeighbourSkipsKeys() public {
+        (, IMembershipMsgs.MerkleProof memory present) = _case("membership");
+        (IMembershipMsgs.KVPair memory kv, IMembershipMsgs.MerkleProof memory proof) = _absenceOfTheNextCommitment();
+        IMembershipMsgs.NonExistenceProof memory absence = proof.proofs[0].nonExistenceProof;
+        absence.right = absence.left;
+        absence.left = present.proofs[0].existenceProof;
+        // ensureLeftMost: the right neighbour is not the leftmost leaf below where the two paths part
+        vm.expectRevert(Membership.LeftPaddingMismatch.selector);
+        this.verify(_appHash, kv, proof);
+    }
+
+    /// @dev As above, keeping the receipt's real right neighbour: now the left neighbour, the packet's commitment, is
+    /// not the last key before it.
+    function test_realChain_nonMembership_leftNeighbourSkipsKeys() public {
+        (, IMembershipMsgs.MerkleProof memory present) = _case("membership");
+        (IMembershipMsgs.KVPair memory kv, IMembershipMsgs.MerkleProof memory proof) = _absenceOfTheNextCommitment();
+        proof.proofs[0].nonExistenceProof.left = present.proofs[0].existenceProof;
+        // ensureRightMost: the left neighbour is not the rightmost leaf below where the two paths part
+        vm.expectRevert(Membership.RightPaddingMismatch.selector);
+        this.verify(_appHash, kv, proof);
+    }
+
     function test_realChain_nonMembership_valueProofForAnAbsence() public {
         (IMembershipMsgs.KVPair memory kv,) = _case("non_membership");
         (, IMembershipMsgs.MerkleProof memory present) = _case("membership");
@@ -196,10 +222,38 @@ contract MembershipRealChainProofTest is Test {
         view
         returns (IMembershipMsgs.KVPair memory kv, IMembershipMsgs.MerkleProof memory proof)
     {
-        string memory at = string.concat(".", name);
-        kv.path = vm.parseJsonBytesArray(_json, string.concat(at, ".path"));
-        kv.value = vm.parseJsonBytes(_json, string.concat(at, ".value"));
-        proof = abi.decode(vm.parseJsonBytes(_json, string.concat(at, ".proof")), (IMembershipMsgs.MerkleProof));
+        string memory field = string.concat(".", name);
+        kv.path = vm.parseJsonBytesArray(_json, string.concat(field, ".path"));
+        kv.value = vm.parseJsonBytes(_json, string.concat(field, ".value"));
+        proof = abi.decode(vm.parseJsonBytes(_json, string.concat(field, ".proof")), (IMembershipMsgs.MerkleProof));
+    }
+
+    /// @dev The receipt's absence proof, claimed for the commitment of the next sequence: one the chain holds, as the
+    /// receipt's left neighbour, the highest commitment, comes after it.
+    function _absenceOfTheNextCommitment()
+        internal
+        view
+        returns (IMembershipMsgs.KVPair memory kv, IMembershipMsgs.MerkleProof memory proof)
+    {
+        (kv, proof) = _case("non_membership");
+        bytes memory client = bytes(vm.parseJsonString(_json, ".client_id"));
+        uint64 next = uint64(vm.parseJsonUint(_json, ".sequence")) + 1;
+        bytes memory highest = proof.proofs[0].nonExistenceProof.left.key;
+        uint64 highestSequence = _sequenceOf(highest);
+        assertEq(
+            highest, abi.encodePacked(client, bytes1(0x01), bytes8(highestSequence)), "left neighbour: a commitment"
+        );
+        assertGt(highestSequence, next, "the next sequence's commitment sorts before the highest");
+
+        kv.path[1] = abi.encodePacked(client, bytes1(0x01), bytes8(next));
+        proof.proofs[0].nonExistenceProof.key = kv.path[1];
+    }
+
+    /// @dev The sequence an IBC v2 commitment key ends with, big-endian.
+    function _sequenceOf(bytes memory commitmentKey) internal pure returns (uint64 sequence) {
+        for (uint256 i = commitmentKey.length - 8; i < commitmentKey.length; i++) {
+            sequence = (sequence << 8) | uint8(commitmentKey[i]);
+        }
     }
 
     function _flipLastByte(bytes32 value) internal pure returns (bytes32) {

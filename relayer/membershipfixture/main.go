@@ -7,7 +7,8 @@
 // IAVL store and multistore produce is the input those tests could not vouch for.
 // This tool fetches proofs the way the relayer does (client.ProvePath, then
 // client.ParseCommitmentProof), checks them with ibc-go's own verifier against the
-// app hash of the block that commits them, and writes them ABI-encoded.
+// app hash of the block that commits them, and writes them ABI-encoded, next to
+// the protobuf proofs the chain returned.
 //
 // scripts/local/capture_membership_fixture.sh drives it against a throwaway gaia
 // node. It has two modes:
@@ -73,12 +74,14 @@ type fixture struct {
 }
 
 // proofCase is one key-value pair and its proof: an empty value is an absence.
-// Proof is abi.encode(IMembershipMsgs.MerkleProof).
+// ProofProto is the ibc-go MerkleProof the chain returned, as protobuf; Proof is
+// what the relayer makes of it, abi.encode(IMembershipMsgs.MerkleProof).
 type proofCase struct {
-	Path  []string `json:"path"`
-	Value string   `json:"value"`
-	Proof string   `json:"proof"`
-	Depth []int    `json:"inner_ops_per_proof"`
+	Path       []string `json:"path"`
+	Value      string   `json:"value"`
+	Proof      string   `json:"proof"`
+	ProofProto string   `json:"proof_proto"`
+	Depth      []int    `json:"inner_ops_per_proof"`
 }
 
 func main() {
@@ -198,7 +201,8 @@ func capture(args []string) error {
 	f := fixture{
 		Description: "ICS-23 proofs from a running Cosmos SDK chain for Membership.sol (#599 MB-01): " +
 			"the IBC v2 packet commitment (membership) and the absence of the packet receipt (non_membership), " +
-			"both under app_hash, the app hash of block height. Written by relayer/membershipfixture.",
+			"both under app_hash, the app hash of block height. proof_proto is the protobuf proof the chain returned, " +
+			"proof its abi.encode(IMembershipMsgs.MerkleProof). Written by relayer/membershipfixture.",
 		Source:       *source,
 		ChainID:      status.NodeInfo.Network,
 		CometBFT:     status.NodeInfo.Version,
@@ -234,30 +238,67 @@ func proveCase(
 	if err != nil {
 		return proofCase{}, err
 	}
+	if present && len(value) != 32 {
+		return proofCase{}, fmt.Errorf("value is %d bytes, want a 32-byte commitment", len(value))
+	}
+	if !present && len(value) != 0 {
+		return proofCase{}, fmt.Errorf("value is %d bytes, want none", len(value))
+	}
+	if err := verifyWithIBCGo(proof, appHash, path, value); err != nil {
+		return proofCase{}, err
+	}
+	encoded, depth, err := encodeForMembership(proof)
+	if err != nil {
+		return proofCase{}, err
+	}
+	raw, err := proof.Marshal()
+	if err != nil {
+		return proofCase{}, fmt.Errorf("encode the proof as protobuf: %w", err)
+	}
+	hexPath := make([]string, len(path))
+	for i, segment := range path {
+		hexPath[i] = hexutil.Encode(segment)
+	}
+	return proofCase{
+		Path:       hexPath,
+		Value:      hexutil.Encode(value),
+		Proof:      hexutil.Encode(encoded),
+		ProofProto: hexutil.Encode(raw),
+		Depth:      depth,
+	}, nil
+}
+
+// verifyWithIBCGo checks proof with ibc-go's own verifier against appHash: a
+// 32-byte value is proven present, an empty one absent.
+func verifyWithIBCGo(proof *commitmenttypes.MerkleProof, appHash []byte, path [][]byte, value []byte) error {
 	merklePath := commitmenttypesv2.NewMerklePath(path...)
 	root := commitmenttypes.NewMerkleRoot(appHash)
-	if present {
-		if len(value) != 32 {
-			return proofCase{}, fmt.Errorf("value is %d bytes, want a 32-byte commitment", len(value))
-		}
-		if err := proof.VerifyMembership(commitmenttypes.GetSDKSpecs(), root, merklePath, value); err != nil {
-			return proofCase{}, fmt.Errorf("ibc-go rejects the membership proof: %w", err)
-		}
-	} else {
-		if len(value) != 0 {
-			return proofCase{}, fmt.Errorf("value is %d bytes, want none", len(value))
-		}
+	switch len(value) {
+	case 0:
 		if err := proof.VerifyNonMembership(commitmenttypes.GetSDKSpecs(), root, merklePath); err != nil {
-			return proofCase{}, fmt.Errorf("ibc-go rejects the non-membership proof: %w", err)
+			return fmt.Errorf("ibc-go rejects the non-membership proof: %w", err)
 		}
+	case 32:
+		if err := proof.VerifyMembership(commitmenttypes.GetSDKSpecs(), root, merklePath, value); err != nil {
+			return fmt.Errorf("ibc-go rejects the membership proof: %w", err)
+		}
+	default:
+		return fmt.Errorf("value is %d bytes, want a 32-byte commitment or none", len(value))
 	}
+	return nil
+}
 
+// encodeForMembership converts proof the way the relayer does, one
+// client.ParseCommitmentProof per level, and ABI-encodes it for Membership.sol.
+// depth is the number of inner ops at each level; for an absence, its deeper
+// neighbour's.
+func encodeForMembership(proof *commitmenttypes.MerkleProof) ([]byte, []int, error) {
 	merkleProof := spectreContract.IMembershipMsgsMerkleProof{}
 	var depth []int
 	for _, p := range proof.Proofs {
 		parsed, err := client.ParseCommitmentProof(p)
 		if err != nil {
-			return proofCase{}, err
+			return nil, nil, err
 		}
 		merkleProof.Proofs = append(merkleProof.Proofs, *parsed)
 		if exist := p.GetExist(); exist != nil {
@@ -276,13 +317,9 @@ func proveCase(
 	}
 	encoded, err := encodeMerkleProof(merkleProof)
 	if err != nil {
-		return proofCase{}, err
+		return nil, nil, err
 	}
-	hexPath := make([]string, len(path))
-	for i, segment := range path {
-		hexPath[i] = hexutil.Encode(segment)
-	}
-	return proofCase{Path: hexPath, Value: hexutil.Encode(value), Proof: hexutil.Encode(encoded), Depth: depth}, nil
+	return encoded, depth, nil
 }
 
 // encodeMerkleProof is abi.encode(IMembershipMsgs.MerkleProof), with the tuple

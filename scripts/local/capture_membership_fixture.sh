@@ -116,12 +116,19 @@ wait_for_height 2
 
 tx_flags=(--from val --keyring-backend test --home "$home" --chain-id "$CHAIN_ID" --node "$rpc"
     --gas auto --gas-adjustment 1.5 --gas-prices 1.5stake -y -o json)
-# Broadcasts, then waits for the transaction to be included: broadcast's code 0
-# only says CheckTx passed, so it is the delivered code that is checked.
+# Broadcasts, then waits for the transaction to be included. Broadcast's code is
+# CheckTx's: a transaction it rejects is never included, so that fails here, with
+# the response. Code 0 only says CheckTx passed, so the delivered code is checked.
 send_tx() {
     local out hash code
     out=$("$GAIAD" tx "$@" "${tx_flags[@]}" 2>&1) || { echo "$out" >&2; exit 1; }
-    hash=$(tail -1 <<<"$out" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["txhash"])')
+    hash=$(tail -1 <<<"$out" | python3 -I -c '
+import json, sys
+response = json.load(sys.stdin)
+if response.get("code", 0) != 0:
+    sys.exit("capture-membership-fixture: CheckTx rejected the tx with code {}".format(response["code"]))
+print(response["txhash"])
+') || { echo "$out" >&2; exit 1; }
     for _ in $(seq 1 120); do
         code=$("$GAIAD" q tx "$hash" --node "$rpc" -o json 2>/dev/null |
             python3 -I -c 'import json, sys; print(json.load(sys.stdin)["code"])' 2>/dev/null || true)
