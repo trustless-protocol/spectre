@@ -82,7 +82,7 @@ func TestHostExtensionContractWithThirdChainPlugin(t *testing.T) {
 	connection, err := newHostContractConnection(listener)
 	if err != nil {
 		cancel()
-		<-done
+		<-done //nolint:errcheck // only waits for the goroutine to return
 		t.Fatalf("dial host: %v", err)
 	}
 	defer connection.Close()

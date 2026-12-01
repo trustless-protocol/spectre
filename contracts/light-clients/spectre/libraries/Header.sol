@@ -150,6 +150,7 @@ library Header {
     function _innerHash(bytes32 left, bytes32 right) private pure returns (bytes32) {
         bytes memory prefixed = new bytes(65);
         prefixed[0] = bytes1(0x01);
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             mstore(add(prefixed, 0x21), left)
             mstore(add(prefixed, 0x41), right)
@@ -163,6 +164,7 @@ library Header {
             return dstOffset;
         }
 
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             mcopy(add(add(out, 0x20), dstOffset), add(src, 0x20), len)
         }

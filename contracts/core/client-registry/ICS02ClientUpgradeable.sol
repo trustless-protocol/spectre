@@ -54,6 +54,7 @@ abstract contract ICS02ClientUpgradeable is IICS02Client, IICS02ClientErrors, Ac
     /// @notice This function initializes the ICS02Client contract
     /// @dev This function is meant to be called by the initializer of the contract that inherits this.
     /// @param authority The address of the AccessManager contract
+    // solhint-disable-next-line func-name-mixedcase
     function __ICS02Client_init(address authority) internal onlyInitializing {
         __AccessManaged_init(authority);
     }
@@ -172,6 +173,9 @@ abstract contract ICS02ClientUpgradeable is IICS02Client, IICS02ClientErrors, Ac
         return result;
     }
 
+    // The four functions below pass their arguments on as raw calldata, under the migration module's
+    // selector, so their parameters are never read here; the names stay because they are part of the ABI.
+    // solhint-disable no-unused-vars
     /// @inheritdoc IICS02ClientAccessControlled
     function migrateClient(
         string calldata clientId,
@@ -216,6 +220,7 @@ abstract contract ICS02ClientUpgradeable is IICS02Client, IICS02ClientErrors, Ac
             address(CLIENT_MIGRATION_EXECUTOR), IClientMigrationExecutor.cancelClientMigration.selector
         );
     }
+    // solhint-enable no-unused-vars
 
     function getClientMigration(string calldata clientId)
         external

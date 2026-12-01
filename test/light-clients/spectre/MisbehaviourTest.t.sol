@@ -577,7 +577,7 @@ contract MisbehaviourTest is Test, ISpectreTendermintMsgs {
         uint64 height,
         bytes32 lastBlockIdHash,
         ValidatorSet memory currentValSet,
-        ValidatorSet memory trustedNextValSet
+        ValidatorSet memory
     )
         internal
         pure

@@ -17,7 +17,7 @@ type panickingSource struct{ drainingSource }
 
 func (s *panickingSource) Subscribe(context.Context, func(context.Context, []chain.Event) []int) error {
 	var m map[string]int
-	m["x"]++
+	m["x"]++ //nolint:staticcheck // a deliberate nil-map write: the test needs a panic
 	return nil
 }
 

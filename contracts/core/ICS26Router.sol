@@ -165,6 +165,7 @@ contract ICS26Router is
         return sequence;
     }
 
+    // solhint-disable function-max-lines
     /// @inheritdoc IICS26RouterAccessControlled
     // NOTE: Reentrancy disabled for this function via the `nonReentrant` modifier.
     // slither-disable-next-line reentrancy-no-eth
@@ -194,6 +195,8 @@ contract ICS26Router is
         // Override path and value so the light client proves the actual packet commitment
         membershipMsg.path = ICS24Host.prefixedPath(cInfo.merklePrefix, commitmentPath);
         membershipMsg.value = abi.encodePacked(commitmentBz);
+        // verifyMembership reverts on a bad proof; the timestamp it returns is not needed here.
+        // slither-disable-next-line unused-return
         getClient(msg_.packet.destClient).verifyMembership(membershipMsg);
 
         // recvPacket will no-op if the packet receipt already exists
@@ -230,6 +233,8 @@ contract ICS26Router is
         emit WriteAcknowledgement(msg_.packet.destClient, msg_.packet.sequence, msg_.packet, acks);
     }
 
+    // solhint-enable function-max-lines
+
     /// @inheritdoc IICS26RouterAccessControlled
     // NOTE: Reentrancy disabled for this function via the `nonReentrant` modifier.
     // slither-disable-next-line reentrancy-no-eth
@@ -251,6 +256,8 @@ contract ICS26Router is
         // Override path and value so the light client proves the actual packet commitment
         membershipMsg.path = ICS24Host.prefixedPath(cInfo.merklePrefix, commitmentPath);
         membershipMsg.value = abi.encodePacked(commitmentBz);
+        // verifyMembership reverts on a bad proof; the timestamp it returns is not needed here.
+        // slither-disable-next-line unused-return
         getClient(msg_.packet.sourceClient).verifyMembership(membershipMsg);
 
         // ackPacket will no-op if the packet commitment does not exist

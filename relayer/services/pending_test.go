@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"reflect"
 	client "relayer/client"
-	relayerclient "relayer/client"
 	"strings"
 	"sync"
 	"testing"
@@ -107,7 +106,7 @@ func TestPendingPacketTracker(t *testing.T) {
 		pt.mtx.Lock()
 		pt.deadLettered[0].DeadLetteredAt = now.Add(-deadLetterRetention)
 		pt.mtx.Unlock()
-		pt.PurgeStaleWithoutTimeout(time.Hour)
+		_ = pt.PurgeStaleWithoutTimeout(time.Hour)
 		got := pt.GetAll()
 		if len(got) != 1 || got[0].TimeoutAttempts != 0 || got[0].Deferrals != 0 || !got[0].NotBefore.IsZero() {
 			t.Fatalf("renewed retry state = %#v, want fresh active packet", got)
@@ -222,7 +221,7 @@ func TestPendingPacketTracker(t *testing.T) {
 		pt.mtx.Lock()
 		pt.deadLettered[0].DeadLetteredAt = now.Add(-deadLetterRetention)
 		pt.mtx.Unlock()
-		pt.PurgeStaleWithoutTimeout(time.Hour)
+		_ = pt.PurgeStaleWithoutTimeout(time.Hour)
 
 		// A counterparty client can be re-created while reusing its router client ID,
 		// restarting packet sequences. The new packet must replace the expired
@@ -250,11 +249,11 @@ func TestPendingPacketTracker(t *testing.T) {
 		// Every mutation a timeout scan can apply must be conditional on the packet
 		// identity it scanned, not merely the reused lookup key. The same applies to
 		// a delayed terminal source event carrying the old packet.
-		pt.RemovePacketIfCurrent(old)
-		pt.DeferTimeoutRetryIfCurrent(stale, time.Now())
-		pt.RecordTimeoutFailureIfCurrent(stale, time.Now())
-		pt.ClearSharedDeferralsIfCurrent(stale)
-		pt.RemoveIfCurrent(stale)
+		_ = pt.RemovePacketIfCurrent(old)
+		_, _ = pt.DeferTimeoutRetryIfCurrent(stale, time.Now())
+		_, _ = pt.RecordTimeoutFailureIfCurrent(stale, time.Now())
+		_ = pt.ClearSharedDeferralsIfCurrent(stale)
+		_ = pt.RemoveIfCurrent(stale)
 
 		got := pt.GetAll()
 		if len(got) != 1 {
@@ -282,7 +281,7 @@ func TestPendingPacketTracker(t *testing.T) {
 		}
 
 		// Mutating the returned slice must not affect internal state
-		all = append(all, pendingPacketInfo{})
+		all = append(all, pendingPacketInfo{}) //nolint:ineffassign,staticcheck // mutates the returned slice on purpose
 		if pt.Len() != 2 {
 			t.Fatalf("expected internal len 2 after external append, got %d", pt.Len())
 		}
@@ -337,7 +336,7 @@ func TestPendingPacketTracker(t *testing.T) {
 		}
 		pt.mtx.Unlock()
 
-		pt.PurgeStaleWithoutTimeout(1 * time.Hour)
+		_ = pt.PurgeStaleWithoutTimeout(1 * time.Hour)
 
 		all := pt.GetAll()
 		if len(all) != 1 {
@@ -386,7 +385,7 @@ func TestPendingPacketTracker(t *testing.T) {
 
 		tracker, pkt := trackerWith(t, 11)
 		now := time.Now()
-		received := fmt.Errorf("build timeout proof: %w", relayerclient.ErrPacketAlreadyReceived)
+		received := fmt.Errorf("build timeout proof: %w", client.ErrPacketAlreadyReceived)
 
 		outcome := timeoutOutcomeForError(received)
 		if outcome == timeoutFailed {
@@ -424,10 +423,10 @@ func TestPendingPacketTracker(t *testing.T) {
 		t.Parallel()
 
 		tracker, pkt := trackerWith(t, 21)
-		received := fmt.Errorf("build timeout proof: %w", relayerclient.ErrPacketAlreadyReceived)
+		received := fmt.Errorf("build timeout proof: %w", client.ErrPacketAlreadyReceived)
 
 		// The action scanForCosmosTimeouts takes on this error.
-		if errors.Is(received, relayerclient.ErrPacketAlreadyReceived) {
+		if errors.Is(received, client.ErrPacketAlreadyReceived) {
 			tracker.removeCurrentForTest(pkt.SourceClient, pkt.Sequence)
 		}
 
@@ -799,7 +798,7 @@ func (t *PendingPacketTracker) currentPacketForTest(sourceClient string, sequenc
 
 func (t *PendingPacketTracker) removeCurrentForTest(sourceClient string, sequence uint64) {
 	if info, ok := t.currentPacketForTest(sourceClient, sequence); ok {
-		t.RemoveIfCurrent(info)
+		_ = t.RemoveIfCurrent(info)
 	}
 }
 
@@ -839,7 +838,7 @@ func (t *PendingPacketTracker) deferSharedTimeoutRetryForTest(sourceClient strin
 
 func (t *PendingPacketTracker) clearSharedDeferralsForTest(sourceClient string, sequence uint64) {
 	if info, ok := t.currentPacketForTest(sourceClient, sequence); ok {
-		t.ClearSharedDeferralsIfCurrent(info)
+		_ = t.ClearSharedDeferralsIfCurrent(info)
 	}
 }
 

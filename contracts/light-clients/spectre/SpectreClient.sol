@@ -61,6 +61,7 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
     ///      only recovery path is migrating the router to a replacement client. Production
     ///      deployments must pass a real `roleManager` (the relayer defaults it to the router,
     ///      see `effectiveRoleManager` in `relayer/cmd/build_source.go`). This is documented, not a bug.
+    // solhint-disable-next-line function-max-lines
     constructor(
         address updateClientModule,
         address membershipModule,
@@ -209,7 +210,10 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
         return updateResult;
     }
 
+    // solhint-disable function-max-lines
     /// @inheritdoc ILightClient
+    // The external call is a delegatecall into this client's own immutable UpdateClient module.
+    // slither-disable-next-line reentrancy-no-eth
     function updateConsensusState(bytes calldata updateMsg)
         external
         notFrozen
@@ -270,6 +274,8 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
         }
         return updateResult;
     }
+
+    // solhint-enable function-max-lines
 
     /// @notice Checks whether a verified header advances, no-ops, or reveals misbehaviour.
     /// @dev Misbehaviour if the consensus state at the new height differs from the mapping,
@@ -335,6 +341,7 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
         _verifyQuorum(proof_, header.signedHeader.commit.commitSigs, snapshot);
     }
 
+    // solhint-disable-next-line function-max-lines
     function _verifyQuorum(
         ISpectreClientMsgs.BatchProof memory proof_,
         ISpectreTendermintMsgs.CommitSig[] memory commitSigs,
@@ -649,8 +656,10 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
     ///      rejects such modules; the check here keeps that success from ever being read as a verified proof.
     function _delegate(address target, bytes memory data) private returns (bytes memory) {
         _requireDeployed(target);
+        // solhint-disable-next-line avoid-low-level-calls
         (bool ok, bytes memory ret) = target.delegatecall(data);
         if (!ok) {
+            // solhint-disable-next-line no-inline-assembly
             assembly ("memory-safe") {
                 revert(add(ret, 0x20), mload(ret))
             }

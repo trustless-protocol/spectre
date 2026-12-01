@@ -48,7 +48,7 @@ func TestRestoreKey(t *testing.T) {
 		})
 	}
 
-	if keyWith != nil && keyWithout != nil && keyWith.D.Cmp(keyWithout.D) != 0 {
+	if keyWith != nil && keyWithout != nil && !keyWith.Equal(keyWithout) {
 		t.Fatal("keys with and without 0x prefix differ")
 	}
 }
@@ -68,7 +68,7 @@ func TestPublicKey(t *testing.T) {
 	}
 
 	wantPub := privKey.PublicKey
-	if pub.X.Cmp(wantPub.X) != 0 || pub.Y.Cmp(wantPub.Y) != 0 {
+	if !pub.Equal(&wantPub) {
 		t.Fatal("public key does not match expected value")
 	}
 

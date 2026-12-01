@@ -1,5 +1,10 @@
 set dotenv-load
 
+# Versions the lint and slither recipes require: .golangci.yml and .slither.config.json are tuned
+# against them. solhint is pinned by bun.lock.
+golangci_lint_version := "2.15.0"
+slither_version := "0.11.6"
+
 # Default task lists all available tasks
 default:
   just --list
@@ -108,7 +113,8 @@ lint:
 lint-solidity:
 	@echo "Linting the Solidity code..."
 	scripts/check-solidity-format.sh
-	bun solhint -w 0 '{scripts,contracts,test}/**/*.sol'
+	bun solhint -w 0 -c .solhint.json 'contracts/**/*.sol'
+	bun solhint -w 0 -c .solhint.test.json '{scripts,test}/**/*.sol'
 	natlint run --include 'contracts/**/*.sol'
 	scripts/solidity/check-contract-sizes.sh
 
@@ -116,7 +122,12 @@ lint-solidity:
 [group('lint')]
 lint-go:
 	@echo "Linting the Go code..."
+	@golangci-lint --version | grep -q "version {{golangci_lint_version}} " || { echo "golangci-lint {{golangci_lint_version}} is required: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v{{golangci_lint_version}}" >&2; exit 1; }
 	cd relayer && golangci-lint run
+	cd attestor/types && golangci-lint run
+	cd attestor/core && golangci-lint run
+	cd attestor/host && golangci-lint run
+	cd attestor/grpc && golangci-lint run
 	cd attestor/arbitrum && golangci-lint run
 	cd attestor/optimism && golangci-lint run
 	cd e2e/interchaintestv8 && golangci-lint run
@@ -310,4 +321,5 @@ clean-cargo:
 [group('security')]
 slither:
 	@echo "Running Slither static analysis..."
+	@slither --version | grep -qx "{{slither_version}}" || { echo "slither {{slither_version}} is required: pipx install slither-analyzer=={{slither_version}}" >&2; exit 1; }
 	slither . --config-file .slither.config.json

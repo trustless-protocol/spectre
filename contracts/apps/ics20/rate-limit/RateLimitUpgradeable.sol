@@ -37,6 +37,7 @@ abstract contract RateLimitUpgradeable is IRateLimitErrors, IRateLimit, AccessMa
 
     /// @notice The initializer for the RateLimit contract
     /// @param authority_ The address of the AccessManager contract
+    // solhint-disable-next-line func-name-mixedcase
     function __RateLimit_init(address authority_) internal onlyInitializing {
         __AccessManaged_init(authority_);
     }

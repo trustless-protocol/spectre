@@ -561,8 +561,8 @@ func TestCanonicalRPCDoesNotBlockDerivedCommit(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		close(release)
-		<-syncDone
-		<-commitDone
+		<-syncDone   //nolint:errcheck // only waits for the goroutine to return
+		<-commitDone //nolint:errcheck // only waits for the goroutine to return
 		t.Fatal("canonical RPC held the save lock")
 	}
 	if err := <-syncDone; err != nil {

@@ -28,9 +28,9 @@ func (d *statusDest) ClientActive(context.Context) (bool, string, error) {
 	return d.active, d.status, d.statusErr
 }
 
-// frozenRevert is what the EVM transaction handler returns for a receipt whose
+// errFrozenRevert is what the EVM transaction handler returns for a receipt whose
 // replay reverted with FrozenClientState().
-var frozenRevert = fmt.Errorf("tx 0xabc reverted with FrozenClientState (status=0, gasUsed=1): %w", services.ErrClientNotActive)
+var errFrozenRevert = fmt.Errorf("tx 0xabc reverted with FrozenClientState (status=0, gasUsed=1): %w", services.ErrClientNotActive)
 
 func threePackets() []chain.Event {
 	return []chain.Event{
@@ -45,7 +45,7 @@ func TestClientHold(t *testing.T) {
 	// isolated and every packet dropped one transaction at a time. It must hold
 	// the whole batch instead, without a single extra transaction.
 	t.Run("frozen revert holds every packet instead of dropping", func(t *testing.T) {
-		dst := &mockDest{relayErr: frozenRevert}
+		dst := &mockDest{relayErr: errFrozenRevert}
 		m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
 		var rq []int
@@ -131,7 +131,7 @@ func TestClientHold(t *testing.T) {
 	// The client update is what a frozen client refuses first on a path that is
 	// not folding. That must arm the hold too, not read as a source failure.
 	t.Run("refused client update holds", func(t *testing.T) {
-		dst := &mockDest{updateErr: fmt.Errorf("evm: submit client update: %w", frozenRevert)}
+		dst := &mockDest{updateErr: fmt.Errorf("evm: submit client update: %w", errFrozenRevert)}
 		src := &mockSource{latest: 100}
 		m := NewModule("cosmos->eth", "client-0", src, dst, &mockBuilder{})
 
@@ -150,7 +150,7 @@ func TestClientHold(t *testing.T) {
 	// The packet path's client update, refused without a selector: the status
 	// fallback holds it, and the next batch spends no further update.
 	t.Run("refused client update without selector holds", func(t *testing.T) {
-		dst := &statusDest{mockDest: mockDest{updateErr: bareRevert}, status: "Frozen"}
+		dst := &statusDest{mockDest: mockDest{updateErr: errBareRevert}, status: "Frozen"}
 		b := &mockBuilder{}
 		m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, b)
 
@@ -170,7 +170,7 @@ func TestClientHold(t *testing.T) {
 	// The fallback only changes the frozen case: a permanent update failure on an
 	// active client keeps its previous handling.
 	t.Run("refused client update on an active client is not held", func(t *testing.T) {
-		dst := &statusDest{mockDest: mockDest{updateErr: bareRevert}, active: true, status: "Active"}
+		dst := &statusDest{mockDest: mockDest{updateErr: errBareRevert}, active: true, status: "Active"}
 		m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
 		m.handleBatch(context.Background(), threePackets())
@@ -263,7 +263,7 @@ func (d *freezingIsolationDest) RelayPackets(_ context.Context, packets []chain.
 		return 0, chain.Permanent(errors.New("poison reverted the batch"))
 	}
 	if d.frozen {
-		return 0, frozenRevert
+		return 0, errFrozenRevert
 	}
 	d.relayed = append(d.relayed, packets...)
 	d.frozen = true
@@ -275,7 +275,7 @@ func (d *freezingIsolationDest) RelayPackets(_ context.Context, packets []chain.
 type frozenUpdateDest struct {
 	mockDest
 	updateCalls atomic.Int32
-	// updateErr overrides the refusal; nil means the recognised frozenRevert.
+	// updateErr overrides the refusal; nil means the recognised errFrozenRevert.
 	updateErr error
 }
 
@@ -284,7 +284,7 @@ func (d *frozenUpdateDest) UpdateClient(context.Context, string, chain.ClientUpd
 	if d.updateErr != nil {
 		return d.updateErr
 	}
-	return fmt.Errorf("evm: submit client update: %w", frozenRevert)
+	return fmt.Errorf("evm: submit client update: %w", errFrozenRevert)
 }
 
 // selectorlessFrozenDest refuses updates the way a frozen client does through an
@@ -298,9 +298,9 @@ func (d *selectorlessFrozenDest) ClientActive(context.Context) (bool, string, er
 	return false, "Frozen", nil
 }
 
-// bareRevert is what the EVM handler returns when the replay carried no revert
+// errBareRevert is what the EVM handler returns when the replay carried no revert
 // data to match a selector against.
-var bareRevert = fmt.Errorf("evm: submit client update: tx 0xabc reverted (status=0, gasUsed=1): %w",
+var errBareRevert = fmt.Errorf("evm: submit client update: tx 0xabc reverted (status=0, gasUsed=1): %w",
 	services.ErrPermanentRelayFailure)
 
 func (d *frozenUpdateDest) ClientExpiresAt(context.Context, string) (time.Time, time.Duration, error) {
@@ -344,7 +344,7 @@ func TestClientHoldArmedByBackgroundUpdates(t *testing.T) {
 		m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, &mockDest{}, &mockBuilder{},
 			WithPeriodicUpdate(time.Millisecond, 0, func(context.Context) error {
 				calls.Add(1)
-				return fmt.Errorf("[RefreshCosmosClient] send tx (hop 0): %w", frozenRevert)
+				return fmt.Errorf("[RefreshCosmosClient] send tx (hop 0): %w", errFrozenRevert)
 			}),
 		)
 
@@ -367,7 +367,7 @@ func TestClientHoldArmedByBackgroundUpdates(t *testing.T) {
 	// fallback: one refused submission, then held.
 	t.Run("refresh, revert without selector", func(t *testing.T) {
 		withFastRefreshTick(t)
-		dst := &selectorlessFrozenDest{frozenUpdateDest{updateErr: bareRevert}}
+		dst := &selectorlessFrozenDest{frozenUpdateDest{updateErr: errBareRevert}}
 		m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -391,7 +391,7 @@ func TestClientHoldArmedByBackgroundUpdates(t *testing.T) {
 		m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{},
 			WithPeriodicUpdate(time.Millisecond, 0, func(context.Context) error {
 				calls.Add(1)
-				return fmt.Errorf("[RefreshCosmosClient] send tx (hop 0): %w", bareRevert)
+				return fmt.Errorf("[RefreshCosmosClient] send tx (hop 0): %w", errBareRevert)
 			}),
 		)
 
@@ -419,10 +419,10 @@ func TestClientHoldArmedByBackgroundUpdates(t *testing.T) {
 	})
 }
 
-// sdkSimulationRejection is what a folded Cosmos/L2 batch returns on a frozen
+// errSDKSimulationRejection is what a folded Cosmos/L2 batch returns on a frozen
 // client: the SDK re-wraps the Simulate handler's client/29 as sdk/6, so the
 // error is neither the sentinel nor permanent (PR #536 review).
-var sdkSimulationRejection = fmt.Errorf("[SendCosmosTx] simulation failed; refusing to split atomic batch: %w",
+var errSDKSimulationRejection = fmt.Errorf("[SendCosmosTx] simulation failed; refusing to split atomic batch: %w",
 	&services.CosmosTxFailure{
 		Stage: services.CosmosStageSimulation, Code: 6, Codespace: "sdk",
 		Log: "rpc error: code = Unknown desc = 08-wasm-0 is Frozen: client state is not active: unknown request",
@@ -444,7 +444,7 @@ func (d *foldingStatusDest) ClientActive(context.Context) (bool, string, error) 
 
 func TestClientHoldOnSimulationRejection(t *testing.T) {
 	t.Run("folded batch on a frozen client is held", func(t *testing.T) {
-		dst := &foldingStatusDest{foldingMockDest: foldingMockDest{enabled: true, foldErr: sdkSimulationRejection}, status: "Frozen"}
+		dst := &foldingStatusDest{foldingMockDest: foldingMockDest{enabled: true, foldErr: errSDKSimulationRejection}, status: "Frozen"}
 		b := &mockBuilder{}
 		m := NewModule("eth->cosmos", "08-wasm-0", &mockSource{latest: 100}, dst, b)
 
@@ -463,7 +463,7 @@ func TestClientHoldOnSimulationRejection(t *testing.T) {
 	})
 
 	t.Run("unfolded batch on a frozen client is held", func(t *testing.T) {
-		dst := &statusDest{mockDest: mockDest{relayErr: sdkSimulationRejection}, status: "Frozen"}
+		dst := &statusDest{mockDest: mockDest{relayErr: errSDKSimulationRejection}, status: "Frozen"}
 		m := NewModule("eth->cosmos", "08-wasm-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
 		if rq := m.handleBatch(context.Background(), threePackets()); len(rq) != 3 || m.clientHold.Load() == nil {
@@ -479,7 +479,7 @@ func TestClientHoldOnSimulationRejection(t *testing.T) {
 	// client's: no hold. Where it goes from there is
 	// TestFoldedRefusalIsAttributed.
 	t.Run("active client is not held", func(t *testing.T) {
-		dst := &foldingStatusDest{foldingMockDest: foldingMockDest{enabled: true, foldErr: sdkSimulationRejection}, active: true, status: "Active"}
+		dst := &foldingStatusDest{foldingMockDest: foldingMockDest{enabled: true, foldErr: errSDKSimulationRejection}, active: true, status: "Active"}
 		m := NewModule("eth->cosmos", "08-wasm-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
 		m.handleBatch(context.Background(), threePackets())
@@ -501,11 +501,11 @@ func TestClientHoldOnSimulationRejection(t *testing.T) {
 	})
 }
 
-// poisonSimulationRejection is a folded Cosmos batch refused by Simulate because
+// errPoisonSimulationRejection is a folded Cosmos batch refused by Simulate because
 // one of its packets names a destination port the chain has no route for. Any
 // app can send such a packet through the real client (#606 P1-4). The SDK
 // reports it as sdk/6 like every Simulate refusal, so it names no message.
-var poisonSimulationRejection = fmt.Errorf("[SendCosmosTx] simulation failed; refusing to split atomic batch: %w",
+var errPoisonSimulationRejection = fmt.Errorf("[SendCosmosTx] simulation failed; refusing to split atomic batch: %w",
 	&services.CosmosTxFailure{
 		Stage: services.CosmosStageSimulation, Code: 6, Codespace: "sdk",
 		Log: "rpc error: code = Unknown desc = recovered: no route for not-a-port: panic: unknown request",
@@ -538,7 +538,7 @@ func (d *transientPoisonFoldingDest) RelayPackets(ctx context.Context, packets [
 func TestFoldedRefusalIsAttributed(t *testing.T) {
 	activeFolding := func() foldingStatusDest {
 		return foldingStatusDest{
-			foldingMockDest: foldingMockDest{enabled: true, foldErr: poisonSimulationRejection},
+			foldingMockDest: foldingMockDest{enabled: true, foldErr: errPoisonSimulationRejection},
 			active:          true, status: "Active",
 		}
 	}
@@ -633,7 +633,7 @@ func TestFoldedRefusalIsAttributed(t *testing.T) {
 	// A packets-only send never returns a Simulate refusal: the transaction
 	// handler splits a refused batch itself. The rule is for folded sends only.
 	t.Run("no folded update, no attribution", func(t *testing.T) {
-		dst := &statusDest{mockDest: mockDest{relayErr: poisonSimulationRejection}, active: true, status: "Active"}
+		dst := &statusDest{mockDest: mockDest{relayErr: errPoisonSimulationRejection}, active: true, status: "Active"}
 		m := NewModule("eth->cosmos", "08-wasm-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
 		if rq := m.handleBatch(context.Background(), threePackets()); len(rq) != 3 {
@@ -653,11 +653,11 @@ func relayedSeqs(packets []chain.RelayPacket) string {
 	return strings.Join(seqs, ",")
 }
 
-// forgedFrozenRevert is what the EVM pre-flight returns when a message reverts
+// errForgedFrozenRevert is what the EVM pre-flight returns when a message reverts
 // with the FrozenClientState() selector. The selector is four bytes any contract
 // can revert with: here an ERC20 whose transfer reverts with it, reached by the
 // refund of an acknowledgement or a timeout (#606 P1-1).
-var forgedFrozenRevert = fmt.Errorf("multicall would revert with FrozenClientState at block 12; not broadcast: %w",
+var errForgedFrozenRevert = fmt.Errorf("multicall would revert with FrozenClientState at block 12; not broadcast: %w",
 	services.ErrClientNotActive)
 
 // sentinelPoisonDest is an EVM destination with an Active client on which one
@@ -672,7 +672,7 @@ func (d *sentinelPoisonDest) RelayPackets(_ context.Context, packets []chain.Rel
 	d.relayCalls++
 	for _, p := range packets {
 		if string(p.Packet) == d.poison {
-			return 0, forgedFrozenRevert
+			return 0, errForgedFrozenRevert
 		}
 	}
 	d.relayed = append(d.relayed, packets...)
@@ -692,7 +692,7 @@ func (d *foldingSentinelPoisonDest) RelayWithUpdate(_ context.Context, _ string,
 	d.foldCalls++
 	for _, p := range packets {
 		if string(p.Packet) == d.poison {
-			return forgedFrozenRevert
+			return errForgedFrozenRevert
 		}
 	}
 	d.updates = append(d.updates, update)
@@ -710,7 +710,7 @@ type freezingSentinelPoisonDest struct {
 func (d *freezingSentinelPoisonDest) RelayPackets(ctx context.Context, packets []chain.RelayPacket) (int, error) {
 	if !d.active {
 		d.relayCalls++
-		return 0, frozenRevert
+		return 0, errFrozenRevert
 	}
 	n, err := d.sentinelPoisonDest.RelayPackets(ctx, packets)
 	if err == nil {
@@ -862,7 +862,7 @@ func TestClientRefusalIsCheckedAgainstClientStatus(t *testing.T) {
 	// The same check guards the client-update holds, in handleBatch and in the
 	// loops beside it.
 	t.Run("refused client update on an active client is not held", func(t *testing.T) {
-		dst := &statusDest{mockDest: mockDest{updateErr: fmt.Errorf("evm: submit client update: %w", frozenRevert)},
+		dst := &statusDest{mockDest: mockDest{updateErr: fmt.Errorf("evm: submit client update: %w", errFrozenRevert)},
 			active: true, status: "Active"}
 		m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{})
 
@@ -872,7 +872,7 @@ func TestClientRefusalIsCheckedAgainstClientStatus(t *testing.T) {
 			t.Fatalf("want all 3 re-queued and no hold, got rq=%v held=%v", rq, m.clientHold.Load() != nil)
 		}
 		var held bool
-		captureLog(func() { held = m.armClientHoldFrom(context.Background(), frozenRevert) })
+		captureLog(func() { held = m.armClientHoldFrom(context.Background(), errFrozenRevert) })
 		if held || m.clientHold.Load() != nil {
 			t.Fatal("the refresh and periodic loops must not hold an Active client")
 		}

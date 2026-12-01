@@ -403,13 +403,7 @@ func cloneCosmosSDKMsgWithSigner(msg any, signer string, index int) (sdk.Msg, er
 		}
 		return nil, fmt.Errorf("message cloned to nil")
 	}
-	sdkMsg, ok := clonedProto.(sdk.Msg)
-	if !ok {
-		if index >= 0 {
-			return nil, fmt.Errorf("message %d does not implement sdk.Msg interface", index)
-		}
-		return nil, fmt.Errorf("message does not implement sdk.Msg interface")
-	}
+	sdkMsg := clonedProto
 	fillEmptyCosmosSigner(sdkMsg, signer)
 	return sdkMsg, nil
 }

@@ -362,7 +362,7 @@ func run(logger *zap.Logger, cmd *cobra.Command) error {
 
 func main() {
 	zLogger, _ := zap.NewProduction(zap.AddStacktrace(zap.DPanicLevel))
-	defer zLogger.Sync()
+	defer func() { _ = zLogger.Sync() }()
 
 	rootCmd := &cobra.Command{
 		Use:   "attestor",

@@ -3,8 +3,6 @@ pragma solidity ^0.8.28;
 
 // solhint-disable gas-struct-packing
 
-import { IICS02ClientMsgs } from "contracts/core/messages/IICS02ClientMsgs.sol";
-
 /// @title Router Messages
 /// @notice This interface defines the structure of messages used in the ICS26Router contract.
 interface IICS26RouterMsgs {

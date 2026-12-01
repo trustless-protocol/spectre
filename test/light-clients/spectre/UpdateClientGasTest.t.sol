@@ -235,7 +235,7 @@ contract UpdateClientGasTest is Test {
         uint128 newTimestamp,
         bytes32 appHash,
         ISpectreTendermintMsgs.ValidatorSet memory currentValSet,
-        ISpectreTendermintMsgs.ValidatorSet memory trustedNextValSet,
+        ISpectreTendermintMsgs.ValidatorSet memory,
         uint16 activeCount
     )
         internal
@@ -337,7 +337,7 @@ contract UpdateClientGasTest is Test {
     }
 
     function _buildMsg(
-        ISpectreTendermintMsgs.ClientState memory cs,
+        ISpectreTendermintMsgs.ClientState memory,
         ISpectreTendermintMsgs.ConsensusState memory trustedCS,
         ISpectreTendermintMsgs.Header memory header,
         ISpectreTendermintMsgs.ValidatorSet memory vs,

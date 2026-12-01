@@ -220,7 +220,7 @@ func runSubscribeWithCosmosState(t *testing.T, router ethcommon.Address, state *
 	}
 	time.Sleep(100 * time.Millisecond) // let that iteration finish
 	cancel()
-	<-done
+	<-done //nolint:errcheck // only waits for the goroutine to return
 
 	total := 0
 	for {

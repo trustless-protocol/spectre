@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"google.golang.org/grpc"
-	googlegrpc "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
@@ -249,16 +248,16 @@ func (s *contractAttestorServer) VerifyStateRoot(_ context.Context, request *att
 func newGeneratedContractClient(t *testing.T, server *contractAttestorServer) *Client {
 	t.Helper()
 	listener := bufconn.Listen(1 << 20)
-	grpcServer := googlegrpc.NewServer()
+	grpcServer := grpc.NewServer()
 	attestorpb.RegisterAttestorServiceServer(grpcServer, server)
 	go func() { _ = grpcServer.Serve(listener) }()
 	t.Cleanup(grpcServer.Stop)
-	connection, err := googlegrpc.NewClient(
+	connection, err := grpc.NewClient(
 		"passthrough:///attestor-contract",
-		googlegrpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			return listener.DialContext(ctx)
 		}),
-		googlegrpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
 	)
 	if err != nil {
 		t.Fatalf("grpc.NewClient: %v", err)

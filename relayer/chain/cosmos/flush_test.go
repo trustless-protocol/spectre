@@ -21,7 +21,6 @@ import (
 	"testing"
 
 	abci "github.com/cometbft/cometbft/abci/types"
-	abcitypes "github.com/cometbft/cometbft/abci/types"
 	cmtbytes "github.com/cometbft/cometbft/libs/bytes"
 	cmtjson "github.com/cometbft/cometbft/libs/json"
 	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
@@ -41,12 +40,12 @@ func commitmentFor(packet channeltypesv2.Packet) flushCommitment {
 	return flushCommitment{sequence: packet.Sequence, data: channeltypesv2.CommitPacket(packet)}
 }
 
-func encodedSendAttributes(packet channeltypesv2.Packet) []abcitypes.EventAttribute {
+func encodedSendAttributes(packet channeltypesv2.Packet) []abci.EventAttribute {
 	raw, err := proto.Marshal(&packet)
 	if err != nil {
 		panic(err)
 	}
-	return []abcitypes.EventAttribute{
+	return []abci.EventAttribute{
 		{Key: "packet_source_client", Value: packet.SourceClient},
 		{Key: "packet_sequence", Value: "7"},
 		{Key: "encoded_packet_hex", Value: hex.EncodeToString(raw)},
@@ -83,11 +82,11 @@ func TestPacketFromSendEvent(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name       string
-			attributes []abcitypes.EventAttribute
+			attributes []abci.EventAttribute
 		}{
-			{"no encoded attribute", []abcitypes.EventAttribute{{Key: "packet_sequence", Value: "7"}}},
-			{"not hex", []abcitypes.EventAttribute{{Key: "encoded_packet_hex", Value: "zzzz"}}},
-			{"hex but not a packet", []abcitypes.EventAttribute{{Key: "encoded_packet_hex", Value: "ffffffff"}}},
+			{"no encoded attribute", []abci.EventAttribute{{Key: "packet_sequence", Value: "7"}}},
+			{"not hex", []abci.EventAttribute{{Key: "encoded_packet_hex", Value: "zzzz"}}},
+			{"hex but not a packet", []abci.EventAttribute{{Key: "encoded_packet_hex", Value: "ffffffff"}}},
 			{"no attributes at all", nil},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -139,7 +138,7 @@ func TestCommitmentQueryClientID_FlushQueriesTheLocalSourceClient(t *testing.T) 
 // transaction's, unfiltered. A transaction carrying several sends must not
 // answer a request for sequence N with the first send it happens to contain.
 func TestMatchSendEvent_ForSequencePicksTheMatchingEvent(t *testing.T) {
-	events := []abcitypes.Event{
+	events := []abci.Event{
 		{Type: "send_packet", Attributes: encodedSendAttributes(channeltypesv2.Packet{
 			Sequence: 41, SourceClient: "08-wasm-7", DestinationClient: "eth-side-id",
 		})},
@@ -169,7 +168,7 @@ func TestMatchSendEvent_ForSequencePicksTheMatchingEvent(t *testing.T) {
 // the wrong client's send relays the wrong packet to the wrong destination and
 // leaves the sequence that was actually asked about outstanding.
 func TestMatchSendEvent_ForSequenceRejectsAnotherClientsSameSequence(t *testing.T) {
-	events := []abcitypes.Event{
+	events := []abci.Event{
 		{Type: "send_packet", Attributes: encodedSendAttributes(channeltypesv2.Packet{
 			Sequence: 42, SourceClient: "08-wasm-OTHER", DestinationClient: "other-destination",
 		})},
