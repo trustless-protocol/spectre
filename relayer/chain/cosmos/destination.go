@@ -83,10 +83,33 @@ func (d *Destination) UpdateClient(ctx context.Context, clientID string, update 
 	if err != nil {
 		return fmt.Errorf("cosmos dest: eth client state: %w", err)
 	}
+	// The client verifies a header only against its latest slot, so an update
+	// built on a slot it has since left is refused. Say so before the catch-up
+	// wait and without sending: sent anyway, a lone update whose Simulate fails is
+	// broadcast on fallback gas, and pays to hear the refusal again wherever
+	// CheckTx does not run the update (#613 9.3).
+	trusted, known, err := beaconUpdateTrustedSlot(update.Payloads)
+	if err != nil {
+		return err
+	}
+	if known && ethClientState.LatestSlot > trusted {
+		return fmt.Errorf("cosmos dest: beacon update (exec block %d) was built on slot %d, but the client is "+
+			"already at slot %d; not sent: %w", update.Height, trusted, ethClientState.LatestSlot, services.ErrClientAdvanced)
+	}
 	if err := d.worker.WaitForCosmosCatchUp(ctx, d.cosmos, ethClientState, sigSlot); err != nil {
 		return fmt.Errorf("cosmos dest: wait for chain catch-up: %w", err)
 	}
 	if err := d.worker.TxHandler.SendCosmosTxBatch(ctx, d.cosmos, msgs); err != nil {
+		// Another update landed between the read above and this send: another
+		// relayer's, or this relayer's own Cosmos timeout scanner's, which updates
+		// the client outside the relay module's lock. Not a refusal: the next pass
+		// rebuilds from the client's new slot. The cause stays in the text only,
+		// because a DeliverTx failure carries ErrPermanentRelayFailure, and that
+		// would hold the direction.
+		if trusted, latest, ok := overtakenBeaconUpdate(err); ok {
+			return fmt.Errorf("cosmos dest: beacon update (exec block %d) was built on slot %d, but the client "+
+				"is already at slot %d (%v): %w", update.Height, trusted, latest, err, services.ErrClientAdvanced)
+		}
 		return fmt.Errorf("cosmos dest: submit beacon update (exec block %d): %w", update.Height, err)
 	}
 	return nil

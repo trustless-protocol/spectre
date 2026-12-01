@@ -409,6 +409,95 @@ func TestPreflightTrustsNonMonotonicHeightOnlyForALoneUpdate(t *testing.T) {
 	})
 }
 
+// #613 9.3: a lone client update can also lose the race after its pre-flight,
+// when another relayer's update is mined first. The mined revert is read like
+// the pre-flight's: for a lone update only, known by the call the transaction
+// made, because the receipt path sees nothing else.
+func TestIsLoneClientUpdateCall(t *testing.T) {
+	overtaken := revertDataHex("NonMonotonicHeightUpdate(uint64,uint64)") + strings.Repeat("00", 31) + "64" + strings.Repeat("00", 31) + "5a"
+
+	// The selectors are written out by hand; what SendEthTx sends is the
+	// reference, so a renamed method or a changed parameter list fails here.
+	t.Run("every call that sends an update alone", func(t *testing.T) {
+		for _, tc := range clientUpdateCases(t) {
+			node := rpcmock.NewEVMNode(t)
+			_, input, _, ok, err := ethCallInput(tc.endpoint(t, node), "client-0", tc.msg)
+			if err != nil || !ok {
+				t.Fatalf("%s: ok=%v err=%v", tc.name, ok, err)
+			}
+			if !isLoneClientUpdateCall(input) {
+				t.Fatalf("%s: calldata %x is not read as a lone client update", tc.name, input[:4])
+			}
+		}
+	})
+
+	t.Run("no other call", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		_, recv, _, _, err := ethCallInput(testEndpoint(t, node), "client-0", recvPacketMsg())
+		if err != nil {
+			t.Fatalf("recvPacket input: %v", err)
+		}
+		for name, data := range map[string][]byte{
+			"recvPacket": recv,
+			"multicall":  common.FromHex(routerSelector(t, "multicall")),
+			"short":      {0x01, 0x02},
+			"empty":      nil,
+		} {
+			if isLoneClientUpdateCall(data) {
+				t.Errorf("%s is read as a lone client update", name)
+			}
+		}
+	})
+
+	for _, tc := range clientUpdateCases(t) {
+		t.Run("mined "+tc.name, func(t *testing.T) {
+			node := rpcmock.NewEVMNode(t)
+			node.SetBlockNumber(50)
+			node.MineEverything(rpcmock.RawReceipt{Status: 0, GasUsed: 900_000, BlockNumber: 51})
+			node.FailCallAtWith(51, 3, 3, "execution reverted", overtaken)
+			h, _ := testHandler(t)
+
+			err := h.SendEthTx(testCtx(t), tc.endpoint(t, node), "client-0", tc.msg)
+			if !errors.Is(err, services.ErrClientAdvanced) || errors.Is(err, services.ErrPermanentRelayFailure) {
+				t.Fatalf("err = %v, want ErrClientAdvanced and not a permanent failure", err)
+			}
+			if !strings.Contains(err.Error(), "NonMonotonicHeightUpdate") {
+				t.Fatalf("err = %v, want it to name NonMonotonicHeightUpdate", err)
+			}
+			if sent := node.SentRawTxs(); len(sent) != 1 {
+				t.Fatalf("broadcast %d transaction(s), want 1: the pre-flight passed before the race was lost", len(sent))
+			}
+		})
+	}
+
+	t.Run("mined multicall", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		node.SetBlockNumber(50)
+		node.MineEverything(rpcmock.RawReceipt{Status: 0, GasUsed: 900_000, BlockNumber: 51})
+		node.FailCallAtWith(51, 3, 3, "execution reverted", overtaken)
+		h, _ := testHandler(t)
+
+		err := h.SendEthTxBatch(testCtx(t), routerManagedEndpoint(t, node), "client-0",
+			[]any{clientUpdateMsg(services.ApplicationUpdate), recvPacketMsg()})
+		if !errors.Is(err, services.ErrPermanentRelayFailure) || errors.Is(err, services.ErrClientAdvanced) {
+			t.Fatalf("err = %v, want a permanent failure: a multicall carries packets", err)
+		}
+	})
+
+	t.Run("mined lone packet", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		node.SetBlockNumber(50)
+		node.MineEverything(rpcmock.RawReceipt{Status: 0, GasUsed: 300_000, BlockNumber: 51})
+		node.FailCallAtWith(51, 3, 3, "execution reverted", overtaken)
+		h, _ := testHandler(t)
+
+		err := h.SendEthTx(testCtx(t), testEndpoint(t, node), "client-0", recvPacketMsg())
+		if !errors.Is(err, services.ErrPermanentRelayFailure) || errors.Is(err, services.ErrClientAdvanced) {
+			t.Fatalf("err = %v, want a permanent failure: a packet's selector is not trusted", err)
+		}
+	})
+}
+
 // A direct light-client call is still not simulated.
 func TestEthCallInputLeavesOutDirectLightClientCalls(t *testing.T) {
 	node := rpcmock.NewEVMNode(t)

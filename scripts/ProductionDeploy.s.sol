@@ -47,6 +47,7 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         address governance = vm.envAddress("GOVERNANCE_ADMIN");
         address upgrader = vm.envAddress("UPGRADER_ACCOUNT");
         address relayer = vm.envAddress("RELAYER_ACCOUNT");
+        address relayer2 = ProductionConfigLib.optionalAddressEnv("RELAYER_ACCOUNT_2");
         address pauser1 = vm.envAddress("PAUSER_1");
         address pauser2 = vm.envAddress("PAUSER_2");
         address unpauser = vm.envAddress("UNPAUSER_ACCOUNT");
@@ -93,7 +94,17 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         // none is left to be rediscovered at deploy time. One exception: the upgrade guardian
         // may be a pauser, as both only stop things (ProductionConfigLib.principalList).
         address[] memory principals = ProductionConfigLib.principalList(
-            bootstrap, governance, upgrader, relayer, pauser1, pauser2, unpauser, watcher, rateLimiter, upgradeGuardian
+            bootstrap,
+            governance,
+            upgrader,
+            relayer,
+            relayer2,
+            pauser1,
+            pauser2,
+            unpauser,
+            watcher,
+            rateLimiter,
+            upgradeGuardian
         );
         ProductionConfigLib.requireDistinct(principals, "role separation failure");
         _validateLaunchConfig(launch);
@@ -167,6 +178,12 @@ contract ProductionDeploy is Script, ISpectreTendermintMsgs, DeployAccessManager
         );
 
         accessManager.grantRole(IBCRolesLib.RELAYER_ROLE, relayer, 0);
+        // #613 9.3, optional: a second operator's relayer. Only RELAYER_ROLE can complete an acknowledgement or a
+        // timeout here, so with one operator a refund waits for that operator. Granted later, it waits for the
+        // governance timelock instead.
+        if (relayer2 != address(0)) {
+            accessManager.grantRole(IBCRolesLib.RELAYER_ROLE, relayer2, 0);
+        }
         accessManager.grantRole(IBCRolesLib.PAUSER_ROLE, pauser1, 0);
         accessManager.grantRole(IBCRolesLib.PAUSER_ROLE, pauser2, 0);
         accessManager.grantRole(IBCRolesLib.UNPAUSER_ROLE, unpauser, delay);
