@@ -308,7 +308,8 @@ func (s *EthCosmosTestSuite) SetupSuite(ctx context.Context, proofType types.Sup
 		// PoW mode created the mock client manually, so it also has to register the
 		// counterparty manually. PoS mode runs `relayer create-clients`, which already
 		// broadcasts MsgRegisterCounterparty itself — a second call here would fail with
-		// "cannot register counterparty once it is already set".
+		// "cannot register counterparty once it is already set". The creator is deleted
+		// in the same transaction, as create-clients-cosmos does (#613 11.1).
 		s.Require().True(s.Run("Register counterparty on Cosmos chain", func() {
 			merklePathPrefix := [][]byte{[]byte("")}
 			_, err := s.BroadcastMessages(ctx, simd, s.SimdRelayerSubmitter, 200_000, &clienttypesv2.MsgRegisterCounterparty{
@@ -316,10 +317,21 @@ func (s *EthCosmosTestSuite) SetupSuite(ctx context.Context, proofType types.Sup
 				CounterpartyMerklePrefix: merklePathPrefix,
 				CounterpartyClientId:     testvalues.CustomClientID,
 				Signer:                   s.SimdRelayerSubmitter.FormattedAddress(),
-			})
+			}, clienttypes.NewMsgDeleteClientCreator(testvalues.FirstWasmClientID, s.SimdRelayerSubmitter.FormattedAddress()))
 			s.Require().NoError(err)
 		}))
 	}
+
+	// No key may keep the creator role: it can change allowed_relayers and so refuse
+	// every relayer's client update (#613 11.1). ibc-go answers an empty creator once
+	// it is deleted.
+	s.Require().True(s.Run("Client creator is deleted on Cosmos", func() {
+		resp, err := e2esuite.GRPCQuery[clienttypes.QueryClientCreatorResponse](ctx, simd, &clienttypes.QueryClientCreatorRequest{
+			ClientId: testvalues.FirstWasmClientID,
+		})
+		s.Require().NoError(err)
+		s.Require().Empty(resp.Creator)
+	}))
 
 	// Regenerate config with the SpectreClient address so the relay loop can use it
 	var relayerProcess *os.Process

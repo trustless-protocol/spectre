@@ -8,7 +8,8 @@
 #
 #   1. creates an 07-tendermint client of a counterparty that does not exist (the
 #      client and consensus state come from relayer/membershipfixture client-json);
-#   2. registers a counterparty for it (IBC v2), the step that lets packets be sent;
+#   2. registers a counterparty for it (IBC v2), the step that lets packets be sent,
+#      and deletes its client creator, as create-clients-cosmos does (#613 11.1);
 #   3. sends PACKETS IBC v2 transfers through it, so the ibc store holds real packet
 #      commitments, none of them received or acknowledged;
 #   4. runs relayer/membershipfixture capture, which proves the commitment of packet
@@ -145,6 +146,7 @@ print(response["txhash"])
 "$work/membershipfixture" client-json "$work"
 send_tx ibc client create "$work/client_state.json" "$work/consensus_state.json"
 send_tx ibc client add-counterparty "$CLIENT_ID" 08-wasm-0 aWJj ""
+send_tx ibc client delete-client-creator "$CLIENT_ID"
 for _ in $(seq 1 "$PACKETS"); do
     # IBC v2 timeouts are in seconds; the CLI's default relative timeout is in nanoseconds
     send_tx ibc-transfer transfer transfer "$CLIENT_ID" "$RECEIVER" 1000stake \
