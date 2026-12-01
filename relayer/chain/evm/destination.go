@@ -198,6 +198,18 @@ func (d *Destination) ClientActive(ctx context.Context) (bool, string, error) {
 	return status == "Active", status, nil
 }
 
+// RecvPaused reports whether the ICS26Router is paused, which refuses every
+// receive and nothing else this destination sends.
+var _ chain.RecvPauseChecker = (*Destination)(nil)
+
+func (d *Destination) RecvPaused(ctx context.Context) (bool, error) {
+	paused, err := services.RouterPaused(ctx, d.evm)
+	if err != nil {
+		return false, fmt.Errorf("evm: router paused: %w", err)
+	}
+	return paused, nil
+}
+
 // ClientExpiresAt returns when the SpectreClient-of-Cosmos on this chain expires
 // (trusted consensus timestamp + trusting period), so the RelayModule refresh
 // routine can advance the client before it lapses.

@@ -63,7 +63,7 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 	// Get chain configuration from environment
 	chainID := os.Getenv("COSMOS_CHAIN_ID")
 	if chainID == "" {
-		return "", fmt.Errorf("COSMOS_CHAIN_ID environment variable is required in .env file")
+		return "", fmt.Errorf("COSMOS_CHAIN_ID environment variable is required (a .env file is read only with --env-file)")
 	}
 
 	// Get gas and fee configuration

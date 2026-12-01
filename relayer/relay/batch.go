@@ -198,11 +198,33 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 	}
 	m.noteSourceHealthy()
 
+	// A paused destination router refuses receives and nothing else, so only the
+	// receives wait: re-queued unproven, still tracked for the timeout scanner,
+	// while the acknowledgements and timeouts go on (pause_hold.go). The router is
+	// asked for a batch that has a receive to send, and for any batch while the
+	// hold is armed: only a read lifts it, and by the unpause the held receives
+	// may all have timed out and settled, leaving no receive to ask for.
+	hasRecv := false
+	for i, e := range events {
+		if e.Type == chain.SendPacket && !trackFailed[i] && !skippedSettled[i] {
+			hasRecv = true
+			break
+		}
+	}
+	recvHeld := false
+	if hasRecv || m.recvPaused {
+		recvHeld = m.recvsHeldByPause(ctx)
+	}
+
 	var stalled []waiting // still-waiting packets, with how long each has waited
 	provable := make([]chain.Event, 0, len(events))
 	provableIdx := make([]int, 0, len(events)) // original index behind provable[j]
 	for i, e := range events {
 		if trackFailed[i] || skippedSettled[i] {
+			continue
+		}
+		if recvHeld && e.Type == chain.SendPacket {
+			requeue = append(requeue, i) // the destination router is paused: no proof, no update for it
 			continue
 		}
 		if e.Height > relayable {
@@ -506,6 +528,19 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		}
 		return append(requeue, relayedIdx...), true
 	}
+	// The router refused with EnforcedPause(). If it reads paused, keep every
+	// packet: the receives wait for the unpause, and the next pass relays the
+	// acknowledgements and timeouts without them. Otherwise the four bytes came
+	// from elsewhere -- a paused token in a refund -- and err comes back permanent
+	// for the isolation below (pause_hold.go).
+	var pauseHeld bool
+	pauseHeld, err = m.attributeRouterPause(ctx, err, packets)
+	if pauseHeld {
+		if foldPlan != nil {
+			foldPlan.release()
+		}
+		return append(requeue, relayedIdx...), false
+	}
 	// The client refused, not the packets: hold the direction and keep them all.
 	// Checked before the permanent/transient split, because neither ending is
 	// right -- a drop loses the packets, and a plain re-queue retries every flush
@@ -583,6 +618,14 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		}
 		m.noteClientInactive(status, err)
 		return append(requeue, relayedIdx...), true
+	}
+	// The same for a paused router: a receive is not dropped on a revert whose
+	// EnforcedPause() was lost on the way while the router reads paused.
+	if m.heldOnPausedRouter(ctx, packets, err) {
+		if foldPlan != nil {
+			foldPlan.release()
+		}
+		return append(requeue, relayedIdx...), false
 	}
 	// A folded transaction carried the client update AND the packets, so a
 	// deterministic rejection of it does not say which of the two the chain
@@ -867,9 +910,21 @@ func (m *Module) relayIsolated(ctx context.Context, packets []chain.RelayPacket,
 			requeue = append(requeue, relayedIdx[j:]...)
 			break
 		}
+		// A receive waits while the router reads paused; the rest go on.
+		if p.Type == chain.SendPacket && m.recvPaused {
+			requeue = append(requeue, relayedIdx[j])
+			continue
+		}
 		single := []chain.RelayPacket{p}
 		// One packet has no prefix to report: a nil error means it landed.
 		if _, err := m.dst.RelayPackets(ctx, single); err != nil {
+			// Refused by a paused router: this receive waits, the rest go on.
+			var pauseHeld bool
+			pauseHeld, err = m.attributeRouterPause(ctx, err, single)
+			if pauseHeld {
+				requeue = append(requeue, relayedIdx[j])
+				continue
+			}
 			// The client stopped accepting anything mid-isolation: this packet and
 			// every one after it are fine, so hold them all rather than drop. If
 			// the client reads Active, the refusal is this packet's own and it
@@ -891,6 +946,10 @@ func (m *Module) relayIsolated(ctx context.Context, packets []chain.RelayPacket,
 					m.noteClientInactive(status, err)
 					requeue = append(requeue, relayedIdx[j:]...)
 					break
+				}
+				if m.heldOnPausedRouter(ctx, single, err) {
+					requeue = append(requeue, relayedIdx[j])
+					continue
 				}
 				m.waits.clearPacket(p) // dead for good — stop reporting a wait for it
 				log.Printf(dropToken(p.Type)+"[%s Relay] DROP packet (%s seq=%d height=%d, permanent): %v%s",

@@ -203,10 +203,13 @@ Tendermint light client wired to that id (writing `spectre_client`). Both write 
 `eth_rpc_url` (the SpectreClient constructor rejects a module without code as well); the deploy
 script in step 3 patches all three in.
 
+The relayer reads `relayer/.env` (keys, spending caps, `PROVER_ADDR`) only when a command is
+given `--env-file .env`, as every command below is.
+
 ```bash
 cd relayer
-./relayer create-clients-cosmos --config config.json --wasm-checksum <hex-from-wasm.sh>
-./relayer create-clients-eth    --config config.json --trust-level 2/3
+./relayer create-clients-cosmos --env-file .env --config config.json --wasm-checksum <hex-from-wasm.sh>
+./relayer create-clients-eth    --env-file .env --config config.json --trust-level 2/3
 ```
 
 **Step 6.** Start the prover, then the bi-directional relay loop. `run_prover.sh` builds `proverd`
@@ -217,7 +220,7 @@ setting (see the spectre-prover README). Use the SAME config the steps above pat
 
 ```bash
 ./scripts/local/run_prover.sh            # from the repository root, in another terminal
-./relayer start --config config.json
+./relayer start --env-file .env --config config.json
 ```
 
 Multiple Cosmos sources: ONE PROCESS PER SOURCE. The relayer refuses a config that declares more
@@ -228,10 +231,10 @@ state directory. Create each source's clients from its own file, then start one 
 file:
 
 ```bash
-./relayer create-clients-cosmos --config config-osmosis.json --wasm-checksum <hex>
-./relayer create-clients-eth    --config config-osmosis.json
-./relayer start --config config.json &
-./relayer start --config config-osmosis.json &
+./relayer create-clients-cosmos --env-file .env --config config-osmosis.json --wasm-checksum <hex>
+./relayer create-clients-eth    --env-file .env --config config-osmosis.json
+./relayer start --env-file .env --config config.json &
+./relayer start --env-file .env --config config-osmosis.json &
 ```
 
 Give each process its own `COSMOS_PRIVATE_KEY`, and, because every Cosmos source relays into the
@@ -360,8 +363,8 @@ router address from step 4, and the L2 chain id.
 
 ```bash
 cd relayer
-./relayer create-clients-cosmos --config config.json --l2-config op-l2-config.json
-./relayer create-clients-eth --config config.json --trust-level 2/3
+./relayer create-clients-cosmos --env-file .env --config config.json --l2-config op-l2-config.json
+./relayer create-clients-eth --env-file .env --config config.json --trust-level 2/3
 ```
 
 **Step 6.** Relay both directions, with the prover running (`./scripts/local/run_prover.sh`, as in
@@ -371,7 +374,7 @@ warning and exits 1 instead of letting packets re-queue forever.
 
 ```bash
 (cd .. && . .op-devnet-run/attestor.env && forge build && ./scripts/local/check_prover_pairing.sh --rpc "$L2_RPC_URL")
-./relayer start --config config.json
+./relayer start --env-file .env --config config.json
 ```
 
 ## Local Cosmos ↔ Arbitrum E2E
@@ -451,7 +454,7 @@ on its own:
 
 ```bash
 cd relayer
-./relayer create-clients-cosmos --config config.json --l2-config arb-l2-config.json
+./relayer create-clients-cosmos --env-file .env --config config.json --l2-config arb-l2-config.json
 ```
 
 Only run the Ethereum half (`--wasm-checksum`, no `--l2-config`) if this config also relays
@@ -461,7 +464,7 @@ the EVM-side SpectreClient was never registered against; every recvPacket then r
 counterparty mismatch.
 
 ```bash
-./relayer create-clients-eth --config config.json --trust-level 2/3
+./relayer create-clients-eth --env-file .env --config config.json --trust-level 2/3
 ```
 
 **Step 6.** Relay both directions, with the prover running (`./scripts/local/run_prover.sh`, as in
@@ -470,7 +473,7 @@ Step 6 of the Ethereum flow). Before this, confirm the verifier registered on th
 
 ```bash
 (cd .. && . .arbitrum-devnet-run/attestor.env && forge build && ./scripts/local/check_prover_pairing.sh --rpc "$L2_RPC_URL")
-./relayer start --config config.json
+./relayer start --env-file .env --config config.json
 ```
 
 Nitro builds a block only when it has a transaction, so an idle devnet stops at its last block,
@@ -555,8 +558,8 @@ checksum: the file carries no `ethereum_client`, because the client verifies not
 
 ```bash
 cd relayer && go build -o relayer ./cmd
-./relayer create-clients-cosmos --config config.json --l2-config base-l2-config.json
-./relayer create-clients-eth --config config.json \
+./relayer create-clients-cosmos --env-file .env --config config.json --l2-config base-l2-config.json
+./relayer create-clients-eth --env-file .env --config config.json \
     --trust-level 2/3
 ```
 
@@ -564,7 +567,7 @@ cd relayer && go build -o relayer ./cmd
 Ethereum flow).
 
 ```bash
-./relayer start --config config.json
+./relayer start --env-file .env --config config.json
 ```
 
 Everything in the "Local Cosmos ↔ OP E2E" section about the ICS26Router relayer
@@ -589,7 +592,7 @@ named L2 clients and does not touch the Ethereum one:
 
 ```bash
 # Adding Arbitrum to a running deployment: the Ethereum client is left alone
-./relayer create-clients-cosmos --config config.json --l2-config <arb-l2-config.json>
+./relayer create-clients-cosmos --env-file .env --config config.json --l2-config <arb-l2-config.json>
 ```
 
 `--wasm-checksum` is not needed there (nothing Ethereum-side is being created); the L2
@@ -603,7 +606,7 @@ orphaned with nothing advancing it until it expires.
 Several L2s can still be created in one run:
 
 ```bash
-./relayer create-clients-cosmos --config config.json \
+./relayer create-clients-cosmos --env-file .env --config config.json \
   --l2-config op.json --l2-config base.json --l2-config arb.json
 ```
 
@@ -933,7 +936,7 @@ else is in that name -- not the chain id, not the config path, not the state
 directory. A lock named after anything the runbook tells operators to vary per
 process is not a lock: the two processes it exists to catch each take their own file
 and both start. The directory itself reads no environment variable for the same
-reason, since `.env` is loaded before the lock is taken.
+reason, since `--env-file` is applied before the lock is taken.
 
 Either lock refuses to boot and names the address and the lock file, instead of
 colliding at the first submission. Both are `flock`, so they reach one user on one
@@ -972,14 +975,14 @@ authorized on the L1 router has no standing on an L2 router.
 Beside a `start` on the same key the command refuses and names the lock file: stop
 `start`, or give the command its own key. `genesis` broadcasts nothing.
 
-Keys can be set per process without touching `relayer/.env`: `godotenv` does not
+Keys can be set per process without touching `relayer/.env`: `--env-file` does not
 override a variable that is already set, so the export wins. Each runbook below
 copies its example to `relayer/config.json`, so running two paths at once means
 naming the second copy something else:
 
 ```bash
-COSMOS_PRIVATE_KEY=$KEY_ETH_PATH ./relayer start --config config.json &
-COSMOS_PRIVATE_KEY=$KEY_OP_PATH  ./relayer start --config config.op.json &
+COSMOS_PRIVATE_KEY=$KEY_ETH_PATH ./relayer start --env-file .env --config config.json &
+COSMOS_PRIVATE_KEY=$KEY_OP_PATH  ./relayer start --env-file .env --config config.op.json &
 ```
 
 Each key is a distinct account and needs its own gas balance on the Cosmos chain.
@@ -1035,8 +1038,8 @@ are accepted by every subcommand. The flag takes precedence over the variable.
 - **URLs.** Logged as `scheme://host`; path, query and userinfo (API keys) are
   dropped.
 - **Source of the variables.** They are read from the process environment.
-  `relayer/.env` is loaded inside each command, after the logger exists, so
-  values there have no effect.
+  The file `--env-file` names is read after the logger exists, so values
+  there have no effect.
 - **Invalid values.** An invalid value never stops the relayer. It is ignored
   and reported in the log, and the default is used.
 - **JSON format.** Each line has `level`, `ts` (epoch seconds), `caller`, `msg`
@@ -1107,9 +1110,9 @@ profile). See the `ProofVerificationFailed()` row in the L2 [Failure modes](#fai
 | `updateApplicationState` reverts, ~82k gas, no revert string | The relayer's signer lacks the ICS26Router relayer role on the L2. `cast run <tx>` shows `canCall(...) → false`; funding the address does not help. |
 | `updateApplicationState` / `updateConsensusState` reverts with `ProofVerificationFailed()` on every attempt; packet re-queued forever | The prover's `n4/pk.bin` is not from the same setup as the `Groth16Verifier_N4` registered on that chain (typically `pk.bin` was lost and a new set was generated, or the contracts predate a regeneration). Run `./scripts/local/check_prover_pairing.sh --rpc <evm-rpc>`; fix per [Prover key and verifier must be a pair](#prover-key-and-verifier-must-be-a-pair). |
 | Send fails: `timeout exceeds the maximum expected value` | Sent without `--absolute-timeouts`, so the CLI writes `timeout_timestamp` in nanoseconds while IBC v2 reads seconds. |
-| `eth_getProof failed: historical state ... is not available` | The Ethereum light client on Cosmos is behind, so the execution node has pruned the state it trusts. Stop the relayer that uses this Cosmos signer, run `./relayer update-eth-client --config config.json`, then restart it. The command prints the resulting `latest_slot` and `latest_execution_block_number`; if it says the client is already current, the stale proof has another cause. |
+| `eth_getProof failed: historical state ... is not available` | The Ethereum light client on Cosmos is behind, so the execution node has pruned the state it trusts. Stop the relayer that uses this Cosmos signer, run `./relayer update-eth-client --env-file .env --config config.json`, then restart it. The command prints the resulting `latest_slot` and `latest_execution_block_number`; if it says the client is already current, the stale proof has another cause. |
 | Ack fails: `unknown field account_proof, expected one of key, value, proof` | The L2 membership proof was built in the Ethereum L1 shape. The L2 client wants a bare `EvmStorageProof`. See [docs/runbooks/L2_CLIENTS.md](L2_CLIENTS.md). |
-| `packet at height N not yet covered by the destination client (trusts M)` | **L2 → Cosmos:** the attestor frontier has not reached the packet's block yet, so `RelayableHeight` is still below it. It normally clears on the next attestation; if it persists, check the attestor's log. **Ethereum → Cosmos:** the Ethereum beacon light client on Cosmos may be lagging. If it stays behind, stop the relayer that uses this Cosmos signer, run `./relayer update-eth-client --config config.json`, check the reported `latest_slot` and `latest_execution_block_number`, then restart the relayer. If the client is already current, check whether the packet's block is finalized yet. |
+| `packet at height N not yet covered by the destination client (trusts M)` | **L2 → Cosmos:** the attestor frontier has not reached the packet's block yet, so `RelayableHeight` is still below it. It normally clears on the next attestation; if it persists, check the attestor's log. **Ethereum → Cosmos:** the Ethereum beacon light client on Cosmos may be lagging. If it stays behind, stop the relayer that uses this Cosmos signer, run `./relayer update-eth-client --env-file .env --config config.json`, check the reported `latest_slot` and `latest_execution_block_number`, then restart the relayer. If the client is already current, check whether the packet's block is finalized yet. |
 | ETH client stops advancing: `404 NOT_FOUND: Sync committee for period N not found` | The beacon does not serve a `light_client/bootstrap` for that period. The relayer takes the committee from the preceding period's update instead, so this should only appear if that update is also unavailable (the error's parenthesis says why): check the endpoint serves `/eth/v1/beacon/light_client/updates`. |
 | `beacon light-client updates skip from period N to M` / `is signed at slot S (period P)` | The beacon's `light_client/updates` answer misses a period or is inconsistent (e.g. a load balancer over several nodes). Nothing is submitted. Point `eth_beacon_api_url` at one node that serves every period since the client's. |
 | `the attestor does not recognise L2 block N ... as canonical` | The relayer's L2 RPC and the attestor's replica disagree at that height: a reorg past the frontier, or the two pointed at different chains. Not retried away: confirm both use the same L2. |

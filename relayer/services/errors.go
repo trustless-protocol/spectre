@@ -103,6 +103,22 @@ var ErrForcedRotationNotReady = errors.New("forced rotation not ready: client al
 // freeze (#402). The relay module holds the whole direction instead.
 var ErrClientNotActive = errors.New("destination light client is not active (frozen)")
 
+// ErrRouterPaused marks an EVM destination rejection that carried
+// EnforcedPause(): the revert a paused ICS26Router gives recvPacket and
+// sendPacket. Acknowledgements, timeouts and client updates are not paused.
+//
+// It is deliberately NOT ErrPermanentRelayFailure. A receive the pause refused
+// is not dead: the same packet lands once the router is unpaused. Classified
+// permanent, a lone receive was dropped and held for the drop ledger's ten
+// minutes, so a pause shorter than that still let its timeout pass, and the
+// packet was refunded instead of delivered (#613 9.1).
+//
+// The four bytes alone prove nothing: EnforcedPause() is OpenZeppelin
+// Pausable's error, and a paused token reverts an acknowledgement's or a
+// timeout's refund with it too. The relay module asks the router (paused())
+// before it holds anything on this error (relay/pause_hold.go).
+var ErrRouterPaused = errors.New("destination router is paused")
+
 // CosmosStageSimulation is CosmosTxFailure.Stage for a rejection returned by the
 // node's Simulate query: the node executed the messages and refused them.
 //

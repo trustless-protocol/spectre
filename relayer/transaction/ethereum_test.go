@@ -2892,7 +2892,7 @@ func (s *okEthBadCosmosSigner) EthKey() (*ecdsa.PrivateKey, error) { return s.et
 
 func (s *okEthBadCosmosSigner) CosmosKeyBytes() ([]byte, error) {
 	s.cosmosAsked = true
-	return nil, errors.New("COSMOS_PRIVATE_KEY environment variable is required in .env file")
+	return nil, errors.New("COSMOS_PRIVATE_KEY environment variable is required (a .env file is read only with --env-file)")
 }
 
 func TestEthSignerAddress(t *testing.T) {
@@ -2946,5 +2946,22 @@ func TestEthGasLimit_RejectsZeroAndMalformedOverrides(t *testing.T) {
 	}
 	if got, err := EthGasLimit("4000000"); err != nil || got != 4_000_000 {
 		t.Fatalf("EthGasLimit(valid) = (%d, %v), want (4000000, nil)", got, err)
+	}
+}
+
+// TestRouterPausedErrorName pins #613 9.1: EnforcedPause() is recognised, and
+// it is neither a frozen client nor a cache race.
+func TestRouterPausedErrorName(t *testing.T) {
+	selector := errorSelector("EnforcedPause()")
+	name, ok := routerPausedErrorName(testDataError{data: "0x" + hex.EncodeToString(selector[:])})
+	if !ok || name != "EnforcedPause" {
+		t.Fatalf("EnforcedPause not recognised: name=%q ok=%v", name, ok)
+	}
+	if _, ok := clientNotActiveErrorName(testDataError{data: "0x" + hex.EncodeToString(selector[:])}); ok {
+		t.Fatal("a paused router is not an inactive client")
+	}
+	frozen := errorSelector("FrozenClientState()")
+	if _, ok := routerPausedErrorName(testDataError{data: "0x" + hex.EncodeToString(frozen[:])}); ok {
+		t.Fatal("a frozen client is not a paused router")
 	}
 }

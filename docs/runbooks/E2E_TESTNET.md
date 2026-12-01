@@ -82,7 +82,7 @@ L2_DEPLOYER_ADDRESS=0x... L2_DEPLOYER_PRIVATE_KEY=... \
 
 **Step 5.** The `--l2-config` file, then clients and relay. The relayer must sign with the SAME key that
 deployed (E2ETestDeployL2 grants the router role to msg.sender). Pass it in the environment
-rather than editing `relayer/.env`: godotenv does not override a variable already set, so the
+rather than editing `relayer/.env`: `--env-file` does not override a variable already set, so the
 export wins.
 
 ```bash
@@ -94,10 +94,10 @@ the attestor public key as described below.
 
 ```bash
 cd relayer
-./relayer create-clients-cosmos --config config.json --l2-config op-l2-config.json
-ETH_PRIVATE_KEY=<deployer-key> ./relayer create-clients-eth --config config.json \
+./relayer create-clients-cosmos --env-file .env --config config.json --l2-config op-l2-config.json
+ETH_PRIVATE_KEY=<deployer-key> ./relayer create-clients-eth --env-file .env --config config.json \
   --trust-level 2/3
-ETH_PRIVATE_KEY=<deployer-key> ./relayer start --config config.json
+ETH_PRIVATE_KEY=<deployer-key> ./relayer start --env-file .env --config config.json
 ```
 
 ### Values to fill in by hand (OP)
@@ -227,7 +227,7 @@ Patches BOTH modules: `ics26_address` on the forward one, `rollup_profile.common
 
 **Step 5.** The `--l2-config` file, then clients. The relayer must sign with the SAME key that deployed
 (E2ETestDeployL2 grants the router role to msg.sender). Pass it in the environment rather than
-editing `relayer/.env`: godotenv does not override a variable already set, so the export wins.
+editing `relayer/.env`: `--env-file` does not override a variable already set, so the export wins.
 
 ```bash
 cp relayer/arb-l2-config.example.json relayer/arb-l2-config.json
@@ -238,10 +238,10 @@ the attestor public key as described below.
 
 ```bash
 cd relayer
-./relayer create-clients-cosmos --config config.json --l2-config arb-l2-config.json
-ETH_PRIVATE_KEY=<deployer-key> ./relayer create-clients-eth --config config.json \
+./relayer create-clients-cosmos --env-file .env --config config.json --l2-config arb-l2-config.json
+ETH_PRIVATE_KEY=<deployer-key> ./relayer create-clients-eth --env-file .env --config config.json \
   --trust-level 2/3
-ETH_PRIVATE_KEY=<deployer-key> ./relayer start --config config.json
+ETH_PRIVATE_KEY=<deployer-key> ./relayer start --env-file .env --config config.json
 ```
 
 **`l2_wasm_client_id` is an output, not an input.** `create-clients-cosmos` creates that
@@ -368,7 +368,7 @@ L2_DEPLOYER_ADDRESS=0x... L2_DEPLOYER_PRIVATE_KEY=... \
 
 **Step 5.** The `--l2-config` file, then clients. The relayer must sign with the SAME key that deployed
 (E2ETestDeployL2 grants the router role to msg.sender). Pass it in the environment rather than
-editing `relayer/.env`: godotenv does not override a variable already set, so the export wins.
+editing `relayer/.env`: `--env-file` does not override a variable already set, so the export wins.
 
 ```bash
 cp relayer/base-l2-config.example.json relayer/base-l2-config.json
@@ -379,10 +379,10 @@ the attestor public key as described below.
 
 ```bash
 cd relayer
-./relayer create-clients-cosmos --config config.json --l2-config base-l2-config.json
-ETH_PRIVATE_KEY=<deployer-key> ./relayer create-clients-eth --config config.json \
+./relayer create-clients-cosmos --env-file .env --config config.json --l2-config base-l2-config.json
+ETH_PRIVATE_KEY=<deployer-key> ./relayer create-clients-eth --env-file .env --config config.json \
   --trust-level 2/3
-ETH_PRIVATE_KEY=<deployer-key> ./relayer start --config config.json
+ETH_PRIVATE_KEY=<deployer-key> ./relayer start --env-file .env --config config.json
 ```
 
 ### Values to fill in by hand (Base)

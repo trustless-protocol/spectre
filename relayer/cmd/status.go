@@ -151,6 +151,9 @@ func renderStatus(w io.Writer, snap status.Snapshot) error {
 		if path.ClientHeld != "" {
 			fmt.Fprintf(out, "  HELD\t%s\n", path.ClientHeld)
 		}
+		if path.ReceivesHeld != "" {
+			fmt.Fprintf(out, "  HELD\t%s\n", path.ReceivesHeld)
+		}
 		if path.UpdateInFlight {
 			fmt.Fprintf(out, "  trusted height\t(a client update is in flight)\n")
 		} else {

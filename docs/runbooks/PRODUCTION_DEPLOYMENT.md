@@ -419,7 +419,9 @@ Pausing the router stops `sendPacket` and `recvPacket` (`ICS26Router.sol`,
 `whenNotPaused`). `ackPacket` and `timeoutPacket` stay open, so refunds of
 packets that were already sent are still processed. A relayed `recvPacket`
 reverts as a whole before any receipt is written, so the packet is not consumed
-and can still be delivered after the router is unpaused.
+and can still be delivered after the router is unpaused. The relayer holds such
+receives while the router reads paused (`relayer status` shows `HELD`) and relays
+them after the unpause; one whose timeout passes first is refunded on its source chain.
 
 Pausing ICS20Transfer alone stops `sendTransfer`, `sendTransferWithPermit2`,
 `sendTransferWithSender` and `onRecvPacket`, but not acknowledgements and

@@ -64,8 +64,8 @@ func registerLogFlags(cmd *cobra.Command) {
 // than the verbosity it was meant to set, so an unusable value is dropped, the
 // default used, and the drop reported through ignored.
 //
-// The environment is the process's, not relayer/.env: that file is loaded inside
-// each command, after this has run and the logger has been built.
+// The environment is the process's, not the file --env-file names: that file is
+// read before each command runs, after this has run and the logger has been built.
 func resolveLogSettings(args []string, getenv func(string) string, stderrIsTerminal bool) logSettings {
 	probe := &cobra.Command{SilenceErrors: true, SilenceUsage: true}
 	// Every other flag belongs to a subcommand this pass has not met.
