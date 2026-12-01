@@ -156,6 +156,7 @@ interface IICS02Client is IICS02ClientAccessControlled {
     /// @param client The address of the new client contract
     event ICS02ClientMigrated(string clientId, IICS02ClientMsgs.CounterpartyInfo counterpartyInfo, address client);
 
+    // solhint-disable-next-line gas-indexed-events
     event ICS02ClientMigrationProposed(
         string indexed clientId, bytes32 indexed digest, uint48 executeAfter, uint48 expireAfter, address proposer
     );

@@ -25,6 +25,7 @@ import { FixedSupplyERC20, ToggleFeeERC20 } from "test/apps/ics20/ERC20LockboxAd
 /// @dev USDT-style token: `transfer`/`transferFrom` succeed but return no data, so a typed `bool` return cannot be
 /// decoded. The adapter handles such tokens through SafeERC20; the deploy script must too.
 contract NoReturnERC20 {
+    // solhint-disable-next-line const-name-snakecase
     uint8 public constant decimals = 18;
     mapping(address account => uint256 balance) public balanceOf;
     mapping(address owner => mapping(address spender => uint256 amount)) public allowance;

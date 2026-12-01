@@ -6,11 +6,13 @@ pragma solidity ^0.8.28;
 interface ISpectreClient {
     /// @notice Emitted when the application state (appHash / latest height) advances.
     /// @param height The new latest revision height.
+    // solhint-disable-next-line gas-indexed-events
     event ClientUpdated(uint64 height);
 
     /// @notice Emitted when the pinned validator set is rotated by updateConsensusState.
     /// @param height The height whose `nextValidatorsHash` the new set was verified against.
     /// @param validatorsHash The hash of the newly pinned validator set.
+    // solhint-disable-next-line gas-indexed-events
     event ConsensusStateUpdated(uint64 height, bytes32 validatorsHash);
 
     /// @notice Emitted when the client freezes, either by detecting conflicting

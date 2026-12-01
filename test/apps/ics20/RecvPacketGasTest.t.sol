@@ -12,7 +12,6 @@ import { IICS02ClientMsgs } from "contracts/core/messages/IICS02ClientMsgs.sol";
 import { ILightClientMsgs } from "contracts/light-clients/messages/ILightClientMsgs.sol";
 import { IICS26RouterMsgs } from "contracts/core/messages/IICS26RouterMsgs.sol";
 import { IICS20TransferMsgs } from "contracts/apps/ics20/messages/IICS20TransferMsgs.sol";
-import { ICS20Lib } from "contracts/apps/ics20/libraries/ICS20Lib.sol";
 import { Strings } from "@openzeppelin-contracts/utils/Strings.sol";
 import { console } from "forge-std/Test.sol";
 import { IMembershipMsgs } from "contracts/light-clients/spectre/messages/IMembershipMsgs.sol";

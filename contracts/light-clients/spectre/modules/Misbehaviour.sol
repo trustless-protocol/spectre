@@ -168,8 +168,10 @@ contract Misbehaviour is IMisbehaviour {
             keccak256(bytes(header.signedHeader.header.chainId)) == keccak256(bytes(chainId.id)),
             ISpectreClientErrors.ChainIdMismatch(chainId.id, header.signedHeader.header.chainId)
         );
+        // solhint-disable-next-line gas-custom-errors, reason-string
         require(header.signedHeader.header.time > trustedTime, "invalid block: non monotonic bft time");
         uint128 drifted = currentTimestamp + uint128(options.clockDrift) * 1_000_000_000;
+        // solhint-disable-next-line gas-custom-errors, reason-string
         require(header.signedHeader.header.time < drifted, "invalid block: header is from the future");
     }
 

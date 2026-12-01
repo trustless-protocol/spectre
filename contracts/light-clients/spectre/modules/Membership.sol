@@ -4,8 +4,8 @@ pragma solidity ^0.8.28;
 import { IMembershipMsgs } from "contracts/light-clients/spectre/messages/IMembershipMsgs.sol";
 import { IMembership } from "contracts/light-clients/spectre/interfaces/IMembership.sol";
 
-import "@openzeppelin-contracts/utils/math/Math.sol";
-import "@openzeppelin-contracts/utils/Bytes.sol";
+import { Math } from "@openzeppelin-contracts/utils/math/Math.sol";
+import { Bytes } from "@openzeppelin-contracts/utils/Bytes.sol";
 
 /**
  * @title MerkleTreeMembership
@@ -133,6 +133,7 @@ contract Membership is IMembership {
         }
     }
 
+    // solhint-disable-next-line function-max-lines
     function verifyMembership(
         IMembershipMsgs.ProofSpec[] memory proofSpecs,
         bytes32 root,
@@ -300,6 +301,7 @@ contract Membership is IMembership {
         }
     }
 
+    // solhint-disable-next-line function-max-lines
     function checkExistenceProof(
         IMembershipMsgs.ExistenceProof memory proof,
         IMembershipMsgs.ProofSpec memory spec
@@ -457,6 +459,7 @@ contract Membership is IMembership {
         return calculateExistenceRoot(proof);
     }
 
+    // solhint-disable-next-line function-max-lines
     function verifyNonExistenceProof(
         IMembershipMsgs.NonExistenceProof memory proof,
         IMembershipMsgs.ProofSpec memory spec,
@@ -561,6 +564,7 @@ contract Membership is IMembership {
         // Bounded mcopy (exact length) keeps every write inside `result`'s allocation,
         // so the memory-safe annotation holds. A word-copy loop would overshoot by up
         // to 31 bytes on non-32-aligned segments (issue #114).
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             let dest := add(result, 0x20)
             mcopy(dest, add(hashedData, 0x20), prefixLen)
@@ -586,6 +590,7 @@ contract Membership is IMembership {
         uint256 totalLen = prefixLen + 32 + suffixLen;
 
         if (inner.hashOp == IMembershipMsgs.HashOp.SHA256) {
+            // solhint-disable-next-line no-inline-assembly
             assembly ("memory-safe") {
                 // Scratch starts at the free-memory pointer (not advanced — consumed in place).
                 // Bounded mcopy avoids the word-copy overshoot of issue #114.
@@ -603,6 +608,7 @@ contract Membership is IMembership {
             }
             return result;
         } else if (inner.hashOp == IMembershipMsgs.HashOp.KECCAK256) {
+            // solhint-disable-next-line no-inline-assembly
             assembly ("memory-safe") {
                 // Scratch starts at the free-memory pointer (not advanced — consumed in place).
                 // Bounded mcopy avoids the word-copy overshoot of issue #114.
@@ -631,6 +637,7 @@ contract Membership is IMembership {
             uint256 len2 = data.length;
             bytes memory res1 = new bytes(len1 + len2);
             // Bounded mcopy keeps writes inside res1's allocation (issue #114).
+            // solhint-disable-next-line no-inline-assembly
             assembly ("memory-safe") {
                 let dest := add(res1, 0x20)
                 mcopy(dest, add(encodedLen, 0x20), len1)
@@ -644,6 +651,7 @@ contract Membership is IMembership {
         uint256 lenLength = encodedLength.length;
         bytes memory res2 = new bytes(lenLength + 32);
         // Bounded mcopy keeps writes inside res2's allocation (issue #114).
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             let dest := add(res2, 0x20)
             mcopy(dest, add(encodedLength, 0x20), lenLength)
@@ -676,6 +684,7 @@ contract Membership is IMembership {
                 // compare prefix with the expected number of empty branches
                 for (uint256 j = 0; j < rightBranches; j++) {
                     bool found = false;
+                    // slither-disable-next-line uninitialized-local
                     uint256 idx;
                     for (uint256 k = 0; k < innerSpec.childOrder.length; k++) {
                         if (innerSpec.childOrder[k] == j) {
@@ -704,6 +713,7 @@ contract Membership is IMembership {
         }
     }
 
+    // solhint-disable-next-line function-max-lines
     function ensureLeftMost(
         IMembershipMsgs.InnerSpec memory innerSpec,
         IMembershipMsgs.InnerOp[] memory path,
@@ -731,6 +741,7 @@ contract Membership is IMembership {
                 } else {
                     for (uint256 j = 0; j < leftBranches; j++) {
                         bool found = false;
+                        // slither-disable-next-line uninitialized-local
                         uint256 idx;
                         for (uint256 k = 0; k < innerSpec.childOrder.length; k++) {
                             if (innerSpec.childOrder[k] == j) {
@@ -858,12 +869,14 @@ contract Membership is IMembership {
      */
     function bytesToBytes32(bytes memory data) internal pure returns (bytes32 result) {
         if (data.length >= 32) {
+            // solhint-disable-next-line no-inline-assembly
             assembly ("memory-safe") {
                 result := mload(add(data, 32))
             }
         } else {
             // Pad with zeros if data is shorter than 32 bytes
             bytes32 temp;
+            // solhint-disable-next-line no-inline-assembly
             assembly ("memory-safe") {
                 temp := mload(add(data, 32))
             }
@@ -873,6 +886,7 @@ contract Membership is IMembership {
 
     function bytes32ToBytes(bytes32 data) internal pure returns (bytes memory) {
         bytes memory result = new bytes(32);
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             mstore(add(result, 32), data)
         }
@@ -886,6 +900,7 @@ contract Membership is IMembership {
         uint256 length = to - from;
         bytes memory result = new bytes(length);
 
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             let src := add(add(array, 0x20), from)
             let dest := add(result, 0x20)
@@ -952,10 +967,12 @@ contract Membership is IMembership {
         }
         buf[i] = bytes1(uint8(value));
         i++;
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") { mstore(buf, i) } // truncate to actual length
         return buf;
     }
 
+    // solhint-disable-next-line function-max-lines
     function decodeVarint(bytes memory data, uint256 offset) internal pure returns (uint64, uint256) {
         if (offset >= data.length) {
             revert InvalidOffset();

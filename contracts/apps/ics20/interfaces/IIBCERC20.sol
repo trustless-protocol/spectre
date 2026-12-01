@@ -36,5 +36,6 @@ interface IIBCERC20 is IMintableAndBurnable {
     /// @param name_ The custom token name
     /// @param symbol_ The custom token symbol
     /// @param decimals_ The custom token decimals
+    // solhint-disable-next-line gas-indexed-events
     event IBCERC20MetadataSet(string name_, string symbol_, uint8 decimals_);
 }

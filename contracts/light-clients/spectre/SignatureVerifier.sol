@@ -32,16 +32,16 @@ contract SignatureVerifier is ISignatureVerifier {
     /// PrefixHead = Type(0x08 0x02) || Height(0x11 || sfixed64) — the first 11
     /// bytes of every signer's canonical-vote body. Round = sfixed64 LE, zero
     /// when the round field is absent.
-    uint256 constant PREFIX_HEAD_LEN = 11;
-    uint256 constant ROUND_LEN = 8;
-    uint256 constant WITNESS_HEAD_LEN = PREFIX_HEAD_LEN + ROUND_LEN + 32; // + round + blockHash = 51
-    uint256 constant WITNESS_SLOT_LEN = 1 + 32; // active + pubkey
+    uint256 internal constant PREFIX_HEAD_LEN = 11;
+    uint256 internal constant ROUND_LEN = 8;
+    uint256 internal constant WITNESS_HEAD_LEN = PREFIX_HEAD_LEN + ROUND_LEN + 32; // + round + blockHash = 51
+    uint256 internal constant WITNESS_SLOT_LEN = 1 + 32; // active + pubkey
 
     /// Length of the proof blob `IGroth16Verifier.verifyProof` takes:
     /// proof(256) || commitments(2 * 64) || commitmentPok(64). The circuit has two BSB22
     /// commitments, one for the ECIP challenge and one for gnark's emulated arithmetic,
     /// and a single folded proof of knowledge.
-    uint256 constant PROOF_BYTES_LEN = 448;
+    uint256 internal constant PROOF_BYTES_LEN = 448;
 
     address public immutable OWNER;
     /// @notice Per-bucket gnark-generated Groth16 verifier, always called through
@@ -50,6 +50,7 @@ contract SignatureVerifier is ISignatureVerifier {
     mapping(uint16 => address) public buckets;
 
     /// @notice Emitted when a per-bucket verifier is registered or replaced.
+    // solhint-disable-next-line gas-indexed-events
     event BucketSet(uint16 indexed bucket, address verifier);
 
     error UnknownBucket(uint16 bucket);
@@ -170,12 +171,14 @@ contract SignatureVerifier is ISignatureVerifier {
     }
 
     function _storeByte(bytes memory dst, uint256 offset, uint256 value) private pure {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             mstore8(add(add(dst, 0x20), offset), value)
         }
     }
 
     function _storeBytes32(bytes memory dst, uint256 offset, bytes32 value) private pure {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             mstore(add(add(dst, 0x20), offset), value)
         }
@@ -183,6 +186,7 @@ contract SignatureVerifier is ISignatureVerifier {
 
     function _copyBytes(bytes memory dst, uint256 dstOffset, bytes memory src) private pure returns (uint256) {
         uint256 len;
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             len := mload(src)
             mcopy(add(add(dst, 0x20), dstOffset), add(src, 0x20), len)

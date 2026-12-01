@@ -159,6 +159,7 @@ library Encode {
         // Preserve the 64-bit two's-complement representation for protobuf sfixed64.
         // forge-lint: disable-next-line(unsafe-typecast)
         uint64 v = uint64(value);
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             // mstore is big-endian, so each byte of v must be placed in the most-significant
             // 8 bytes of the 256-bit word. Byte i of little-endian output = bits [(i*8)+7:(i*8)]
@@ -215,6 +216,7 @@ library Encode {
     /// @dev Each byte holds 7 bits of value; the MSB is 1 if more bytes follow, 0 on the last byte.
     /// @return newOffset The offset of the next unwritten byte after the varint.
     function _writeVarint(bytes memory out, uint256 offset, uint256 value) private pure returns (uint256 newOffset) {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             // Point ptr at out[offset]: skip the 32-byte length prefix (0x20), then advance by offset.
             let ptr := add(add(out, 0x20), offset)
@@ -232,6 +234,7 @@ library Encode {
     }
 
     function _storeByte(bytes memory out, uint256 offset, uint8 value) private pure returns (uint256) {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             mstore8(add(add(out, 0x20), offset), value)
         }
@@ -239,6 +242,7 @@ library Encode {
     }
 
     function _storeBytes32(bytes memory out, uint256 offset, bytes32 value) private pure returns (uint256) {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             mstore(add(add(out, 0x20), offset), value)
         }
@@ -249,6 +253,7 @@ library Encode {
         uint256 len = src.length;
         if (len == 0) return dstOffset;
         // mcopy (EIP-5656, Cancun): 3 + 3*ceil(len/32) gas vs ~18-20 gas/word with a manual loop.
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             mcopy(add(add(out, 0x20), dstOffset), add(src, 0x20), len)
         }

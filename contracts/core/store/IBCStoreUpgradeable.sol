@@ -25,9 +25,12 @@ abstract contract IBCStoreUpgradeable is IIBCStore, IICS24HostErrors, Initializa
     /// @dev keccak256(abi.encode(uint256(keccak256("ibc.storage.IBCStore")) - 1)) & ~bytes32(uint256(0xff))
     bytes32 private constant IBCSTORE_STORAGE_SLOT = 0x1260944489272988d9df285149b5aa1b0f48f2136d6f416159f840a3e0747600;
 
+    // solhint-disable func-name-mixedcase, no-empty-blocks
     /// @dev This function has no initialization logic
     // natlint-disable-next-line
     function __IBCStore_init() internal onlyInitializing { }
+
+    // solhint-enable func-name-mixedcase, no-empty-blocks
 
     // solhint-disable-previous-line no-empty-blocks
 

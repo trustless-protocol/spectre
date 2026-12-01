@@ -1,5 +1,9 @@
 set dotenv-load
 
+# Version the slither recipe requires: .slither.config.json is tuned against it. solhint is pinned by
+# bun.lock.
+slither_version := "0.11.6"
+
 # Default task lists all available tasks
 default:
   just --list
@@ -108,7 +112,8 @@ lint:
 lint-solidity:
 	@echo "Linting the Solidity code..."
 	scripts/check-solidity-format.sh
-	bun solhint -w 0 '{scripts,contracts,test}/**/*.sol'
+	bun solhint -w 0 -c .solhint.json 'contracts/**/*.sol'
+	bun solhint -w 0 -c .solhint.test.json '{scripts,test}/**/*.sol'
 	natlint run --include 'contracts/**/*.sol'
 	scripts/solidity/check-contract-sizes.sh
 
@@ -310,4 +315,5 @@ clean-cargo:
 [group('security')]
 slither:
 	@echo "Running Slither static analysis..."
+	@slither --version | grep -qx "{{slither_version}}" || { echo "slither {{slither_version}} is required: pipx install slither-analyzer=={{slither_version}}" >&2; exit 1; }
 	slither . --config-file .slither.config.json

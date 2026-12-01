@@ -51,13 +51,17 @@ contract ERC20LockboxAdapter is
     AccessManaged
 {
     /// @notice The ICS20Transfer contract allowed to mint and pull on behalf of users
+    // solhint-disable-next-line immutable-vars-naming
     address public immutable ics20;
     /// @notice The already-deployed ERC20 held in reserve and delivered to users
+    // solhint-disable-next-line immutable-vars-naming
     IERC20 public immutable underlying;
     /// @notice Multiplier from denom units to underlying units
+    // solhint-disable-next-line immutable-vars-naming
     uint256 public immutable scale;
 
     /// @dev The decimals of the IBC denom, reported as this contract's `decimals()`
+    // solhint-disable-next-line immutable-vars-naming
     uint8 private immutable _denomDecimals;
 
     /// @notice Capacity level below which `ReserveLow` is emitted, in denom units; zero disables it
@@ -102,6 +106,7 @@ contract ERC20LockboxAdapter is
 
         try IERC20Metadata(underlying_).decimals() returns (uint8 reported) {
             require(reported == underlyingDecimals_, AdapterUnderlyingDecimalsMismatch(reported, underlyingDecimals_));
+            // solhint-disable-next-line no-empty-blocks
         } catch {
             // The underlying does not expose decimals(); the declared value stands.
         }
@@ -117,6 +122,8 @@ contract ERC20LockboxAdapter is
         require(escrow != address(0), AdapterZeroAddress());
         require(escrow.code.length != 0, AdapterNotContract(escrow));
 
+        // Set in the try branch; the catch branch reverts.
+        // slither-disable-next-line uninitialized-local
         address escrowICS20;
         try IEscrow(escrow).ics20() returns (address configuredICS20) {
             escrowICS20 = configuredICS20;
@@ -275,6 +282,8 @@ contract ERC20LockboxAdapter is
     /// @param amount The amount in underlying units
     /// @param reserveBefore The adapter reserve immediately before the transfer
     /// @return reserveAfter The adapter reserve immediately after the transfer
+    // The strict equalities are the exact-delta checks themselves.
+    // slither-disable-next-line incorrect-equality
     function _transferUnderlyingExact(
         address to,
         uint256 amount,
@@ -296,6 +305,9 @@ contract ERC20LockboxAdapter is
     /// @notice Pulls the underlying from a sender into the reserve
     /// @param from The address to pull the underlying from
     /// @param amount The amount in denom units
+    // `from` is the sender ICS20 authenticated: only `ics20` can reach this through `transferFrom`.
+    // The strict equality is the exact-delta check itself.
+    // slither-disable-next-line arbitrary-send-erc20,incorrect-equality
     function _lock(address from, uint256 amount) private {
         uint256 required = amount * scale;
 

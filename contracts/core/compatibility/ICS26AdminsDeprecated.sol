@@ -21,6 +21,7 @@ library ICS26AdminsDeprecated {
         0xba83ed17c16070da0debaa680185af188d82c999a75962a12a40699ca48a2b00;
 
     /// @notice This function deinitializes the IBCUUPSUpgradeable contract as it is deprecated
+    // solhint-disable-next-line func-name-mixedcase
     function __IBCUUPSUpgradeable_deinit() internal {
         IBCUUPSUpgradeableStorage storage $ = _getIBCUUPSUpgradeableStorage();
         delete $.timelockedAdmin;

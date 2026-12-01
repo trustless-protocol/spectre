@@ -18,6 +18,7 @@ library SSTORE2 {
 
         bytes memory creation = abi.encodePacked(hex"61", bytes2(uint16(runtime.length)), hex"80600a3d393df3", runtime);
 
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             pointer := create(0, add(creation, 0x20), mload(creation))
         }
@@ -28,6 +29,7 @@ library SSTORE2 {
 
     function read(address pointer) internal view returns (bytes memory data) {
         uint256 size;
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             size := extcodesize(pointer)
         }
@@ -37,6 +39,7 @@ library SSTORE2 {
 
         uint256 len = size - 1;
         data = new bytes(len);
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             extcodecopy(pointer, add(data, 0x20), 1, len)
         }
@@ -44,6 +47,7 @@ library SSTORE2 {
 
     function read(address pointer, uint256 start, uint256 len) internal view returns (bytes memory data) {
         uint256 size;
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             size := extcodesize(pointer)
         }
@@ -57,6 +61,7 @@ library SSTORE2 {
         }
 
         data = new bytes(len);
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             extcodecopy(pointer, add(data, 0x20), add(start, 1), len)
         }

@@ -274,6 +274,7 @@ library ValidatorSetLib {
     }
 
     function _writeUint16(bytes memory data, uint256 offset, uint256 value) private pure {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             let ptr := add(add(data, 0x20), offset)
             mstore8(ptr, shr(8, value))
@@ -282,6 +283,7 @@ library ValidatorSetLib {
     }
 
     function _writeUint32(bytes memory data, uint256 offset, uint32 value) private pure {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             let ptr := add(add(data, 0x20), offset)
             mstore8(ptr, shr(24, value))
@@ -292,6 +294,7 @@ library ValidatorSetLib {
     }
 
     function _writeUint64(bytes memory data, uint256 offset, uint64 value) private pure {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             let ptr := add(add(data, 0x20), offset)
             mstore8(ptr, shr(56, value))
@@ -306,30 +309,35 @@ library ValidatorSetLib {
     }
 
     function _writeBytes32(bytes memory data, uint256 offset, bytes32 value) private pure {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             mstore(add(add(data, 0x20), offset), value)
         }
     }
 
     function _readUint16(bytes memory data, uint256 offset) private pure returns (uint16 value) {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             value := shr(240, mload(add(add(data, 0x20), offset)))
         }
     }
 
     function _readUint32(bytes memory data, uint256 offset) private pure returns (uint32 value) {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             value := shr(224, mload(add(add(data, 0x20), offset)))
         }
     }
 
     function _readUint64(bytes memory data, uint256 offset) private pure returns (uint64 value) {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             value := shr(192, mload(add(add(data, 0x20), offset)))
         }
     }
 
     function _readBytes32(bytes memory data, uint256 offset) private pure returns (bytes32 value) {
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             value := mload(add(add(data, 0x20), offset))
         }

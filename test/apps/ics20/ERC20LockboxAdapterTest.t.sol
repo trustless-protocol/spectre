@@ -63,6 +63,7 @@ contract ToggleFeeERC20 is ERC20 {
 contract NoEscrowInterface { }
 
 contract BoundEscrow {
+    // solhint-disable-next-line immutable-vars-naming
     address public immutable ics20;
 
     constructor(address ics20_) {

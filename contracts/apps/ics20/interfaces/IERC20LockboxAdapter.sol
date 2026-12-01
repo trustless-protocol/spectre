@@ -8,6 +8,7 @@ interface IERC20LockboxAdapter {
     /// @notice Emitted when a release drops the remaining capacity below the configured threshold
     /// @param capacity The remaining capacity after the release, in denom units
     /// @param threshold The configured low-reserve threshold, in denom units
+    // solhint-disable-next-line gas-indexed-events
     event ReserveLow(uint256 capacity, uint256 threshold);
 
     /// @notice Emitted when an escrow contract is registered
@@ -16,6 +17,7 @@ interface IERC20LockboxAdapter {
 
     /// @notice Emitted when the low-reserve threshold is updated
     /// @param threshold The new threshold, in denom units
+    // solhint-disable-next-line gas-indexed-events
     event LowReserveThresholdSet(uint256 threshold);
 
     /// @notice Registers an escrow contract that is allowed to release the underlying token

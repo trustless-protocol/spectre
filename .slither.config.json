@@ -1,0 +1,6 @@
+{
+  "filter_paths": "node_modules/|/lib/|/test/|/scripts/|contracts/verifiers/",
+  "exclude_informational": true,
+  "exclude_optimization": true,
+  "fail_on": "medium"
+}

@@ -236,8 +236,9 @@ contract ICS20Transfer is
     }
 
     /// @inheritdoc IICS20Transfer
-    // NOTE: Reentrancy disabled for this function via the `nonReentrant` modifier.
-    // slither-disable-next-line reentrancy-no-eth
+    // NOTE: Reentrancy disabled for this function via the `nonReentrant` modifier. The escrow balance read
+    // before and after the Permit2 pull is the exact-amount check, so its strict equality is intended.
+    // slither-disable-next-line reentrancy-no-eth,reentrancy-balance,incorrect-equality
     function sendTransferWithPermit2(
         IICS20TransferMsgs.SendTransferMsg calldata msg_,
         ISignatureTransfer.PermitTransferFrom calldata permit,
@@ -518,6 +519,9 @@ contract ICS20Transfer is
     /// @param packetData The packet data
     /// @return The address of the erc20 contract that was refunded
     /// @return The address that received the refunded tokens, i.e. sender of the packet
+    // Reached only from onAcknowledgementPacket and onTimeoutPacket, which only the router calls, from its
+    // nonReentrant ackPacket and timeoutPacket.
+    // slither-disable-next-line reentrancy-no-eth
     function _refundTokens(
         string calldata sourcePort,
         string calldata sourceClient,
@@ -685,6 +689,7 @@ contract ICS20Transfer is
     }
 
     /// @inheritdoc UUPSUpgradeable
+    // solhint-disable-next-line no-empty-blocks
     function _authorizeUpgrade(address) internal override restricted { }
 
     // solhint-disable-previous-line no-empty-blocks

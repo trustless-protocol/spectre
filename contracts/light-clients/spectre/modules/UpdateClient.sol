@@ -110,19 +110,23 @@ contract UpdateClient is IUpdateClient {
         if (time < trustedConsensusState.timestamp || time - trustedConsensusState.timestamp >= trustingPeriodNanos) {
             revert ISpectreClientErrors.FailedToVerifyHeader("invalid block: untrusted state is outside of trusting period");
         }
+        // solhint-disable-next-line gas-custom-errors, reason-string
         require(
             proposedHeader.signedHeader.header.time > trustedConsensusState.timestamp,
             "invalid block: non monotonic bft time"
         );
+        // solhint-disable-next-line gas-custom-errors
         require(
             keccak256(bytes(proposedHeader.signedHeader.header.chainId)) == keccak256(bytes(chainId)),
             "invalid block: chain-id mismatch"
         );
         uint128 drifted = time + uint128(options.clockDrift) * 1_000_000_000;
+        // solhint-disable-next-line gas-custom-errors, reason-string
         require(proposedHeader.signedHeader.header.time < drifted, "invalid block: header is from the future");
 
         uint64 trustedNextHeight = proposedHeader.trustedHeight.revisionHeight + 1;
         if (proposedHeader.signedHeader.header.height <= trustedNextHeight) {
+            // solhint-disable-next-line gas-custom-errors, reason-string
             require(
                 proposedHeader.signedHeader.header.height == trustedNextHeight, "invalid block: non increasing height"
             );
