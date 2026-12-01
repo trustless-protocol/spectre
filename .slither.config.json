@@ -1,5 +1,5 @@
 {
-  "include_paths": "contracts/(apps|core|light-clients)/",
+  "include_paths": "contracts/(apps|core|light-clients|periphery|shared)/",
   "exclude_informational": true,
   "exclude_optimization": true,
   "fail_on": "medium"
