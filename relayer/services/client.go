@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -1065,6 +1066,27 @@ func bytesToBytes32(data []byte) [32]byte {
 // looking for a servable checkpoint. One step is normally enough; the cap only stops a
 // pathological walk against a node that serves no bootstraps at all.
 const maxBootstrapCheckpointStepBack = 8
+
+// RouterPaused reports whether the ICS26Router on evm is paused, the state in
+// which it refuses every receive (#613 9.1). It is one view call. An endpoint
+// with no router configured is an error, not "not paused": nothing was read.
+func RouterPaused(stdCtx context.Context, evm EVMEndpoint) (bool, error) {
+	router := *evm.RouterContract()
+	if router == (common.Address{}) {
+		return false, errors.New("no ICS26Router configured")
+	}
+	readCtx, cancel := fetchCtx(stdCtx, defaultFetchTimeout)
+	defer cancel()
+	ics26, err := routerContract.NewContractICS26Router(router, evm.EthClient())
+	if err != nil {
+		return false, fmt.Errorf("bind ICS26Router: %w", err)
+	}
+	paused, err := ics26.Paused(&bind.CallOpts{Context: readCtx})
+	if err != nil {
+		return false, fmt.Errorf("read paused() on ICS26Router %s: %w", router.Hex(), err)
+	}
+	return paused, nil
+}
 
 // CosmosClientStatus reports the status of the SpectreClient-of-Cosmos that the
 // ICS26Router routes routerClientID to: "Active", "Frozen", "Expired", or

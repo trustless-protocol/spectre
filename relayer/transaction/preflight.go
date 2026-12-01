@@ -125,8 +125,8 @@ func (h *Handler) minedBlockFloor(client *ethclient.Client) uint64 {
 // caller does not broadcast it. No gas is spent and no nonce is taken.
 //
 // It returns the same error classes the receipt path returns for a mined revert
-// (ErrValidatorCacheRace, ErrClientNotActive, ErrPermanentRelayFailure), so every
-// layer above reacts as it already does.
+// (ErrValidatorCacheRace, ErrClientNotActive, ErrRouterPaused for a packet call,
+// ErrPermanentRelayFailure), so every layer above reacts as it already does.
 //
 // loneUpdate says the call is a client update sent on its own. Its execution
 // reaches only the router's client registry (when the router submits proofs),
@@ -210,6 +210,15 @@ func (h *Handler) preflightEthCall(
 	if name, ok := clientNotActiveErrorName(callErr); ok {
 		return fmt.Errorf("%s would revert with %s at block %s; not broadcast: %w",
 			label, name, header.Number, services.ErrClientNotActive)
+	}
+	// A paused router refuses a receive, not the packet: classified permanent, a
+	// lone receive was dropped and refunded instead of delivered after the pause
+	// (#613 9.1). Read for a packet call only: the router does not pause updates.
+	if !loneUpdate {
+		if name, ok := routerPausedErrorName(callErr); ok {
+			return fmt.Errorf("%s would revert with %s at block %s; not broadcast: %w",
+				label, name, header.Number, services.ErrRouterPaused)
+		}
 	}
 	if loneUpdate {
 		if name, ok := clientAdvancedErrorName(callErr); ok {

@@ -178,6 +178,16 @@ type Module struct {
 	clientBackoff  time.Duration
 	clientHold     atomic.Pointer[string]
 
+	// recvPaused is set while the destination's router reads paused: receives
+	// wait, everything else is relayed. recvPauseReadFailing remembers that the
+	// last read of the pause failed, so a run of failures logs once. Both are
+	// guarded by batchMu. See pause_hold.go.
+	//
+	// recvPauseHold mirrors the hold for Status, as clientHold does.
+	recvPaused           bool
+	recvPauseReadFailing bool
+	recvPauseHold        atomic.Pointer[string]
+
 	// batchMu serializes handleBatch.
 	//
 	// It has two callers now, not one: the Subscribe callback and the flush loop,
@@ -378,6 +388,9 @@ func (m *Module) flushOnce(ctx context.Context, lister chain.PacketLister) {
 	// Before the enumeration and whatever it returns: a dropped packet that
 	// settled is no longer listed, so no later step would see it again.
 	m.reconcileDropped(ctx)
+	// Before the enumeration too: a path with nothing outstanding sends no batch,
+	// and only a read lifts a receive hold (pause_hold.go).
+	m.recheckRecvPause(ctx)
 
 	candidates, err := lister.UnrelayedPackets(ctx)
 	if err != nil {

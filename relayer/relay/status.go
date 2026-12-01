@@ -41,6 +41,9 @@ type Status struct {
 	// ClientHeld is set while relaying is held because the destination client
 	// is frozen or otherwise not active; it names the client and its status.
 	ClientHeld string `json:"client_held,omitempty"`
+	// ReceivesHeld is set while receives are held because the destination's
+	// router is paused; acknowledgements and timeouts are still relayed.
+	ReceivesHeld string `json:"receives_held,omitempty"`
 
 	RelayableHeight    uint64 `json:"relayable_height"`
 	RelayableHeightErr string `json:"relayable_height_error,omitempty"`
@@ -89,6 +92,9 @@ func (m *Module) Status(ctx context.Context) Status {
 	// moment someone runs it.
 	if held := m.clientHold.Load(); held != nil {
 		s.ClientHeld = *held
+	}
+	if held := m.recvPauseHold.Load(); held != nil {
+		s.ReceivesHeld = *held
 	}
 
 	if m.mu.TryLock() {
