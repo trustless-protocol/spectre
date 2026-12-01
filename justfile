@@ -88,6 +88,12 @@ check-prover-sync:
 	scripts/check-prover-proto-sync.sh
 	scripts/check-prover-copies-sync.sh
 
+# ICS26Router is the contract close to a limit. MIN_SIZE_MARGIN defaults to 64 bytes.
+# Fail when a contract from contracts/ is within MIN_SIZE_MARGIN bytes of the EIP-170 or EIP-3860 limit
+[group('lint')]
+check-contract-sizes:
+	scripts/solidity/check-contract-sizes.sh
+
 # Run all linters
 [group('lint')]
 lint:
@@ -97,13 +103,14 @@ lint:
 	just lint-buf
 	just lint-rust
 
-# Lint the Solidity code using `forge fmt` and `bun:solhint`
+# Lint the Solidity code using `forge fmt` and `bun:solhint`, and check the contract sizes
 [group('lint')]
 lint-solidity:
 	@echo "Linting the Solidity code..."
 	scripts/check-solidity-format.sh
 	bun solhint -w 0 '{scripts,contracts,test}/**/*.sol'
 	natlint run --include 'contracts/**/*.sol'
+	scripts/solidity/check-contract-sizes.sh
 
 # Lint the Go code using `golangci-lint`
 [group('lint')]

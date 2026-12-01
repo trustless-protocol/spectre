@@ -241,17 +241,26 @@ func newRootCmd(zLogger *zap.Logger) *cobra.Command {
 		Run: func(cmd *cobra.Command, args []string) {
 			cmd.Help()
 		},
+		// The one place a file of variables is read, for every command (#613 9.2).
+		// No subcommand defines a persistent pre-run of its own, which would replace
+		// this one.
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			return loadEnvFile(cmd, zLogger)
+		},
 	}
 	registerLogFlags(rootCmd)
+	registerEnvFileFlag(rootCmd)
 
+	// Every command but status reads the environment; status reads its config and
+	// the running relayer's endpoint.
 	rootCmd.AddCommand(
-		Start(zLogger),
-		CreateClientsCosmos(zLogger),
-		CreateClientsEth(zLogger),
-		UpdateClient(zLogger),
-		UpdateEthClient(zLogger),
-		SubmitMisbehaviour(zLogger),
-		Genesis(zLogger),
+		readsEnvironment(Start(zLogger)),
+		readsEnvironment(CreateClientsCosmos(zLogger)),
+		readsEnvironment(CreateClientsEth(zLogger)),
+		readsEnvironment(UpdateClient(zLogger)),
+		readsEnvironment(UpdateEthClient(zLogger)),
+		readsEnvironment(SubmitMisbehaviour(zLogger)),
+		readsEnvironment(Genesis(zLogger)),
 		Status(zLogger),
 	)
 	return rootCmd

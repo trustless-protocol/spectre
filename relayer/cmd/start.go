@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"syscall"
 
-	"github.com/joho/godotenv"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 
@@ -44,9 +43,6 @@ func Start(logger *zap.Logger) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to get config path: %w", err)
 			}
-
-			// Load .env for prover paths, private keys, etc.
-			_ = godotenv.Load()
 
 			benchmarkFlag, err := cmd.Flags().GetBool(flagBenchmark)
 			if err != nil {

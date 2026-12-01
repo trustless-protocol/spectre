@@ -352,7 +352,8 @@ RELAYER_READY='[l2->cosmos Subscribe] polling ICS26Router'
 RELAYER_PID=
 start_relayer() {
     local config=$1 logfile=$2 deadline=$((SECONDS + 120))
-    (cd relayer && exec "$WORK_DIR/relayer" start --config "$config") >"$logfile" 2>&1 &
+    # --env-file names the relayer/.env sourced above; the exported values win.
+    (cd relayer && exec "$WORK_DIR/relayer" start --env-file .env --config "$config") >"$logfile" 2>&1 &
     RELAYER_PID=$!
     PIDS+=("$RELAYER_PID")
     until grep -qF "$RELAYER_READY" "$logfile"; do
