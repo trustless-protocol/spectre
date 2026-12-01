@@ -42,6 +42,9 @@ abstract contract ICS20InvariantHandler is Test {
 
     /// @notice The rate limit in force, 0 when it is disabled
     uint256 public limit;
+    /// @dev When the escrow last wrote the usage: a payout charged it, or a new limit settled it after one did. The
+    /// escrow reads zero usage once a full day has passed since then. 0 until the first charged payout.
+    uint256 internal _lastUsageUpdate;
     /// @dev Every limit set, with the time it was set, in order: the history `limitsSince` reads
     uint256[] internal _limitTimes;
     uint256[] internal _limitValues;
@@ -78,10 +81,14 @@ abstract contract ICS20InvariantHandler is Test {
         limit = newLimit;
         _limitTimes.push(vm.getBlockTimestamp());
         _limitValues.push(newLimit);
+        // The escrow settles the usage at the old limit once a payout has been charged
+        if (_lastUsageUpdate != 0) {
+            _lastUsageUpdate = vm.getBlockTimestamp();
+        }
     }
 
-    /// @notice Lets up to eight hours pass. Usage decays by the limit in force per day: never slower, and never faster
-    /// by more than the one unit rounding allows, except that it drops to zero a full day after its last update.
+    /// @notice Lets up to eight hours pass. Usage decays by the limit in force per day, never slower and never faster
+    /// by more than the one unit rounding allows, and it is zero once a full day has passed since its last update.
     function warp(uint256 secs) external {
         secs = bound(secs, 0, 8 hours);
         uint256 usage = _ESCROW.getDailyUsage(address(token));
@@ -91,8 +98,10 @@ abstract contract ICS20InvariantHandler is Test {
         uint256 decay = secs * limit / 1 days;
         uint256 expected = usage > decay ? usage - decay : 0;
         uint256 actual = _ESCROW.getDailyUsage(address(token));
-        assertLe(actual, expected, "usage must decay by at least the limit per day");
-        if (actual != 0) {
+        if (_lastUsageUpdate != 0 && vm.getBlockTimestamp() - _lastUsageUpdate >= 1 days) {
+            assertEq(actual, 0, "usage must be zero a full day after its last update");
+        } else {
+            assertLe(actual, expected, "usage must decay by at least the limit per day");
             assertGe(actual + 1, expected, "usage must not decay faster than the limit per day");
         }
     }
@@ -191,6 +200,9 @@ abstract contract ICS20InvariantHandler is Test {
             limit == 0 ? usage : usage + amount,
             "a payout must be charged in full, and not at all with the limit disabled"
         );
+        if (limit != 0) {
+            _lastUsageUpdate = vm.getBlockTimestamp();
+        }
         return true;
     }
 
