@@ -155,10 +155,11 @@ contract MembershipRealChainProofTest is Test {
         this.verify(_appHash, kv, proof);
     }
 
-    /// @dev The forged timeout MB-01 names, built from real proofs only. The key claimed absent is a commitment the
-    /// chain holds; both neighbours are real proofs under the receipt proof's root and sort around it, so the order
-    /// and root checks pass and only the check that the neighbours are adjacent can refuse them. Here the right
-    /// neighbour, the highest commitment, is not the first key after the left one, the packet's commitment.
+    /// @dev An absence proof of the kind a forged timeout needs, built from real proofs only. The fixture holds no
+    /// receipt, so the key claimed absent is a commitment the chain holds; both neighbours are real proofs under the
+    /// receipt proof's root and sort around it, so the order and root checks pass and only the check that the
+    /// neighbours are adjacent can refuse them. Here the right neighbour, the highest commitment, is not the first key
+    /// after the left one, the packet's commitment.
     function test_realChain_nonMembership_rightNeighbourSkipsKeys() public {
         (, IMembershipMsgs.MerkleProof memory present) = _case("membership");
         (IMembershipMsgs.KVPair memory kv, IMembershipMsgs.MerkleProof memory proof) = _absenceOfTheNextCommitment();

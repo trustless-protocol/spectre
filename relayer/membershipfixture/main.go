@@ -182,7 +182,7 @@ func capture(args []string) error {
 	if err != nil {
 		return fmt.Errorf("block %d: %w", height, err)
 	}
-	appHash := []byte(block.Block.Header.AppHash)
+	appHash := []byte(block.Block.AppHash)
 	if len(appHash) != 32 {
 		return fmt.Errorf("app hash of block %d is %d bytes, want 32", height, len(appHash))
 	}
@@ -331,7 +331,7 @@ func encodeMerkleProof(proof spectreContract.IMembershipMsgsMerkleProof) ([]byte
 	}
 	method, ok := membershipABI.Methods["verifyMembership"]
 	if !ok || len(method.Inputs) != 3 || method.Inputs[2].Type.Elem == nil {
-		return nil, errors.New("Membership ABI has no verifyMembership(bytes32, KVPair[], MerkleProof[])")
+		return nil, errors.New("the Membership ABI has no verifyMembership(bytes32, KVPair[], MerkleProof[])")
 	}
 	return abi.Arguments{{Type: *method.Inputs[2].Type.Elem}}.Pack(proof)
 }
