@@ -438,7 +438,9 @@ so that one operator stopping does not stop refunds.
   at its own nodes, and loads its own keys from its own env file. It never runs
   `create-clients-cosmos` or `create-clients-eth`: those create new clients.
   Leave `ROLE_MANAGER` unset: it defaults to the router, so client updates go
-  through the router and `RELAYER_ROLE` is all the key needs.
+  through the router and `RELAYER_ROLE` is all the key needs. That holds for a
+  client created with the router as its role manager, the default of
+  `create-clients-eth`.
 - **Nothing shared:** each operator runs its own host, Ethereum key, Cosmos key,
   RPC endpoints and prover (`PROVER_ADDR`). Each prover must serve the proving
   keys of the deployed `Groth16Verifier_N{N}`, or every client update fails: set
@@ -455,9 +457,9 @@ so that one operator stopping does not stop refunds.
   the same packet. It still lands once: the router answers a repeated
   `recvPacket`, `ackPacket` or `timeoutPacket` with `Noop`. The repeated
   transaction is still mined and paid for, with the client update it carries, so
-  fund both Ethereum keys for it. When both update a client at the same time, the
-  slower update is refused, on either chain; that relayer logs a warning,
-  rebuilds against the client's new height and carries on.
+  fund both Ethereum keys for it. When both update a client at once, an update
+  overtaken by the other relayer's is not applied, on either chain: that relayer
+  logs a warning, rebuilds against the client's new height and carries on.
 
 ## Relayer port allowlist
 

@@ -658,10 +658,11 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 				"the folded transaction failed: %v)", foldPlan.update.Height, err)) {
 				return append(requeue, relayedIdx...), true
 			}
-			// Another update -- the periodic rotation, which does not take m.mu, or
-			// a second relayer serving this path -- moved the client past this one
-			// while it was being built and sent. The next pass builds from the
-			// client's new height.
+			// Another update moved the client past this one while it was being built
+			// and sent: the periodic rotation on Cosmos->EVM or the Cosmos timeout
+			// scanner on ETH->Cosmos, neither of which takes m.mu, or a second
+			// relayer serving this path. The next pass builds from the client's new
+			// height.
 			if errors.Is(updateErr, services.ErrClientAdvanced) {
 				log.Printf("WARN [%s Relay] the folded client update at height %d was overtaken: %v; "+
 					"re-queueing %d packet(s) to rebuild against the client's new height",

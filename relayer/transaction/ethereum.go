@@ -1776,8 +1776,9 @@ func (h *Handler) executeWithRetryAndResubmissionAtGasStep(
 					}
 					// A client update sent on its own that another update overtook
 					// while it waited to be mined: the race the pre-flight reads
-					// before the send, lost after it -- two relayers' updates mined
-					// in one block (#613 9.3). Read for a lone update only, for the
+					// before the send, lost after it, to the periodic rotation or to
+					// another relayer's update mined between the pre-flight and this
+					// one (#613 9.3). Read for a lone update only, for the
 					// pre-flight's reason.
 					if name, ok := clientAdvancedErrorName(callErr); ok && isLoneClientUpdateCall(tx.Data()) {
 						return receipt, submitDur, waitDur, fmt.Errorf(
