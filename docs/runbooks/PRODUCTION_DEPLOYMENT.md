@@ -410,6 +410,11 @@ acknowledgement or timeout of a packet sent from Ethereum waits, and its tokens
 stay in escrow until a relayer runs again. Run two relayers, from two operators,
 so that one operator stopping does not stop refunds.
 
+- **Trust:** every call `RELAYER_ROLE` opens still needs a valid proof, but the
+  role is also a defense layer: an attack through a broken light client needs a
+  relayer key as well. Each key granted is one more to protect, and revoking one
+  waits for the governance timelock. Grant it only to an operator you would trust
+  with the first key.
 - **At deployment:** set `RELAYER_ACCOUNT_2` to the second operator's Ethereum
   key. `ProductionDeploy` grants it `RELAYER_ROLE` with no delay and refuses a key
   equal to any other account, `RELAYER_ACCOUNT` included. `ProductionVerify`
@@ -417,18 +422,29 @@ so that one operator stopping does not stop refunds.
 - **After deployment:** governance calls `grantRole(1, <address>, 0)` on the
   AccessManager through its timelock, so it takes at least `SECURITY_DELAY`:
   grant the key before it is needed. `revokeRole(1, <address>)` removes an
-  operator. The AccessManager does not list role members; its `RoleGranted` and
-  `RoleRevoked` events do:
+  operator the same way. From then on, set `RELAYER_ACCOUNT_2` to that key when
+  running `ProductionVerify`. The AccessManager does not list role members; its
+  `RoleGranted` and `RoleRevoked` events do:
 
   ```bash
   cast logs --rpc-url <rpc> --address <access manager> --from-block <deployment block> \
     'RoleGranted(uint64 indexed roleId, address indexed account, uint32 delay, uint48 since, bool newMember)' 1
+  cast logs --rpc-url <rpc> --address <access manager> --from-block <deployment block> \
+    'RoleRevoked(uint64 indexed roleId, address indexed account)' 1
   ```
 
+- **Joining the path:** the second operator starts from a copy of the first
+  operator's `config.json` (contract addresses, client ids), points its endpoints
+  at its own nodes, and loads its own keys from its own env file. It never runs
+  `create-clients-cosmos` or `create-clients-eth`: those create new clients.
+  Leave `ROLE_MANAGER` unset: it defaults to the router, so client updates go
+  through the router and `RELAYER_ROLE` is all the key needs.
 - **Nothing shared:** each operator runs its own host, Ethereum key, Cosmos key,
-  RPC endpoints and prover (`PROVER_ADDR`). Two hosts on one key hand out the same
-  nonce or account sequence, and the relayer's signer locks see only their own
-  machine.
+  RPC endpoints and prover (`PROVER_ADDR`). Each prover must serve the proving
+  keys of the deployed `Groth16Verifier_N{N}`, or every client update fails: set
+  `PROVER_VK_SHA256` and the relayer refuses any other prover. Two hosts on one
+  key hand out the same nonce or account sequence, and the relayer's signer locks
+  see only their own machine.
 - **Cosmos `allowed_relayers`:** empty by default, which lets any account relay.
   When it is set, ibc-go refuses `MsgUpdateClient`, `MsgRecvPacket`,
   `MsgAcknowledgement` and `MsgTimeout` from every other signer, so list both
@@ -439,7 +455,9 @@ so that one operator stopping does not stop refunds.
   the same packet. It still lands once: the router answers a repeated
   `recvPacket`, `ackPacket` or `timeoutPacket` with `Noop`. The repeated
   transaction is still mined and paid for, with the client update it carries, so
-  fund both Ethereum keys for it.
+  fund both Ethereum keys for it. When both update a client at the same time, the
+  slower update is refused, on either chain; that relayer logs a warning,
+  rebuilds against the client's new height and carries on.
 
 ## Relayer port allowlist
 

@@ -61,7 +61,7 @@ library ProductionConfigLib {
     /// @notice Collects every privileged production principal in one canonical order.
     /// @dev The second relayer is optional (#613 9.3): unset (zero), it is left out. Set, it is a second operator's
     ///      key and must differ from every other principal, the first relayer included: two relayers on one key hand
-    ///      out the same nonce, and one operator's stopped key would stop both.
+    ///      out the same nonce, and revoking or losing that key would stop both.
     ///      The upgrade guardian is optional (#599 GOV-01): unset (zero), it is left out, and governance is the only
     ///      account that can cancel a scheduled upgrade. It may also be one of the two pausers, and is then left out
     ///      too: a pauser can stop the bridge but never reopen it, so one key that both pauses and cancels upgrades
