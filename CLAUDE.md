@@ -107,6 +107,7 @@ relayer/
 ├── status/         # read-only "what is this relayer doing" listener + `status` CLI reader
 ├── workers/ logbridge/  # named goroutines for shutdown diagnosis; leveled logs for the stdlib logger
 ├── rpcmock/        # httptest JSON-RPC stubs (EVM, Cosmos, beacon): test-only
+├── membershipfixture/ # captures real-chain ICS-23 proofs into test/fixtures/membership/ (scripts/local/capture_membership_fixture.sh)
 └── cmd/main.go     # CLI: start (runAdapterEngine per source), status (+ `status reactivate`), create-clients-{cosmos,eth}, update-client, update-eth-client, submit-misbehaviour, genesis
 ```
 
