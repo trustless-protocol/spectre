@@ -24,13 +24,14 @@ import { ERC1967Proxy } from "@openzeppelin-contracts/proxy/ERC1967/ERC1967Proxy
 import { AccessManager } from "@openzeppelin-contracts/access/manager/AccessManager.sol";
 import { IntegrationEnv } from "test/utils/IntegrationEnv.sol";
 
+// The two ends of the path every packet travels: the client under test, and the counterparty's client
+string constant CLIENT = "client-under-test";
+string constant COUNTERPARTY = "counterparty-client";
+
 /// @notice What the ICS20 invariant handlers share. Each one drives ICS20Transfer as the router would, for one client
 /// and one token: it sends, receives and settles packets, retunes the escrow's rate limit as the rate limiter, and lets
 /// time pass. Every payout (a receive or a refund) is checked against the limit in force and recorded.
 abstract contract ICS20InvariantHandler is Test {
-    string internal constant CLIENT = "client-under-test";
-    string internal constant COUNTERPARTY = "counterparty-client";
-
     ICS20Transfer internal immutable _ICS20;
     Escrow internal immutable _ESCROW;
     address internal immutable _ICS26;
@@ -308,9 +309,6 @@ abstract contract ICS20InvariantHandler is Test {
 /// @notice Deploys what the ICS20 invariant suites test: ICS20Transfer behind its proxy, with an AccessManager this
 /// contract administers, and the escrow of the client under test
 abstract contract ICS20InvariantSetup is Test {
-    string internal constant CLIENT = "client-under-test";
-    string internal constant COUNTERPARTY = "counterparty-client";
-
     AccessManager internal _accessManager;
     ICS20Transfer internal _ics20Transfer;
     Escrow internal _escrow;
