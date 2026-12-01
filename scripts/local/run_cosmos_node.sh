@@ -212,7 +212,8 @@ done
 
 # The relayer env file is not tracked. prepare_relayer_env (relayer_env.sh) starts it
 # from relayer/.env.example when it is missing, so it holds the ETH key, spending caps
-# and PROVER_ADDR besides the values below, and stops on a stash left in the sample.
+# and PROVER_ADDR besides the values below. It first checks for a stashed relayer/.env
+# that git re-applied to the sample or to the index.
 prepare_relayer_env "$RELAYER_ENV_FILE"
 COSMOS_PRIVATE_KEY="$("$GAIAD" keys export test1 --unarmored-hex --unsafe --keyring-backend "$KEYRING" --home "$PRIMARY_HOME" -y)"
 upsert_env_var "$RELAYER_ENV_FILE" "COSMOS_PRIVATE_KEY" "$COSMOS_PRIVATE_KEY"
