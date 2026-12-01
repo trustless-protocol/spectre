@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -110,9 +111,126 @@ func TestHeaderHeight(t *testing.T) {
 }
 
 func TestOpenCosmosLive_RequiresRPCURL(t *testing.T) {
-	if _, err := openCosmosLive(services.CosmosEndpoint{}); err == nil {
-		t.Fatal("opened a live connection without an RPC URL")
+	_, err := openCosmosLive(context.Background(), services.CosmosEndpoint{})
+	if !errors.Is(err, errCosmosLiveUnavailable) {
+		t.Fatalf("got %v, want an errCosmosLiveUnavailable", err)
 	}
+}
+
+// stalledUpgradeServer accepts the TCP connection and the HTTP request, then never
+// answers: the WebSocket upgrade hangs, as on a node or proxy that has stalled.
+func stalledUpgradeServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(func() {
+		close(release)
+		srv.CloseClientConnections()
+		srv.Close()
+	})
+	return srv
+}
+
+func TestOpenCosmosLive_GivesUpOnAStalledUpgrade(t *testing.T) {
+	// CometBFT dials without a handshake timeout, so before the bound this call
+	// blocked for as long as the node stalled.
+	timeout := cosmosLiveOpenTimeout
+	cosmosLiveOpenTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { cosmosLiveOpenTimeout = timeout })
+	srv := stalledUpgradeServer(t)
+
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		_, err := openCosmosLive(context.Background(), services.CosmosEndpoint{RPCURL: srv.URL})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errCosmosLiveUnavailable) {
+			t.Fatalf("got %v, want an errCosmosLiveUnavailable", err)
+		}
+		if took := time.Since(start); took > 5*time.Second {
+			t.Fatalf("gave up after %s, want about %s", took, cosmosLiveOpenTimeout)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("openCosmosLive is still blocked on a stalled upgrade")
+	}
+}
+
+func TestOpenCosmosLive_ReturnsWhenCancelled(t *testing.T) {
+	srv := stalledUpgradeServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := openCosmosLive(ctx, services.CosmosEndpoint{RPCURL: srv.URL})
+		done <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, errCosmosLiveUnavailable) {
+			t.Fatalf("got %v, want a cancelled errCosmosLiveUnavailable", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("openCosmosLive ignored the cancellation")
+	}
+}
+
+func TestCosmosLiveReopenDelay(t *testing.T) {
+	for failures, want := range map[int]time.Duration{
+		0:  cosmosSubscriptionReconnectDelay,
+		1:  cosmosSubscriptionReconnectDelay,
+		2:  2 * cosmosSubscriptionReconnectDelay,
+		3:  4 * cosmosSubscriptionReconnectDelay,
+		4:  8 * cosmosSubscriptionReconnectDelay,
+		10: cosmosLiveReopenMax,
+		99: cosmosLiveReopenMax,
+	} {
+		if got := cosmosLiveReopenDelay(failures); got != want {
+			t.Errorf("cosmosLiveReopenDelay(%d) = %s, want %s", failures, got, want)
+		}
+	}
+}
+
+func TestCheckCosmosLivePace(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	logger := log.New(&syncBuffer{}, "", 0)
+	header := func(h int64) coretypes.ResultEvent {
+		return coretypes.ResultEvent{Data: commettypes.EventDataNewBlockHeader{Header: commettypes.Header{Height: h}}}
+	}
+
+	t.Run("headers already queued are read before judging", func(t *testing.T) {
+		// A blocking step held the loop while these arrived; the check must not
+		// judge the connection on the heights from before it.
+		p := newCosmosLivePace(100, t0)
+		ch := make(chan coretypes.ResultEvent, 3)
+		ch <- header(108)
+		ch <- header(109)
+		ch <- header(110)
+		behind, delivered, _, closed := checkCosmosLivePace(112, ch, &p, logger, t0.Add(10*cosmosLiveGrace))
+		if behind || closed || delivered != 110 {
+			t.Fatalf("got behind=%v delivered=%d closed=%v, want false 110 false", behind, delivered, closed)
+		}
+	})
+
+	t.Run("with nothing queued a stale connection is behind", func(t *testing.T) {
+		p := newCosmosLivePace(100, t0)
+		behind, _, _, _ := checkCosmosLivePace(112, make(chan coretypes.ResultEvent), &p, logger, t0.Add(cosmosLiveGrace))
+		if !behind {
+			t.Fatal("a connection 12 blocks behind for the whole grace was kept")
+		}
+	})
+
+	t.Run("a closed header channel is reported", func(t *testing.T) {
+		p := newCosmosLivePace(100, t0)
+		ch := make(chan coretypes.ResultEvent)
+		close(ch)
+		if _, _, _, closed := checkCosmosLivePace(100, ch, &p, logger, t0); !closed {
+			t.Fatal("a closed header channel was not reported")
+		}
+	})
 }
 
 // The tests below run SubscribeCosmos against fakeCosmosNode, a CometBFT stand-in
@@ -123,6 +241,7 @@ const (
 	modeSilent  = "silent"  // answers the subscribes, then sends nothing
 	modeHeaders = "headers" // sends a header for the current head every 20ms
 	modeClose   = "close"   // answers the subscribes, then closes with code 1000
+	modeStall   = "stall"   // never answers the WebSocket upgrade
 )
 
 func TestSubscribeCosmos_ReplacesAConnectionThatFallsBehind(t *testing.T) {
@@ -183,6 +302,26 @@ func TestSubscribeCosmos_KeepsAConnectionThatKeepsPace(t *testing.T) {
 	}
 }
 
+func TestSubscribeCosmos_RecoversOverHTTPWhileTheLiveConnectionIsUnavailable(t *testing.T) {
+	// Gap recovery used to run only inside a session, so with no connection the
+	// backstop stopped too and packets waited for the WebSocket to come back.
+	shortenLiveChecks(t)
+	node := newFakeCosmosNode(t, modeStall)
+	node.advance(t)
+	logs := runSubscribeCosmos(t, node)
+
+	// One status read before the first attempt, then one per recovery pass.
+	node.waitFor(t, "two recovery passes without a live connection", func() bool {
+		return strings.Contains(logs.String(), "(attempt 2)") && node.calls("status") >= 3
+	})
+	if !strings.Contains(logs.String(), "recovering over HTTP") {
+		t.Fatalf("no recovery was reported while the connection was down; log:\n%s", logs.String())
+	}
+	if node.calls("tx_search") == 0 {
+		t.Fatal("recovery did not scan for packets")
+	}
+}
+
 func TestSubscribeCosmos_KeepsTheConnectionWhileTheChainIsIdle(t *testing.T) {
 	// No blocks, no headers: nothing is wrong, and replacing the connection every
 	// grace period would be churn on a chain built with create_empty_blocks = false.
@@ -201,9 +340,9 @@ func TestSubscribeCosmos_KeepsTheConnectionWhileTheChainIsIdle(t *testing.T) {
 // they are never written while it reads them.
 func shortenLiveChecks(t *testing.T) {
 	t.Helper()
-	interval, grace := cosmosLiveCheckInterval, cosmosLiveGrace
-	cosmosLiveCheckInterval, cosmosLiveGrace = 50*time.Millisecond, 300*time.Millisecond
-	t.Cleanup(func() { cosmosLiveCheckInterval, cosmosLiveGrace = interval, grace })
+	interval, grace, open := cosmosLiveCheckInterval, cosmosLiveGrace, cosmosLiveOpenTimeout
+	cosmosLiveCheckInterval, cosmosLiveGrace, cosmosLiveOpenTimeout = 50*time.Millisecond, 300*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { cosmosLiveCheckInterval, cosmosLiveGrace, cosmosLiveOpenTimeout = interval, grace, open })
 }
 
 // runSubscribeCosmos starts SubscribeCosmos against the node and stops it, waiting
@@ -257,13 +396,14 @@ type fakeCosmosNode struct {
 	head   atomic.Int64
 	stop   chan struct{}
 
-	mu   sync.Mutex
-	subs [][]string // subscribe queries received, per connection
+	mu    sync.Mutex
+	subs  [][]string     // subscribe queries received, per connection
+	count map[string]int // HTTP JSON-RPC calls, per method
 }
 
 func newFakeCosmosNode(t *testing.T, modes ...string) *fakeCosmosNode {
 	t.Helper()
-	n := &fakeCosmosNode{modes: modes, stop: make(chan struct{})}
+	n := &fakeCosmosNode{modes: modes, stop: make(chan struct{}), count: map[string]int{}}
 	n.head.Store(1000)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/websocket", n.serveWebsocket)
@@ -292,6 +432,12 @@ func (n *fakeCosmosNode) advance(t *testing.T) {
 			}
 		}
 	}()
+}
+
+func (n *fakeCosmosNode) calls(method string) int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.count[method]
 }
 
 func (n *fakeCosmosNode) connections() int {
@@ -326,6 +472,9 @@ func (n *fakeCosmosNode) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	n.mu.Lock()
+	n.count[req.Method]++
+	n.mu.Unlock()
 	var result any
 	switch req.Method {
 	case "status":
@@ -340,6 +489,13 @@ func (n *fakeCosmosNode) serveHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (n *fakeCosmosNode) serveWebsocket(w http.ResponseWriter, r *http.Request) {
+	n.mu.Lock()
+	stall := n.modes[min(len(n.subs), len(n.modes)-1)] == modeStall
+	n.mu.Unlock()
+	if stall {
+		<-n.stop
+		return
+	}
 	conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 	if err != nil {
 		return

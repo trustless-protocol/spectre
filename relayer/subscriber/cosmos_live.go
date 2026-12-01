@@ -13,9 +13,14 @@
 // reach another, so the socket can sit on a node that stopped advancing while TxSearch
 // keeps finding packets on a healthy one. Re-sending subscribe requests down such a
 // connection changes nothing; a new connection can.
+//
+// The Ethereum mirror (ethereum.go) already dials a new client per session, with a
+// deadline, and runs gap recovery before each attempt; this file brings the Cosmos
+// side to the same shape.
 package subscriber
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -37,15 +42,22 @@ import (
 // default max_subscriptions_per_client (5). A node configured below that rejects it.
 const cosmosHeaderQuery = "tm.event = 'NewBlockHeader'"
 
-// cosmosHeaderBuffer is the header subscription's channel depth. A dropped header
-// costs nothing: only the highest height delivered matters.
-const cosmosHeaderBuffer = 64
+// cosmosHeaderBuffer is the header subscription's channel depth. Headers queue
+// while the loop is busy (a recovery pass, a gap fill), and CometBFT logs an ERROR
+// for every one it drops, so the buffer matches the packet subscriptions' rather
+// than relying on drops being harmless here.
+const cosmosHeaderBuffer = cosmosLiveEventBuffer
 
 // cosmosLiveLagBlocks is how far the chain head may run ahead of the last header
 // the live connection delivered before the connection is replaced. A header and
 // the HTTP head are read at different moments, so a block or two of difference is
 // normal; five is not.
 const cosmosLiveLagBlocks uint64 = 5
+
+// cosmosLiveReopenMax caps the wait between attempts to open the live connection.
+// It matches the recovery tick's ceiling, so gap recovery -- which runs between
+// attempts -- keeps at least its usual cadence while the connection is down.
+const cosmosLiveReopenMax = maxRecoveryTick
 
 // cosmosLiveCheckInterval is how often the subscriber reads the chain head to
 // compare it with the headers the live connection delivered. It is a var so tests
@@ -56,6 +68,29 @@ var cosmosLiveCheckInterval = 10 * time.Second
 // behind the chain before it is replaced. It keeps a fast chain from replacing a
 // connection over a few seconds of jitter. A var so tests can shorten it.
 var cosmosLiveGrace = 20 * time.Second
+
+// cosmosLiveOpenTimeout bounds opening the live connection. CometBFT dials without
+// a handshake timeout, so a node that accepts the TCP connection and never answers
+// the upgrade would otherwise hold the subscriber for good. A var so tests can
+// shorten it.
+var cosmosLiveOpenTimeout = subscriberRPCTimeout
+
+// errCosmosLiveUnavailable marks a session that never got a working connection:
+// opening it failed or a subscribe request was not taken. The subscriber then
+// recovers over HTTP and retries with a growing delay, instead of the fixed delay
+// after a session that ran.
+var errCosmosLiveUnavailable = errors.New("the live connection is unavailable")
+
+// cosmosLiveReopenDelay is the wait after the failures-th consecutive attempt that
+// left the live connection unavailable: the usual reconnect delay, doubling, capped
+// at cosmosLiveReopenMax.
+func cosmosLiveReopenDelay(failures int) time.Duration {
+	delay := cosmosSubscriptionReconnectDelay
+	for i := 1; i < failures && delay < cosmosLiveReopenMax; i++ {
+		delay *= 2
+	}
+	return min(delay, cosmosLiveReopenMax)
+}
 
 // cosmosLivePace tracks whether one live connection keeps pace with the chain.
 //
@@ -108,6 +143,41 @@ func (p *cosmosLivePace) behind(head uint64, now time.Time) (bool, uint64, time.
 	return silence >= cosmosLiveGrace, p.delivered, silence
 }
 
+// recordCosmosHeader records one header event, logging the first on a connection.
+func recordCosmosHeader(e coretypes.ResultEvent, pace *cosmosLivePace, logger *log.Logger, now time.Time) {
+	if height, ok := headerHeight(e); ok && pace.recordHeader(height, now) {
+		logger.Printf("[SubscribeCosmos] live connection confirmed: first block header at height %d", height)
+	}
+}
+
+// checkCosmosLivePace judges the connection against a head just read. It first
+// records every header already queued: a blocking step in the subscribe loop (a
+// recovery pass, a gap fill before a live event) lets headers pile up, and select
+// picks among ready cases at random, so judging before reading them would replace a
+// healthy connection on stale heights. closed reports a closed header channel.
+func checkCosmosLivePace(
+	head uint64,
+	headers <-chan coretypes.ResultEvent,
+	pace *cosmosLivePace,
+	logger *log.Logger,
+	now time.Time,
+) (behind bool, delivered uint64, silence time.Duration, closed bool) {
+	for {
+		select {
+		case e, ok := <-headers:
+			if !ok {
+				return false, 0, 0, true
+			}
+			recordCosmosHeader(e, pace, logger, now)
+			continue
+		default:
+		}
+		break
+	}
+	behind, delivered, silence = pace.behind(head, now)
+	return behind, delivered, silence, false
+}
+
 // headerHeight extracts the height from a NewBlockHeader event.
 func headerHeight(e coretypes.ResultEvent) (uint64, bool) {
 	data, ok := e.Data.(commettypes.EventDataNewBlockHeader)
@@ -120,18 +190,41 @@ func headerHeight(e coretypes.ResultEvent) (uint64, bool) {
 // openCosmosLive dials and starts a new client for one subscription session. It
 // is separate from the endpoint's shared client so that replacing a session opens
 // a new TCP connection rather than resubscribing on the old one.
-func openCosmosLive(cosmos services.CosmosEndpoint) (*rpchttp.HTTP, error) {
+//
+// Start cannot be cancelled -- CometBFT dials without a context -- so it runs in a
+// goroutine bounded by cosmosLiveOpenTimeout and the caller's context. An attempt
+// given up on is left to finish on its own and stopped if it ever succeeds; at most
+// one such goroutine per attempt, and the subscriber backs off between attempts.
+// Every error wraps errCosmosLiveUnavailable.
+func openCosmosLive(stdCtx context.Context, cosmos services.CosmosEndpoint) (*rpchttp.HTTP, error) {
 	if cosmos.RPCURL == "" {
-		return nil, errors.New("the Cosmos endpoint has no RPC URL to open a live connection with")
+		return nil, fmt.Errorf("%w: the Cosmos endpoint has no RPC URL", errCosmosLiveUnavailable)
 	}
 	c, err := relayerclient.DialCosmosRPC(cosmos.RPCURL, "/websocket", relayerclient.DefaultRPCTimeout)
 	if err != nil {
-		return nil, fmt.Errorf("dial: %w", err)
+		return nil, fmt.Errorf("%w: dial: %w", errCosmosLiveUnavailable, err)
 	}
-	if err := c.Start(); err != nil {
-		return nil, fmt.Errorf("start: %w", err)
+	started := make(chan error, 1)
+	go func() { started <- c.Start() }()
+	timer := time.NewTimer(cosmosLiveOpenTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-started:
+		if err != nil {
+			return nil, fmt.Errorf("%w: start: %w", errCosmosLiveUnavailable, err)
+		}
+		return c, nil
+	case <-stdCtx.Done():
+		err = stdCtx.Err()
+	case <-timer.C:
+		err = fmt.Errorf("opening it did not finish within %s", cosmosLiveOpenTimeout)
 	}
-	return c, nil
+	go func() {
+		if <-started == nil {
+			_ = c.Stop()
+		}
+	}()
+	return nil, fmt.Errorf("%w: %w", errCosmosLiveUnavailable, err)
 }
 
 // closeCosmosLive stops a session's client. Closing the connection is what drops

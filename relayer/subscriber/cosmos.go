@@ -11,6 +11,7 @@ package subscriber
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -38,6 +39,9 @@ func (s *Subscriber) SubscribeCosmos(stdCtx context.Context, cosmos services.Cos
 	// whether the live path has been delivering.
 	var liveHealth cosmosLiveHealth
 	seenEvents := make(map[cosmosEventKey]struct{})
+	// liveOpenFailures counts consecutive sessions that never got a working
+	// connection; it sets the wait before the next attempt.
+	var liveOpenFailures int
 
 	for {
 		if stdCtx.Err() != nil {
@@ -64,15 +68,30 @@ func (s *Subscriber) SubscribeCosmos(stdCtx context.Context, cosmos services.Cos
 		var rate blockRate
 
 		err := s.subscribeCosmosOnce(stdCtx, ctx, batchBuilder, &nextRecoveryStartHeight, seenEvents, &quietScans, &liveHealth, &rate)
-		// A stop the process asked for ends the loop too, and nothing went wrong
-		// there: only a subscription that dropped is worth a warning.
-		if stdCtx.Err() != nil {
+		delay := cosmosSubscriptionReconnectDelay
+		switch {
+		case stdCtx.Err() != nil:
+			// A stop the process asked for ends the loop too, and nothing went wrong
+			// there: only a subscription that dropped is worth a warning.
 			ctx.Logger.Printf("[SubscribeCosmos] Subscription loop ended: %v", err)
-		} else {
+		case errors.Is(err, errCosmosLiveUnavailable):
+			// No working connection, so no session and none of the recovery passes
+			// a session runs. The backstop must not wait for the WebSocket: recover
+			// over HTTP now, as the Ethereum side does before each dial, and retry
+			// the connection with a growing delay.
+			liveOpenFailures++
+			delay = cosmosLiveReopenDelay(liveOpenFailures)
+			ctx.Logger.Printf("WARN [SubscribeCosmos] %v (attempt %d); recovering over HTTP, next attempt in %s",
+				err, liveOpenFailures, delay)
+			if _, rerr := s.recoverCosmosGapToLatest(stdCtx, ctx, batchBuilder, &nextRecoveryStartHeight, seenEvents, &quietScans, &liveHealth, &rate); rerr != nil {
+				ctx.Logger.Printf("WARN [SubscribeCosmos] recovery without a live connection failed: %v", rerr)
+			}
+		default:
+			liveOpenFailures = 0
 			ctx.Logger.Printf("WARN [SubscribeCosmos] Subscription loop ended: %v", err)
 		}
 		s.persistCosmosCursor(ctx, batchBuilder, nextRecoveryStartHeight)
-		if !sleepOrDone(stdCtx, cosmosSubscriptionReconnectDelay) {
+		if !sleepOrDone(stdCtx, delay) {
 			return
 		}
 	}
@@ -315,9 +334,9 @@ func (s *Subscriber) subscribeCosmosOnce(
 	}
 	// Every session gets a connection of its own, closed when the session ends: see
 	// cosmos_live.go for why resubscribing on a shared client cannot recover.
-	live, err := openCosmosLive(ctx.Cosmos)
+	live, err := openCosmosLive(stdCtx, ctx.Cosmos)
 	if err != nil {
-		return fmt.Errorf("failed to open the live connection: %w", err)
+		return err
 	}
 	defer closeCosmosLive(live, ctx.Logger)
 	// A subscribe request is only queued, and the queue blocks while the client is
@@ -330,23 +349,23 @@ func (s *Subscriber) subscribeCosmosOnce(
 	}
 	sendPacketSub, err := subscribe(COMETBFT_SEND_PACKET_EVENT, cosmosLiveEventBuffer)
 	if err != nil {
-		return fmt.Errorf("failed to subscribe to send_packet events: %w", err)
+		return fmt.Errorf("%w: failed to subscribe to send_packet events: %w", errCosmosLiveUnavailable, err)
 	}
 	ackPacketSub, err := subscribe(COMETBFT_WRITE_ACK_PACKET_EVENT, cosmosLiveEventBuffer)
 	if err != nil {
-		return fmt.Errorf("failed to subscribe to write_acknowledgement events: %w", err)
+		return fmt.Errorf("%w: failed to subscribe to write_acknowledgement events: %w", errCosmosLiveUnavailable, err)
 	}
 	timeoutPacketSub, err := subscribe(COMETBFT_TIMEOUT_PACKET_EVENT, cosmosLiveEventBuffer)
 	if err != nil {
-		return fmt.Errorf("failed to subscribe to timeout_packet events: %w", err)
+		return fmt.Errorf("%w: failed to subscribe to timeout_packet events: %w", errCosmosLiveUnavailable, err)
 	}
 	settledPacketSub, err := subscribe(COMETBFT_ACK_PACKET_EVENT, cosmosLiveEventBuffer)
 	if err != nil {
-		return fmt.Errorf("failed to subscribe to acknowledge_packet events: %w", err)
+		return fmt.Errorf("%w: failed to subscribe to acknowledge_packet events: %w", errCosmosLiveUnavailable, err)
 	}
 	headerSub, err := subscribe(cosmosHeaderQuery, cosmosHeaderBuffer)
 	if err != nil {
-		return fmt.Errorf("failed to subscribe to block headers: %w", err)
+		return fmt.Errorf("%w: failed to subscribe to block headers: %w", errCosmosLiveUnavailable, err)
 	}
 	// Requested, not confirmed: the node has not answered yet. The first block
 	// header on this connection is the confirmation, logged when it arrives.
@@ -402,9 +421,7 @@ func (s *Subscriber) subscribeCosmosOnce(
 			if !ok {
 				return fmt.Errorf("block header subscription channel closed")
 			}
-			if height, ok := headerHeight(e); ok && pace.recordHeader(height, time.Now()) {
-				ctx.Logger.Printf("[SubscribeCosmos] live connection confirmed: first block header at height %d", height)
-			}
+			recordCosmosHeader(e, &pace, ctx.Logger, time.Now())
 		case <-paceTicker.C:
 			head, err := latestCosmosHeight(stdCtx, ctx)
 			if err != nil {
@@ -412,7 +429,11 @@ func (s *Subscriber) subscribeCosmosOnce(
 				continue
 			}
 			liveHealth.observeHead(head)
-			if behind, delivered, silence := pace.behind(head, time.Now()); behind {
+			behind, delivered, silence, closed := checkCosmosLivePace(head, headerSub, &pace, ctx.Logger, time.Now())
+			if closed {
+				return fmt.Errorf("block header subscription channel closed")
+			}
+			if behind {
 				return fmt.Errorf("live connection fell behind the chain: last block header at height %d, head %d, "+
 					"nothing new for %s; opening a new connection", delivered, head, silence.Round(time.Second))
 			}
