@@ -2892,7 +2892,7 @@ func (s *okEthBadCosmosSigner) EthKey() (*ecdsa.PrivateKey, error) { return s.et
 
 func (s *okEthBadCosmosSigner) CosmosKeyBytes() ([]byte, error) {
 	s.cosmosAsked = true
-	return nil, errors.New("COSMOS_PRIVATE_KEY environment variable is required in .env file")
+	return nil, errors.New("COSMOS_PRIVATE_KEY environment variable is required (a .env file is read only with --env-file)")
 }
 
 func TestEthSignerAddress(t *testing.T) {

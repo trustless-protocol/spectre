@@ -30,7 +30,7 @@ just test-e2e <name>              # E2E test by name (needs Docker + Kurtosis)
 
 # Lint / static analysis
 just lint                         # All linters (solidity + go + buf + rust)
-just lint-solidity                # forge fmt + solhint + natlint
+just lint-solidity                # forge fmt + solhint + natlint + contract sizes (EIP-170 margin)
 just slither                      # Slither static analysis
 
 # Generate
@@ -58,16 +58,16 @@ cd relayer && go build -o relayer ./cmd
 # client → learns its real client id), then the ETH side (deploys SpectreClient wired to that
 # id). Both write their ids back into config.json. create-clients-cosmos also creates
 # one L2 wasm client per --l2-config (all Cosmos-side, L1 client id auto-injected).
-./relayer create-clients-cosmos --config config.json --wasm-checksum <hex>
-./relayer create-clients-eth    --config config.json --trust-level 2/3
+./relayer create-clients-cosmos --env-file .env --config config.json --wasm-checksum <hex>
+./relayer create-clients-eth    --env-file .env --config config.json --trust-level 2/3
 
 # Start relay loop (bi-directional); add --benchmark for per-inner-call gas + timing logs.
 # A Cosmos-sourced path, update-client and submit-misbehaviour prove through proverd at
 # --prover-addr / PROVER_ADDR (host:port); scripts/local/run_prover.sh runs one locally.
-./relayer start --config config.json
+./relayer start --env-file .env --config config.json
 ```
 
-Config: JSON file with a `modules` array; each module names its `src_chain` and `dst_chain` (`cosmos`, `ethereum`, `opstack`, `arbitrum`), e.g. `cosmos-to-eth` and `eth-to-cosmos`. See `relayer/config.example.json`. Secrets: `relayer/.env` ships with devnet-only sample keys (`ETH_PRIVATE_KEY`, `COSMOS_PRIVATE_KEY`, `COSMOS_CHAIN_ID`, `COSMOS_ADDRESS_PREFIX` (bech32 account prefix, default `cosmos`), `PROVER_ADDR`) and devnet spending caps (`ETH_MAX_FEE_PER_GAS`, `ETH_MAX_PRIORITY_FEE_PER_GAS` in wei/gas; `COSMOS_MAX_GAS`, `COSMOS_MAX_FEE` per tx; `start` refuses to boot unless all four are set, `0` = no cap; `docs/runbooks/E2E_LOCAL.md#spending-caps`). Replace before any real deployment.
+Config: JSON file with a `modules` array; each module names its `src_chain` and `dst_chain` (`cosmos`, `ethereum`, `opstack`, `arbitrum`), e.g. `cosmos-to-eth` and `eth-to-cosmos`. See `relayer/config.example.json`. Secrets: `relayer/.env` ships with devnet-only sample keys (`ETH_PRIVATE_KEY`, `COSMOS_PRIVATE_KEY`, `COSMOS_CHAIN_ID`, `COSMOS_ADDRESS_PREFIX` (bech32 account prefix, default `cosmos`), `PROVER_ADDR`) and devnet spending caps (`ETH_MAX_FEE_PER_GAS`, `ETH_MAX_PRIORITY_FEE_PER_GAS` in wei/gas; `COSMOS_MAX_GAS`, `COSMOS_MAX_FEE` per tx; `start` refuses to boot unless all four are set, `0` = no cap; `docs/runbooks/E2E_LOCAL.md#spending-caps`). Replace before any real deployment. A command reads it only when given `--env-file .env`; without the flag the relayer reads no file, and the environment wins over the file.
 
 **One process serves exactly one source → destination pair.** `loadConfig` rejects a config declaring more than one relay path at parse time (`rejectExtraRelayPaths`, `cmd/config.go`), listing every path it found; `appConfig` holds one value per direction, never a list. A Cosmos→L2 destination and its L2→Cosmos return leg count as one path; Cosmos↔ETH is one path driven by a single `cosmos_to_eth` module. Multiple sources therefore means one config file and one process per source, and each process needs **its own `COSMOS_PRIVATE_KEY`**, because `cosmosMu` serializes only within a process. `ETH_PRIVATE_KEY` is narrower: it must differ only between processes writing the **same** EVM chain, since the nonce cache is keyed `(chainID, address)`. For multiple Cosmos sources that condition always holds: they all relay to the same Ethereum router, so two processes sharing an ETH key sit on one nonce domain and will hand out the same nonce. A `cosmos↔eth` process and a `cosmos↔l2` process write different chains and may share one key; `docs/runbooks/E2E_LOCAL.md` states the rule and why a shared ETH key degrades more gracefully than a shared Cosmos one. A second ETH key is unusable until it is funded **and** granted the router's `RELAYER_ROLE`: `E2ETestDeploy.s.sol` grants it to the deployer alone, and the resulting revert carries no revert string; `docs/runbooks/E2E_LOCAL.md` has the `grantRole` command. **`start` and the signing one-shot commands (`cmd/oneshot_signer_lock.go`) enforce both rules** with one advisory lock per `{chain id, address}` EVM nonce domain (`cmd/evm_signer_lock.go`) and one on the Cosmos signing address (`cmd/cosmos_signer_lock.go`), both under `/tmp/spectre-relayer-<uid>/` (refused if not yours, a symlink, or group/other-writable), so a second process on a key one of those domains already holds refuses to boot and names the lock file. `flock` is per machine and per user, so two hosts sharing a key still collide and nothing local sees it. Run `create-clients-cosmos` then `create-clients-eth` once per source, each against that source's own config file (there is no `--source` flag: a file names one source). `config.example.json` is a catalogue of every module and is deliberately NOT runnable; copy `config.{ethereum,op,base,arbitrum}.example.json` instead.
 

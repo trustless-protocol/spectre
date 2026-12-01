@@ -14,7 +14,6 @@ import (
 	"github.com/cosmos/gogoproto/jsonpb"
 	tenderminttypes "github.com/cosmos/ibc-go/v10/modules/light-clients/07-tendermint"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/joho/godotenv"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 )
@@ -141,7 +140,6 @@ func SubmitMisbehaviour(logger *zap.Logger) *cobra.Command {
 				return fmt.Errorf("get dry-run flag: %w", err)
 			}
 
-			_ = godotenv.Load()
 			if _, err := transaction.MisbehaviourGasLimit(); err != nil {
 				return err
 			}

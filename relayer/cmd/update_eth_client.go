@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/joho/godotenv"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 
@@ -35,8 +34,6 @@ func newUpdateEthClientCommand(logger *zap.Logger, txHandler services.Transactio
 			if err != nil {
 				return fmt.Errorf("failed to get config path: %w", err)
 			}
-
-			_ = godotenv.Load()
 
 			cfg, err := loadConfig(configPath)
 			if err != nil {

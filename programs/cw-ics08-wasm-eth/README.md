@@ -46,7 +46,7 @@ Once built, the wasm binary needs to be stored on the Cosmos chain through gover
 The relayer creates the client on the Cosmos chain where the bytecode is stored. `--wasm-checksum` is the checksum of the wasm bytecode in hex:
 
 ```bash
-./relayer create-clients-cosmos --config config.json --wasm-checksum <hex>
+./relayer create-clients-cosmos --env-file .env --config config.json --wasm-checksum <hex>
 ```
 
 The full sequence is in [docs/runbooks/E2E_LOCAL.md](../../docs/runbooks/E2E_LOCAL.md#local-cosmos--ethereum-e2e).
