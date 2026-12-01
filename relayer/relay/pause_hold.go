@@ -89,8 +89,14 @@ func (m *Module) recvsHeldByPause(ctx context.Context) bool {
 // with nothing else outstanding the hold, and the HELD line in `relayer status`,
 // then outlived the pause. A failed read keeps the hold.
 //
-// It takes batchMu, so callers must not hold it.
+// The unheld case is one atomic load and never touches batchMu, as in
+// clientStillHeld: a live batch holds that lock across proving and sending, and
+// the flush pass must not wait for it to find there is nothing to re-check.
+// While held it takes batchMu, so callers must not hold it.
 func (m *Module) recheckRecvPause(ctx context.Context) {
+	if m.recvPauseHold.Load() == nil {
+		return
+	}
 	m.batchMu.Lock()
 	defer m.batchMu.Unlock()
 	if m.recvPaused {

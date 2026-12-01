@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"relayer/chain"
 	"relayer/services"
@@ -380,6 +381,34 @@ func TestPauseHold(t *testing.T) {
 		}
 		if dst.reads != 3 || dst.relayCalls != 0 {
 			t.Fatalf("reads=%d relayCalls=%d, want 3 reads (the batch, two flushes) and no send", dst.reads, dst.relayCalls)
+		}
+	})
+
+	// A live batch holds batchMu across proving and sending, for minutes at a
+	// time. With no hold armed, the flush pass must not wait for it just to find
+	// nothing to re-check; it did, and so started its enumeration only after the
+	// batch had finished. Found in review.
+	t.Run("a flush with no hold does not wait for a live batch", func(t *testing.T) {
+		src := &listerSource{mockSource: mockSource{latest: 100}}
+		dst := &pausableRouterDest{}
+		m := NewModule("cosmos->eth", "client-0", src, dst, &mockBuilder{}, WithPacketFlush(0, 0))
+
+		m.batchMu.Lock() // a batch in flight
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			captureLog(func() { m.flushOnce(context.Background(), src) })
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			m.batchMu.Unlock()
+			<-done
+			t.Fatal("the flush pass waited for the live batch's lock with no receive hold armed")
+		}
+		m.batchMu.Unlock()
+		if src.callCount() != 1 || dst.reads != 0 {
+			t.Fatalf("enumerations=%d reads=%d, want 1 enumeration and no read", src.callCount(), dst.reads)
 		}
 	})
 
