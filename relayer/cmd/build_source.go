@@ -388,7 +388,7 @@ func buildCosmosToEthSource(
 	}
 
 	deps := services.RelayDeps{
-		Cosmos: services.CosmosEndpoint{Client: cosmosClient},
+		Cosmos: services.CosmosEndpoint{Client: cosmosClient, RPCURL: c2e.TmRpcUrl},
 		EVM: services.EVMEndpoint{
 			Client: ethClient, WSURL: c2e.EthWsUrl, BeaconAPIURL: e2c.BeaconUrl,
 			Contracts: services.EVMContracts{

@@ -105,7 +105,7 @@ func buildCosmosToL2Dest(
 	}
 
 	deps := services.RelayDeps{
-		Cosmos: services.CosmosEndpoint{Client: cosmosClient},
+		Cosmos: services.CosmosEndpoint{Client: cosmosClient, RPCURL: c2l.TmRpcUrl},
 		EVM: services.EVMEndpoint{Client: ethClient, WSURL: c2l.EthWsUrl, Contracts: services.EVMContracts{
 			Router: common.HexToAddress(c2l.ICS26Address), SignatureVerifier: common.HexToAddress(c2l.SignatureVerifier),
 			Membership: common.HexToAddress(c2l.Membership), Misbehaviour: common.HexToAddress(c2l.Misbehaviour),
