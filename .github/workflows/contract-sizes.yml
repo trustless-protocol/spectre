@@ -1,0 +1,38 @@
+name: Contract sizes
+
+# Temporarily disabled: this workflow only runs on manual dispatch for now, like the
+# others. Re-enable auto-runs by restoring the push/pull_request triggers below.
+on:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+  # pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          # Pinning avoids foundryup's "latest stable" GitHub API lookup, which
+          # has intermittently failed CI with 504s before tests even start.
+          version: v1.8.5
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install JS deps (forge remappings)
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if bun install --frozen-lockfile; then
+              exit 0
+            fi
+            sleep $((attempt * 15))
+          done
+          bun install --frozen-lockfile
+
+      # Fails when a contract built from contracts/ comes within 64 bytes of the
+      # EIP-170 runtime or EIP-3860 initcode size limit, and prints every size.
+      - name: Check contract sizes
+        run: scripts/solidity/check-contract-sizes.sh
