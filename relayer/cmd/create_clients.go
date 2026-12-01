@@ -362,10 +362,10 @@ func CreateClientsCosmos(logger *zap.Logger) *cobra.Command {
 					// key keeps the creator role, and with it the power to change
 					// allowed_relayers, until the operator drops it (#613 11.1).
 					logger.Sugar().Warnf(
-						"create-clients-cosmos[l2]: the relayer key stays the client creator of %s and can change "+
-							"its allowed_relayers; with that key, register the counterparty "+
-							"(tx ibc client add-counterparty %s <counterparty-client-id> \"\"), then run "+
-							"tx ibc client delete-client-creator %s",
+						"create-clients-cosmos[l2]: the relayer key stays the client creator of %s, which on "+
+							"ibc-go v10.1 or later can change its allowed_relayers; with that key, register the "+
+							"counterparty (tx ibc client add-counterparty %s <counterparty-client-id> \"\"), then run "+
+							"tx ibc client delete-client-creator %s (on ibc-go v10.0 the registration deletes the creator)",
 						l2ClientID, l2ClientID, l2ClientID)
 					continue
 				}

@@ -20,9 +20,9 @@
 #
 #   GAIAD=/path/to/gaiad ./scripts/local/capture_membership_fixture.sh [out.json]
 #
-# GAIAD must be built with ibc-go v10 (IBC v2). PACKETS (default 8) and SEQUENCE
-# (default 4) choose the packets; RPC_PORT, P2P_PORT and GRPC_PORT (36657, 36656,
-# 39090) keep it off a devnet's ports.
+# GAIAD must be built with ibc-go v10.1 or later (IBC v2 and delete-client-creator).
+# PACKETS (default 8) and SEQUENCE (default 4) choose the packets; RPC_PORT, P2P_PORT
+# and GRPC_PORT (36657, 36656, 39090) keep it off a devnet's ports.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

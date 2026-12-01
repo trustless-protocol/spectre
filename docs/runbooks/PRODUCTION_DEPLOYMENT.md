@@ -312,19 +312,19 @@ the beacon nodes of your list of trusted endpoints as `--witness-beacon`.
 
 #### The client creator on Cosmos
 
-ibc-go makes the key that sends `MsgCreateClient` the client creator. Until the
-creator is deleted, that key, besides governance, can change the client's
-`allowed_relayers` and so refuse every other relayer's update.
-`create-clients-cosmos` registers the counterparty and deletes the creator in one
-transaction. An L2 client created without `counterparty_client_id` keeps its
-creator, because only the creator can register the counterparty: with that key,
-run `tx ibc client add-counterparty`, then
-`tx ibc client delete-client-creator <client-id>`. A client created before this
-step existed still has its creator; delete it the same way. Before launch,
-`query ibc client creator <client-id>` must print an empty creator for every
-client. After that, only governance can change `allowed_relayers`. The Cosmos
-chain must run ibc-go v10.1.0 or later: v10.0 has neither the delete nor
-`allowed_relayers`, and rejects the transaction.
+ibc-go makes the key that sends `MsgCreateClient` the client creator. Until it is
+deleted, that key can change the client's `allowed_relayers` and so refuse every
+other relayer's update; after that, only governance can. On ibc-go v10.0,
+registering the counterparty deletes the creator and `allowed_relayers` does not
+exist; the list below is for v10.1 or later.
+
+- `create-clients-cosmos` deletes it in the transaction that registers the
+  counterparty.
+- An L2 client created without `counterparty_client_id` keeps it. With the same key:
+  `tx ibc client add-counterparty`, then `tx ibc client delete-client-creator <client-id>`.
+- A client created by an older relayer keeps it too: delete it the same way.
+- Before launch: `query ibc client creator <client-id>` prints an empty creator for
+  every client.
 
 ### Governed client migration
 

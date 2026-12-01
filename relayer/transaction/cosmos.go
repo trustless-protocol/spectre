@@ -12,6 +12,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"strings"
 	"time"
 
 	"relayer/chain"
@@ -20,6 +21,7 @@ import (
 
 	sdkmath "cosmossdk.io/math"
 
+	abci "github.com/cometbft/cometbft/abci/types"
 	coretypes "github.com/cometbft/cometbft/rpc/core/types"
 	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
@@ -27,6 +29,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkbech32 "github.com/cosmos/cosmos-sdk/types/bech32"
+	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
 	txservice "github.com/cosmos/cosmos-sdk/types/tx"
 	sdksigning "github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
@@ -40,7 +43,7 @@ import (
 	exported "github.com/cosmos/ibc-go/v10/modules/core/exported"
 )
 
-func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.CosmosEndpoint, clientState exported.ClientState, consensusState exported.ConsensusState, counterpartyClientID string) (string, error) {
+func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.CosmosEndpoint, clientState exported.ClientState, consensusState exported.ConsensusState, counterpartyClientID string) (_ string, err error) {
 	log.Printf("[CreateEthClient] starting")
 	// counterpartyClientID is the client on the counterparty chain that tracks Cosmos.
 	// It is a config value known upfront (registration is only a naming binding in
@@ -83,6 +86,23 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 		return "", err
 	}
 	log.Printf("[CreateEthClient] gas config: gasLimit=%d fee=%d%s", gasLimit, feeAmount, feeDenom)
+
+	// Learn how this chain drops the client creator before anything lands, so a chain
+	// that cannot take MsgDeleteClientCreator is not left with a created but
+	// unregistered client (#613 11.1).
+	deleteCreator := false
+	if counterpartyClientID != "" {
+		if deleteCreator, err = h.chainNeedsCreatorDelete(stdCtx, endpoint); err != nil {
+			return "", err
+		}
+		if deleteCreator {
+			log.Printf("[CreateEthClient] the chain answers the ClientCreator query (ibc-go v10.1+): " +
+				"MsgDeleteClientCreator follows the registration")
+		} else {
+			log.Printf("[CreateEthClient] the chain does not know the ClientCreator query (ibc-go v10.0): " +
+				"registering the counterparty deletes the creator")
+		}
+	}
 
 	// Creating and registering the client can broadcast two Cosmos transactions.
 	// Keep both sequence reads and broadcasts exclusive with relay batches so a
@@ -224,9 +244,21 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 		return newClientID, nil
 	}
 
-	// Register the counterparty and delete the client creator, as one transaction.
-	registerMsgs := registerCounterpartyMsgs(newClientID, counterpartyClientID, signerAddr)
-	log.Printf("[CreateEthClient] MsgRegisterCounterparty and MsgDeleteClientCreator built for clientID=%s", newClientID)
+	// From here on the client exists on chain. Running create-clients-cosmos again would
+	// create another client, so a failure says how to finish this one by hand.
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%w; client %s exists on chain: do not re-run create-clients-cosmos, which would "+
+				"create another client; finish this one with the same key: %s",
+				err, newClientID, finishRegistrationCommands(newClientID, counterpartyClientID, deleteCreator))
+		}
+	}()
+
+	// Register the counterparty and, where the chain keeps the creator, delete it in the
+	// same transaction.
+	registerMsgs := registerCounterpartyMsgs(newClientID, counterpartyClientID, signerAddr, deleteCreator)
+	label := msgNames(registerMsgs)
+	log.Printf("[CreateEthClient] %s built for clientID=%s", label, newClientID)
 
 	// Re-query account info (sequence incremented after first tx)
 	log.Printf("[CreateEthClient] querying cosmos account info for register counterparty")
@@ -296,7 +328,7 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 		return "", fmt.Errorf("failed to encode register counterparty tx: %w", err)
 	}
 
-	log.Printf("[CreateEthClient] broadcasting MsgRegisterCounterparty")
+	log.Printf("[CreateEthClient] broadcasting %s", label)
 	bctx2, bcancel2 := context.WithTimeout(stdCtx, cosmosRPCTimeout)
 	result2, err := endpoint.CosmosClient().BroadcastTxSync(bctx2, txBytes2)
 	bcancel2()
@@ -305,11 +337,10 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 	}
 
 	if result2.Code != 0 {
-		return "", fmt.Errorf("register counterparty tx (MsgRegisterCounterparty + MsgDeleteClientCreator) for created client %s failed with code %d: %s",
-			newClientID, result2.Code, result2.Log)
+		return "", fmt.Errorf("register counterparty tx (%s) failed with code %d: %s", label, result2.Code, result2.Log)
 	}
 
-	log.Printf("[CreateEthClient] MsgRegisterCounterparty and MsgDeleteClientCreator broadcast successfully. Hash: %s", result2.Hash.String())
+	log.Printf("[CreateEthClient] %s broadcast successfully. Hash: %s", label, result2.Hash.String())
 
 	// Wait for the counterparty registration to be committed before returning. The
 	// caller may immediately build another tx from this same account (e.g.
@@ -317,14 +348,14 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 	// that tx queries the account sequence — a still-uncommitted registration hands
 	// back the pre-registration sequence and the next tx fails with
 	// "account sequence mismatch".
-	log.Printf("[CreateEthClient] waiting for MsgRegisterCounterparty tx result")
+	log.Printf("[CreateEthClient] waiting for %s tx result", label)
 	txResult2, err := h.waitForTxResult(stdCtx, endpoint, result2.Hash, 30*time.Second)
 	if err != nil {
-		return "", fmt.Errorf("failed waiting for MsgRegisterCounterparty tx: %w", err)
+		return "", fmt.Errorf("failed waiting for %s tx: %w", label, err)
 	}
 	if txResult2.TxResult.Code != 0 {
-		return "", fmt.Errorf("register counterparty tx (MsgRegisterCounterparty + MsgDeleteClientCreator) for created client %s failed with code %d: %s",
-			newClientID, txResult2.TxResult.Code, txResult2.TxResult.Log)
+		return "", fmt.Errorf("register counterparty tx (%s) failed with code %d: %s",
+			label, txResult2.TxResult.Code, txResult2.TxResult.Log)
 	}
 	log.Printf("[CreateEthClient] counterparty registered and client creator deleted for clientID=%s", newClientID)
 
@@ -332,19 +363,84 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 }
 
 // registerCounterpartyMsgs returns the messages of the transaction that follows
-// MsgCreateClient: register the counterparty, then delete the client creator
-// (#613 11.1).
+// MsgCreateClient: register the counterparty, then, when the chain keeps the client
+// creator after that (deleteCreator, ibc-go v10.1.0 or later), delete it (#613 11.1).
 //
 // ibc-go records the signer of MsgCreateClient as the client creator. Until the
 // creator is deleted, that key, besides governance, may change the client config,
 // allowed_relayers included: whoever steals the relayer key could then refuse
 // every other relayer's MsgUpdateClient. Registering needs the creator, so the
-// delete comes second; one transaction makes both land or neither.
-func registerCounterpartyMsgs(clientID, counterpartyClientID, signer string) []sdk.Msg {
-	return []sdk.Msg{
+// delete comes second; one transaction makes both land or neither. ibc-go v10.0.x
+// deletes the creator inside MsgRegisterCounterparty and does not know
+// MsgDeleteClientCreator, so it would refuse the whole transaction.
+func registerCounterpartyMsgs(clientID, counterpartyClientID, signer string, deleteCreator bool) []sdk.Msg {
+	msgs := []sdk.Msg{
 		clienttypesv2.NewMsgRegisterCounterparty(clientID, [][]byte{[]byte("")}, counterpartyClientID, signer),
-		clienttypes.NewMsgDeleteClientCreator(clientID, signer),
 	}
+	if deleteCreator {
+		msgs = append(msgs, clienttypes.NewMsgDeleteClientCreator(clientID, signer))
+	}
+	return msgs
+}
+
+// clientCreatorQueryPath is ibc-go's ClientCreator query. It shipped in v10.1.0 with
+// MsgDeleteClientCreator and allowed_relayers; v10.0.x has none of them.
+const clientCreatorQueryPath = "/ibc.core.client.v1.Query/ClientCreator"
+
+// chainNeedsCreatorDelete reports whether the chain keeps the client creator after
+// MsgRegisterCounterparty, so MsgDeleteClientCreator must follow (ibc-go v10.1.0 or
+// later), rather than deleting it itself on registration (v10.0.x). It asks the
+// ClientCreator query, which shipped together with that message.
+func (h *Handler) chainNeedsCreatorDelete(stdCtx context.Context, endpoint services.CosmosEndpoint) (bool, error) {
+	// Any valid client id will do: only whether the chain knows the query matters.
+	req, err := proto.Marshal(&clienttypes.QueryClientCreatorRequest{ClientId: "08-wasm-0"})
+	if err != nil {
+		return false, fmt.Errorf("marshal the client creator query: %w", err)
+	}
+	qctx, qcancel := context.WithTimeout(stdCtx, cosmosRPCTimeout)
+	result, err := endpoint.CosmosClient().ABCIQuery(qctx, clientCreatorQueryPath, req)
+	qcancel()
+	if err != nil {
+		return false, fmt.Errorf("query %s to learn how the chain deletes the client creator: %w", clientCreatorQueryPath, err)
+	}
+	return classifyClientCreatorQuery(result.Response)
+}
+
+// classifyClientCreatorQuery reads the chain's answer to the ClientCreator query: an
+// answer means ibc-go v10.1.0 or later, an unknown query path means v10.0.x. Anything
+// else is an error, so create-clients-cosmos stops before MsgCreateClient instead of
+// guessing.
+func classifyClientCreatorQuery(resp abci.ResponseQuery) (bool, error) {
+	if resp.Code == 0 {
+		return true, nil
+	}
+	if resp.Codespace == errortypes.ErrUnknownRequest.Codespace() && resp.Code == errortypes.ErrUnknownRequest.ABCICode() {
+		return false, nil
+	}
+	return false, fmt.Errorf("query %s failed with code %d (codespace %q): %s",
+		clientCreatorQueryPath, resp.Code, resp.Codespace, resp.Log)
+}
+
+// finishRegistrationCommands is what an operator runs, with the key that created
+// clientID, to finish it when create-clients-cosmos stops after MsgCreateClient. A
+// step that already landed fails harmlessly: a second registration is refused, and
+// the delete finds no creator.
+func finishRegistrationCommands(clientID, counterpartyClientID string, deleteCreator bool) string {
+	register := fmt.Sprintf("tx ibc client add-counterparty %s %s \"\"", clientID, counterpartyClientID)
+	if !deleteCreator {
+		return register + " (on this chain, ibc-go v10.0, registering also deletes the creator)"
+	}
+	return register + ", then tx ibc client delete-client-creator " + clientID
+}
+
+// msgNames names msgs for logs, e.g. "MsgRegisterCounterparty + MsgDeleteClientCreator".
+func msgNames(msgs []sdk.Msg) string {
+	names := make([]string, len(msgs))
+	for i, msg := range msgs {
+		typeURL := sdk.MsgTypeURL(msg)
+		names[i] = typeURL[strings.LastIndex(typeURL, ".")+1:]
+	}
+	return strings.Join(names, " + ")
 }
 
 // extractClientID parses the client_id from the MsgCreateClient tx result events.
