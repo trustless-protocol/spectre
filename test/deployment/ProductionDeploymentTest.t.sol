@@ -14,6 +14,7 @@ import { IICS02Client } from "contracts/core/interfaces/IICS02Client.sol";
 import { SignatureVerifier } from "contracts/light-clients/spectre/SignatureVerifier.sol";
 import { IGroth16Verifier } from "contracts/light-clients/spectre/interfaces/IGroth16Verifier.sol";
 import { IBCRolesLib } from "contracts/shared/access/IBCRolesLib.sol";
+import { IBCSelectorLib } from "scripts/deployments/IBCSelectorLib.sol";
 import { ILightClient } from "contracts/light-clients/interfaces/ILightClient.sol";
 import { ISpectreClient } from "contracts/light-clients/spectre/interfaces/ISpectreClient.sol";
 import { ISpectreTendermintMsgs } from "contracts/light-clients/spectre/messages/ISpectreTendermintMsgs.sol";
@@ -57,6 +58,7 @@ contract ProductionDeploymentTest is Test {
         _setAddressEnv("GOVERNANCE_ADMIN", governance);
         _setAddressEnv("UPGRADER_ACCOUNT", address(new ProductionUpgraderMock()));
         _setAddressEnv("RELAYER_ACCOUNT", address(0xB002));
+        _setAddressEnv("RELAYER_ACCOUNT_2", address(0xB00A));
         _setAddressEnv("PAUSER_1", address(0xB003));
         _setAddressEnv("PAUSER_2", address(0xB004));
         _setAddressEnv("UNPAUSER_ACCOUNT", address(0xB005));
@@ -102,12 +104,23 @@ contract ProductionDeploymentTest is Test {
         assertTrue(new ProductionVerify().run());
 
         _checkUpgradeGuardianCancels(deployment);
+        _checkRelayers(deployment);
 
         ProductionVerify verifier = new ProductionVerify();
         address configuredUpgrader = vm.envAddress("UPGRADER_ACCOUNT");
         address configuredUnpauser = vm.envAddress("UNPAUSER_ACCOUNT");
         address configuredRateLimiter = vm.envAddress("RATE_LIMITER_ACCOUNT");
         address configuredGuardian = vm.envAddress("UPGRADE_GUARDIAN_ACCOUNT");
+        address configuredRelayer2 = vm.envAddress("RELAYER_ACCOUNT_2");
+
+        // #613 9.3: a second relayer named here must hold the role, and be a key of its own.
+        _setAddressEnv("RELAYER_ACCOUNT_2", address(0xB00B));
+        vm.expectRevert("relayer 2 role delay mismatch");
+        verifier.run();
+        _setAddressEnv("RELAYER_ACCOUNT_2", vm.envAddress("RELAYER_ACCOUNT"));
+        vm.expectRevert("role separation failure");
+        verifier.run();
+        _setAddressEnv("RELAYER_ACCOUNT_2", configuredRelayer2);
 
         // Verification must reject a deployment where nobody can cancel a scheduled upgrade in time: the guardian
         // account does not hold the role, or UPGRADER_ROLE is back on its default guardian, governance.
@@ -264,9 +277,71 @@ contract ProductionDeploymentTest is Test {
         vm.expectRevert();
         deployer.run();
 
+        // #613 9.3: the second relayer is another operator's key, so it is never the first relayer's key, nor any
+        // other principal's. Like the guardian, a value that is set must be an address.
+        _setValidEnv();
+        _setAddressEnv("RELAYER_ACCOUNT_2", vm.envAddress("RELAYER_ACCOUNT"));
+        vm.expectRevert("role separation failure");
+        deployer.run();
+
+        _setValidEnv();
+        _setAddressEnv("RELAYER_ACCOUNT_2", vm.envAddress("PAUSER_1"));
+        vm.expectRevert("role separation failure");
+        deployer.run();
+
+        _setValidEnv();
+        vm.setEnv("RELAYER_ACCOUNT_2", "0xnot-an-address");
+        vm.expectRevert();
+        deployer.run();
+
         // Last, because each replaces the deployment the environment points at.
         _checkPauserAsUpgradeGuardian();
         _checkOptionalUpgradeGuardian();
+        _checkOptionalSecondRelayer();
+    }
+
+    /// @dev #613 9.3: both operators' keys can call every relayer function on the router at once; any other key can
+    ///      call none of them, so nobody else can finish an acknowledgement or a timeout.
+    function _checkRelayers(string memory deployment) internal view {
+        AccessManager manager = AccessManager(deployment.readAddress(".accessManager"));
+        address router = deployment.readAddress(".ics26Router");
+        bytes4[] memory selectors = IBCSelectorLib.ics26RelayerSelectors();
+        address[3] memory callers =
+            [vm.envAddress("RELAYER_ACCOUNT"), vm.envAddress("RELAYER_ACCOUNT_2"), address(0xB00B)];
+
+        for (uint256 i = 0; i < selectors.length; ++i) {
+            for (uint256 j = 0; j < callers.length; ++j) {
+                (bool immediate, uint32 delay) = manager.canCall(callers[j], router, selectors[i]);
+                assertEq(immediate, j < 2);
+                assertEq(delay, 0);
+            }
+        }
+    }
+
+    /// @dev #613 9.3: the second relayer is optional. Deployed without one, only RELAYER_ACCOUNT relays, and
+    ///      verification follows the variable. Governance then adds the second operator with the call the runbook
+    ///      names.
+    function _checkOptionalSecondRelayer() internal {
+        _setValidEnv();
+        address relayer2 = vm.envAddress("RELAYER_ACCOUNT_2");
+        vm.setEnv("RELAYER_ACCOUNT_2", "");
+        string memory deployment = _deployWithoutGasMetering();
+        AccessManager manager = AccessManager(deployment.readAddress(".accessManager"));
+        ProductionVerify verifier = new ProductionVerify();
+
+        (bool member,) = manager.hasRole(IBCRolesLib.RELAYER_ROLE, relayer2);
+        assertFalse(member);
+        assertTrue(verifier.run());
+
+        // Naming a second relayer the deployment does not have is refused.
+        _setAddressEnv("RELAYER_ACCOUNT_2", relayer2);
+        vm.expectRevert("relayer 2 role delay mismatch");
+        verifier.run();
+
+        vm.prank(vm.envAddress("GOVERNANCE_ADMIN"));
+        manager.grantRole(IBCRolesLib.RELAYER_ROLE, relayer2, 0);
+        assertTrue(verifier.run());
+        _checkRelayers(deployment);
     }
 
     /// @dev #599 GOV-01: the upgrade guardian may be one of the pausers. The deployment and its verification accept

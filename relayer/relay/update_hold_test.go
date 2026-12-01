@@ -149,6 +149,19 @@ func TestClientUpdateHoldOnlyOnARefusal(t *testing.T) {
 				"not broadcast: %w", services.ErrClientAdvanced),
 			true,
 		},
+		// #613 9.3: the Ethereum client on Cosmos refuses the slower relayer's
+		// beacon update. Its DeliverTx cause carries ErrPermanentRelayFailure,
+		// which must not reach the hold through the error the destination returns.
+		{
+			"Ethereum client on Cosmos moved past the update",
+			fmt.Errorf("cosmos dest: beacon update (exec block 456) was built on slot 16, but the client is "+
+				"already at slot 24 (%v): %w", &services.CosmosTxFailure{
+				Stage: "DeliverTx", Code: 14, Codespace: "08-wasm",
+				Log: "trusted slot 16 is not the latest slot 24: wasm contract call failed",
+				Err: services.ErrPermanentRelayFailure,
+			}, services.ErrClientAdvanced),
+			true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

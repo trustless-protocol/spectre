@@ -53,6 +53,7 @@ contract ProductionVerify is Script {
         address upgrader = vm.envAddress("UPGRADER_ACCOUNT");
         address bootstrap = vm.envAddress("BOOTSTRAP_ACCOUNT");
         address relayer = vm.envAddress("RELAYER_ACCOUNT");
+        address relayer2 = ProductionConfigLib.optionalAddressEnv("RELAYER_ACCOUNT_2");
         address pauser1 = vm.envAddress("PAUSER_1");
         address pauser2 = vm.envAddress("PAUSER_2");
         address unpauser = vm.envAddress("UNPAUSER_ACCOUNT");
@@ -78,7 +79,17 @@ contract ProductionVerify is Script {
         require(ICS20Transfer(transfer).authority() == address(manager), "transfer authority mismatch");
 
         address[] memory principals = ProductionConfigLib.principalList(
-            bootstrap, governance, upgrader, relayer, pauser1, pauser2, unpauser, watcher, rateLimiter, upgradeGuardian
+            bootstrap,
+            governance,
+            upgrader,
+            relayer,
+            relayer2,
+            pauser1,
+            pauser2,
+            unpauser,
+            watcher,
+            rateLimiter,
+            upgradeGuardian
         );
         ProductionConfigLib.requireDistinct(principals, "role separation failure");
 
@@ -105,6 +116,11 @@ contract ProductionVerify is Script {
         _checkRoleDelay(manager, IBCRolesLib.UPGRADER_ROLE, upgrader, delay, "upgrader role delay is too short");
         _checkUpgradeGuardian(manager, upgradeGuardian);
         _checkRoleExactDelay(manager, IBCRolesLib.RELAYER_ROLE, relayer, 0, "relayer role delay mismatch");
+        if (relayer2 != address(0)) {
+            _checkRoleExactDelay(manager, IBCRolesLib.RELAYER_ROLE, relayer2, 0, "relayer 2 role delay mismatch");
+        } else {
+            console.log("RELAYER_ACCOUNT_2 not set: a second relayer is not verified");
+        }
         _checkRoleExactDelay(manager, IBCRolesLib.PAUSER_ROLE, pauser1, 0, "pauser 1 role delay mismatch");
         _checkRoleExactDelay(manager, IBCRolesLib.PAUSER_ROLE, pauser2, 0, "pauser 2 role delay mismatch");
         _checkRoleDelay(manager, IBCRolesLib.UNPAUSER_ROLE, unpauser, delay, "unpauser role delay is too short");
