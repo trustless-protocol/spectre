@@ -68,10 +68,32 @@ var clientNotActiveErrorSelectors = map[[4]byte]string{
 
 // clientAdvancedErrorSelectors are the SpectreClient errors that mean the client
 // moved past the height an update installs. They are read only for a client
-// update sent on its own (see preflightEthCall): any contract a packet reaches
-// can revert with the same four bytes.
+// update sent on its own (see preflightEthCall, and isLoneClientUpdateCall for a
+// mined one): any contract a packet reaches can revert with the same four bytes.
 var clientAdvancedErrorSelectors = map[[4]byte]string{
 	errorSelector("NonMonotonicHeightUpdate(uint64,uint64)"): "NonMonotonicHeightUpdate",
+}
+
+// loneClientUpdateSelectors are the calls that send a client update on its own,
+// as ethCallInput and SendEthTx encode them: through ICS26Router when the router
+// submits proofs, straight to SpectreClient otherwise. A function selector is
+// the same hash as an error selector.
+var loneClientUpdateSelectors = map[[4]byte]struct{}{
+	errorSelector("updateApplicationState(string,bytes)"): {},
+	errorSelector("updateConsensusState(string,bytes)"):   {},
+	errorSelector("updateApplicationState(bytes)"):        {},
+	errorSelector("updateConsensusState(bytes)"):          {},
+}
+
+// isLoneClientUpdateCall reports whether calldata sends a client update on its
+// own. The receipt path knows only the mined transaction, so it reads the call
+// it made: a multicall carrying an update and packets is not one.
+func isLoneClientUpdateCall(data []byte) bool {
+	if len(data) < 4 {
+		return false
+	}
+	_, ok := loneClientUpdateSelectors[[4]byte(data[:4])]
+	return ok
 }
 
 // routerPausedErrorSelectors are the errors a paused ICS26Router gives a
@@ -1750,6 +1772,18 @@ func (h *Handler) executeWithRetryAndResubmissionAtGasStep(
 						return receipt, submitDur, waitDur, fmt.Errorf(
 							"tx %s reverted with %s (status=0, gasUsed=%d): %w",
 							receipt.TxHash.Hex(), name, receipt.GasUsed, services.ErrRouterPaused,
+						)
+					}
+					// A client update sent on its own that another update overtook
+					// while it waited to be mined: the race the pre-flight reads
+					// before the send, lost after it -- two relayers' updates mined
+					// in one block (#613 9.3). Read for a lone update only, for the
+					// pre-flight's reason.
+					if name, ok := clientAdvancedErrorName(callErr); ok && isLoneClientUpdateCall(tx.Data()) {
+						return receipt, submitDur, waitDur, fmt.Errorf(
+							"tx %s reverted with %s (status=0, gasUsed=%d): the client moved past this update "+
+								"before it was mined: %w",
+							receipt.TxHash.Hex(), name, receipt.GasUsed, services.ErrClientAdvanced,
 						)
 					}
 				}

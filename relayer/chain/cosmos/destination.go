@@ -87,6 +87,14 @@ func (d *Destination) UpdateClient(ctx context.Context, clientID string, update 
 		return fmt.Errorf("cosmos dest: wait for chain catch-up: %w", err)
 	}
 	if err := d.worker.TxHandler.SendCosmosTxBatch(ctx, d.cosmos, msgs); err != nil {
+		// Another relayer's update landed between this one's build and its send.
+		// Not a refusal: the next pass rebuilds from the client's new slot. The
+		// cause stays in the text only, because a DeliverTx failure carries
+		// ErrPermanentRelayFailure, and that would hold the direction.
+		if trusted, latest, ok := overtakenBeaconUpdate(err); ok {
+			return fmt.Errorf("cosmos dest: beacon update (exec block %d) was built on slot %d, but the client "+
+				"is already at slot %d (%v): %w", update.Height, trusted, latest, err, services.ErrClientAdvanced)
+		}
 		return fmt.Errorf("cosmos dest: submit beacon update (exec block %d): %w", update.Height, err)
 	}
 	return nil

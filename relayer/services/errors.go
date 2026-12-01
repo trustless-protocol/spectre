@@ -77,8 +77,11 @@ var ErrValidatorCacheRace = errors.New("validator cache race")
 // client already moved past the height the update installs: another update
 // landed between the build and the send. On a Cosmos->EVM path the periodic
 // pinned-set rotation does that, because it runs outside the relay module's
-// update lock. Rebuilding from the client's current state makes progress, so it
-// is transient, and the relay neither holds nor raises an alarm on it.
+// update lock. On any path a second relayer serving it does too (#613 9.3): the
+// Ethereum light client on Cosmos refuses such an update with
+// TrustedSlotNotLatest. Rebuilding from the client's current state makes
+// progress, so it is transient, and the relay neither holds nor raises an alarm
+// on it.
 var ErrClientAdvanced = errors.New("destination client moved past this update")
 
 // ErrForcedRotationNotReady marks a forced pinned-set rotation that could not be
