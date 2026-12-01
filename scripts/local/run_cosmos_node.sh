@@ -7,6 +7,7 @@ set -x
 cd "$(dirname "$0")/../.."
 
 . ./scripts/local/gaiad_binary.sh
+. ./scripts/local/relayer_env.sh
 
 killall gaiad || true
 rm -rf "$HOME/.gaia" "$HOME/.gaia-val2" "$HOME/.gaia-val3" "$HOME/.gaia-val4"
@@ -209,6 +210,11 @@ for i in "${!HOMES[@]}"; do
     configure_node "$i"
 done
 
+# The relayer env file is not tracked. prepare_relayer_env (relayer_env.sh) starts it
+# from relayer/.env.example when it is missing, so it holds the ETH key, spending caps
+# and PROVER_ADDR besides the values below. It first checks for a stashed relayer/.env
+# that git re-applied to the sample or to the index.
+prepare_relayer_env "$RELAYER_ENV_FILE"
 COSMOS_PRIVATE_KEY="$("$GAIAD" keys export test1 --unarmored-hex --unsafe --keyring-backend "$KEYRING" --home "$PRIMARY_HOME" -y)"
 upsert_env_var "$RELAYER_ENV_FILE" "COSMOS_PRIVATE_KEY" "$COSMOS_PRIVATE_KEY"
 upsert_env_var "$RELAYER_ENV_FILE" "COSMOS_CHAIN_ID" "$CHAIN_ID"

@@ -157,7 +157,7 @@ func TestApplyEnvFile_ParseErrorDoesNotQuoteTheFile(t *testing.T) {
 }
 
 // Without --env-file nothing is read, not even a .env in the working directory:
-// that file is what handed the tracked sample keys to a deployment that forgot one
+// that file is what handed the sample keys to a deployment that forgot one
 // variable (#613 9.2).
 func TestRootCmd_ReadsNoFileWithoutTheFlag(t *testing.T) {
 	const name = "SPECTRE_ENVFILE_TEST_KEY"
@@ -176,10 +176,10 @@ func TestRootCmd_ReadsNoFileWithoutTheFlag(t *testing.T) {
 	if v := (*seen)[name]; v != nil {
 		t.Fatalf("%s = %q came from ./.env without --env-file", name, *v)
 	}
-	// The warning also says that relayer/.env holds sample keys: following its
-	// advice from relayer/ signs with them.
+	// The warning also says that relayer/.env may hold sample keys: following its
+	// advice from relayer/ can sign with them.
 	warned := logs.FilterLevelExact(zapcore.WarnLevel).FilterMessageSnippet("--env-file .env").
-		FilterMessageSnippet("relayer/.env holds devnet sample keys").Len()
+		FilterMessageSnippet("copied from relayer/.env.example, may hold devnet sample keys").Len()
 	if warned != 1 {
 		t.Fatalf("got %d warnings about the unread .env that name the sample keys, want 1: %v", warned, logs.All())
 	}
