@@ -21,6 +21,21 @@ import (
 // asks for, once, on the command line.
 const flagEnvFile = "env-file"
 
+// annotationReadsEnvironment marks a command that reads variables a .env file
+// could set: the commands that loaded ./.env themselves before --env-file. Only
+// these warn about a ./.env they do not read. Nothing else (the root, help,
+// completion, status) ever read that file, so the warning there is only noise.
+const annotationReadsEnvironment = "relayer/reads-environment"
+
+// readsEnvironment marks cmd with annotationReadsEnvironment and returns it.
+func readsEnvironment(cmd *cobra.Command) *cobra.Command {
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[annotationReadsEnvironment] = "true"
+	return cmd
+}
+
 // registerEnvFileFlag declares --env-file on cmd and every command below it.
 func registerEnvFileFlag(cmd *cobra.Command) {
 	cmd.PersistentFlags().String(flagEnvFile, "",
@@ -37,18 +52,21 @@ func registerEnvFileFlag(cmd *cobra.Command) {
 // operator asked for it, and carrying on without it would run on whatever the
 // environment happens to hold.
 //
-// Without the flag it reads nothing, and warns when the working directory has a
-// .env file, which an earlier relayer would have read: the commands that need a
-// key from it now fail asking for that key, and the warning says why.
+// Without the flag it reads nothing. A command that reads the environment
+// (readsEnvironment) then warns when the working directory has a .env file, which
+// an earlier relayer would have read: the commands that need a key from it now
+// fail asking for that key, and the warning says why.
 func loadEnvFile(cmd *cobra.Command, logger *zap.Logger) error {
 	path, err := cmd.Flags().GetString(flagEnvFile)
 	if err != nil {
 		return fmt.Errorf("failed to get --%s: %w", flagEnvFile, err)
 	}
 	if path == "" {
-		if info, err := os.Stat(".env"); err == nil && info.Mode().IsRegular() {
-			logger.Warn("the .env file in the working directory is not read; pass --" + flagEnvFile +
-				" .env to read it")
+		if _, readsEnv := cmd.Annotations[annotationReadsEnvironment]; readsEnv {
+			if info, err := os.Stat(".env"); err == nil && info.Mode().IsRegular() {
+				logger.Warn("the .env file in the working directory is not read; pass --" + flagEnvFile +
+					" .env to read it")
+			}
 		}
 		return nil
 	}
@@ -67,20 +85,20 @@ func loadEnvFile(cmd *cobra.Command, logger *zap.Logger) error {
 // both sorted. A variable set to the empty string counts as set, as it does for
 // godotenv.Load.
 //
-// A parse error is reported without the parser's message: godotenv quotes the
-// file around the error ("near ...", "unterminated quoted value ..."), and this
-// file holds private keys.
+// A read error is reported in full: it names the file, never its contents. A
+// parse error is reported without the parser's message: godotenv quotes the file
+// around the error ("near ...", "unterminated quoted value ..."), and this file
+// holds private keys.
 func applyEnvFile(
 	path string,
 	lookup func(string) (string, bool),
 	setenv func(string, string) error,
 ) (set, kept []string, err error) {
-	f, err := os.Open(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("--%s: %w", flagEnvFile, err)
 	}
-	defer f.Close()
-	values, err := godotenv.Parse(f)
+	values, err := godotenv.UnmarshalBytes(raw)
 	if err != nil {
 		return nil, nil, fmt.Errorf("--%s %s is not a file of KEY=value lines; "+
 			"the parser's message is not shown because it quotes the file", flagEnvFile, path)

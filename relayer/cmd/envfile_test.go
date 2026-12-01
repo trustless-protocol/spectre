@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/joho/godotenv"
@@ -39,14 +41,14 @@ func writeEnvFile(t *testing.T, dir, content string) string {
 	return path
 }
 
-// probeRoot is the real command tree with one more command, which records what a
-// command sees in the environment when it runs.
+// probeRoot is the real command tree with one more command, which reads the
+// environment as start does and records what it sees there when it runs.
 func probeRoot(t *testing.T, names ...string) (*cobra.Command, *observer.ObservedLogs, *map[string]*string) {
 	t.Helper()
 	core, logs := observer.New(zapcore.DebugLevel)
 	root := newRootCmd(zap.New(core))
 	seen := map[string]*string{}
-	root.AddCommand(&cobra.Command{
+	root.AddCommand(readsEnvironment(&cobra.Command{
 		Use: "probe",
 		RunE: func(*cobra.Command, []string) error {
 			for _, name := range names {
@@ -58,7 +60,7 @@ func probeRoot(t *testing.T, names ...string) (*cobra.Command, *observer.Observe
 			}
 			return nil
 		},
-	})
+	}))
 	root.SetOut(&strings.Builder{})
 	root.SetErr(&strings.Builder{})
 	return root, logs, &seen
@@ -103,6 +105,21 @@ func TestApplyEnvFile_MissingFileFailsAndSetsNothing(t *testing.T) {
 	_, _, err := applyEnvFile(path, os.LookupEnv, setenv)
 	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), path) {
 		t.Fatalf("err = %v, want a not-exist error naming %s", err, path)
+	}
+}
+
+// A file that cannot be read is reported with the reason: that error names the
+// file, never its contents. Only a parse error has its message withheld.
+func TestApplyEnvFile_ReadErrorIsReportedInFull(t *testing.T) {
+	dir := t.TempDir()
+	setenv := func(name, value string) error {
+		t.Errorf("setenv(%s) called for a file that cannot be read", name)
+		return nil
+	}
+
+	_, _, err := applyEnvFile(dir, os.LookupEnv, setenv)
+	if !errors.Is(err, syscall.EISDIR) || !strings.Contains(err.Error(), dir) {
+		t.Fatalf("err = %v, want the read error (is a directory) naming %s", err, dir)
 	}
 }
 
@@ -162,6 +179,60 @@ func TestRootCmd_ReadsNoFileWithoutTheFlag(t *testing.T) {
 	warned := logs.FilterLevelExact(zapcore.WarnLevel).FilterMessageSnippet("--env-file .env").Len()
 	if warned != 1 {
 		t.Fatalf("got %d warnings about the unread .env, want 1: %v", warned, logs.All())
+	}
+}
+
+// The warning explains why a command that reads the environment now fails asking
+// for a key ./.env used to supply. The root, help, completion and status never
+// read that file, so they stay quiet even where it exists.
+func TestRootCmd_NoWarningWhereNothingReadsTheEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("SPECTRE_ENVFILE_TEST_KEY=sample\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	for _, args := range [][]string{
+		{},
+		{"help"},
+		{"help", "start"},
+		{"completion", "bash"},
+		{"status", "--config", "absent.json"},
+		{"status", "reactivate", "--config", "absent.json"},
+	} {
+		t.Run(strings.Join(append([]string{"relayer"}, args...), " "), func(t *testing.T) {
+			root, logs, _ := probeRoot(t)
+			root.SetArgs(args)
+
+			_ = root.Execute() // status fails on the absent config, after the pre-run
+			if n := logs.FilterMessageSnippet("--env-file .env").Len(); n != 0 {
+				t.Fatalf("warned about the unread .env: %v", logs.All())
+			}
+		})
+	}
+}
+
+// The commands marked as reading the environment are the ones that loaded ./.env
+// themselves before --env-file (#613 9.2). status reads only its config and the
+// running relayer's endpoint.
+func TestRootCmd_MarksTheCommandsThatReadTheEnvironment(t *testing.T) {
+	want := []string{
+		"relayer create-clients-cosmos", "relayer create-clients-eth", "relayer genesis", "relayer start",
+		"relayer submit-misbehaviour", "relayer update-client", "relayer update-eth-client",
+	}
+	var got []string
+	var walk func(*cobra.Command)
+	walk = func(c *cobra.Command) {
+		for _, sub := range c.Commands() {
+			if _, ok := sub.Annotations[annotationReadsEnvironment]; ok {
+				got = append(got, sub.CommandPath())
+			}
+			walk(sub)
+		}
+	}
+	walk(newRootCmd(zap.NewNop()))
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("commands marked as reading the environment = %v, want %v", got, want)
 	}
 }
 
