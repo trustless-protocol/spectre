@@ -15,6 +15,7 @@ configuration after deployment.
   - [Pinning the trust root](#pinning-the-trust-root)
   - [Governed client migration](#governed-client-migration)
   - [Migrating the Ethereum 08-wasm client on Cosmos](#migrating-the-ethereum-08-wasm-client-on-cosmos)
+- [Relayer operators](#relayer-operators)
 - [Relayer port allowlist](#relayer-port-allowlist)
 - [Pausing](#pausing)
 - [Escrow upgrade compatibility](#escrow-upgrade-compatibility)
@@ -38,7 +39,7 @@ mode). The compiled code is the same under both forks; only its metadata differs
 
 | Script | Variables it reads |
 |---|---|
-| Both | `GOVERNANCE_ADMIN`, `BOOTSTRAP_ACCOUNT`, `RELAYER_ACCOUNT`, `PAUSER_1`, `PAUSER_2`, `UNPAUSER_ACCOUNT`, `UPGRADER_ACCOUNT`, `RATE_LIMITER_ACCOUNT`, `MISBEHAVIOUR_WATCHER`, `SECURITY_DELAY`, `PRODUCTION_ESCROW_CONFIG`, `VERIFIER_N4` to `VERIFIER_N128`, and the optional `UPGRADE_GUARDIAN_ACCOUNT` |
+| Both | `GOVERNANCE_ADMIN`, `BOOTSTRAP_ACCOUNT`, `RELAYER_ACCOUNT`, `PAUSER_1`, `PAUSER_2`, `UNPAUSER_ACCOUNT`, `UPGRADER_ACCOUNT`, `RATE_LIMITER_ACCOUNT`, `MISBEHAVIOUR_WATCHER`, `SECURITY_DELAY`, `PRODUCTION_ESCROW_CONFIG`, `VERIFIER_N4` to `VERIFIER_N128`, and the optional `UPGRADE_GUARDIAN_ACCOUNT` and `RELAYER_ACCOUNT_2` |
 | `ProductionVerify` only | `ACCESS_MANAGER`, `ICS26_ROUTER`, `ICS20_TRANSFER`, `SIGNATURE_VERIFIER` (the addresses the deployment returned), and the optional `PRODUCTION_LIGHT_CLIENTS` |
 
 The scripts are the reference for each variable's format and for which ones are optional; this
@@ -53,7 +54,7 @@ execution delay of zero by design, so the governance timelock is what protects
 role and selector changes made by the administrator.
 
 The `UPGRADER_ACCOUNT`, `UNPAUSER_ACCOUNT`, and `ID_CUSTOMIZER_ROLE` use the
-AccessManager delay. The relayer, pausers, misbehaviour watcher and upgrade
+AccessManager delay. The relayers, pausers, misbehaviour watcher and upgrade
 guardian are immediate operational roles.
 
 ### Cancelling a scheduled upgrade
@@ -415,6 +416,66 @@ not already run, because ibc-go refuses a migration to the current checksum
 consensus state without `next_sync_committee`, because a client that does not know
 its next committee cannot cross into the next sync-committee period.
 `create-clients-cosmos` always sets it; a hand-written bootstrap must too.
+
+## Relayer operators
+
+Only `RELAYER_ROLE` (role id 1) can call the router's `recvPacket`, `ackPacket`,
+`timeoutPacket`, `updateApplicationState` and `updateConsensusState`. A sender
+cannot finish its own refund on Ethereum: while no relayer runs, the
+acknowledgement or timeout of a packet sent from Ethereum waits, and its tokens
+stay in escrow until a relayer runs again. Run two relayers, from two operators,
+so that one operator stopping does not stop refunds.
+
+- **Trust:** every call `RELAYER_ROLE` opens still needs a valid proof, but the
+  role is also a defense layer: an attack through a broken light client needs a
+  relayer key as well. Each key granted is one more to protect, and revoking one
+  waits for the governance timelock. Grant it only to an operator you would trust
+  with the first key.
+- **At deployment:** set `RELAYER_ACCOUNT_2` to the second operator's Ethereum
+  key. `ProductionDeploy` grants it `RELAYER_ROLE` with no delay and refuses a key
+  equal to any other account, `RELAYER_ACCOUNT` included. `ProductionVerify`
+  checks the grant when the variable is set.
+- **After deployment:** governance calls `grantRole(1, <address>, 0)` on the
+  AccessManager through its timelock, so it takes at least `SECURITY_DELAY`:
+  grant the key before it is needed. `revokeRole(1, <address>)` removes an
+  operator the same way. From then on, set `RELAYER_ACCOUNT_2` to that key when
+  running `ProductionVerify`. The AccessManager does not list role members; its
+  `RoleGranted` and `RoleRevoked` events do:
+
+  ```bash
+  cast logs --rpc-url <rpc> --address <access manager> --from-block <deployment block> \
+    'RoleGranted(uint64 indexed roleId, address indexed account, uint32 delay, uint48 since, bool newMember)' 1
+  cast logs --rpc-url <rpc> --address <access manager> --from-block <deployment block> \
+    'RoleRevoked(uint64 indexed roleId, address indexed account)' 1
+  ```
+
+- **Joining the path:** the second operator starts from a copy of the first
+  operator's `config.json` (contract addresses, client ids), points its endpoints
+  at its own nodes, and loads its own keys from its own env file. It never runs
+  `create-clients-cosmos` or `create-clients-eth`: those create new clients.
+  Leave `ROLE_MANAGER` unset: it defaults to the router, so client updates go
+  through the router and `RELAYER_ROLE` is all the key needs. That holds for a
+  client created with the router as its role manager, the default of
+  `create-clients-eth`.
+- **Nothing shared:** each operator runs its own host, Ethereum key, Cosmos key,
+  RPC endpoints and prover (`PROVER_ADDR`). Each prover must serve the proving
+  keys of the deployed `Groth16Verifier_N{N}`, or every client update fails: set
+  `PROVER_VK_SHA256` and the relayer refuses any other prover. Two hosts on one
+  key hand out the same nonce or account sequence, and the relayer's signer locks
+  see only their own machine.
+- **Cosmos `allowed_relayers`:** empty by default, which lets any account relay.
+  When it is set, ibc-go refuses `MsgUpdateClient`, `MsgRecvPacket`,
+  `MsgAcknowledgement` and `MsgTimeout` from every other signer, so list both
+  operators' Cosmos addresses. The client creator (the key that ran
+  `create-clients-cosmos`) and governance can change the list
+  (`MsgUpdateClientConfig`).
+- **Both running at once:** the relayers do not coordinate, so both may submit
+  the same packet. It still lands once: the router answers a repeated
+  `recvPacket`, `ackPacket` or `timeoutPacket` with `Noop`. The repeated
+  transaction is still mined and paid for, with the client update it carries, so
+  fund both Ethereum keys for it. When both update a client at once, an update
+  overtaken by the other relayer's is not applied, on either chain: that relayer
+  logs a warning, rebuilds against the client's new height and carries on.
 
 ## Relayer port allowlist
 

@@ -135,8 +135,9 @@ func (h *Handler) minedBlockFloor(client *ethclient.Client) uint64 {
 // theirs, and one more is read: NonMonotonicHeightUpdate is
 // ErrClientAdvanced, not a refusal. The periodic pinned-set rotation runs
 // outside the relay module's update lock, so it can land a newer height while a
-// packet-driven update is being proven; holding on that would stall the path
-// over a race the next pass rebuilds past. Anything carrying a packet reaches an
+// packet-driven update is being proven, and so can a second relayer serving the
+// same path (#613 9.3); holding on that would stall the path over a race the
+// next pass rebuilds past. Anything carrying a packet reaches an
 // application's callback, which can revert with the same four bytes, so the
 // selector is not read there.
 //

@@ -295,6 +295,8 @@ func TestDestination(t *testing.T) {
 		}
 	})
 
+	updateClientOvertakenSubtests(t)
+
 	// Folding several messages into one transaction only works if the handler can
 	// submit them atomically. Without that guarantee a split would land the client
 	// update in one block and the packets in another, against a client state the

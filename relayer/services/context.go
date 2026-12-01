@@ -10,7 +10,14 @@ import (
 
 // CosmosEndpoint is the transport to a Cosmos chain. It deliberately carries
 // no counterparty state or transaction configuration.
-type CosmosEndpoint struct{ Client *rpchttp.HTTP }
+//
+// RPCURL is the address Client was dialled from. The live subscriber needs it to
+// open a new connection of its own for each subscription session; a client only
+// used for queries can leave it empty.
+type CosmosEndpoint struct {
+	Client *rpchttp.HTTP
+	RPCURL string
+}
 
 // EVMContracts contains the contracts used by the EVM side of a relay path.
 // Zero addresses retain the former "not configured" behaviour; consumers that
