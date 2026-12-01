@@ -68,10 +68,10 @@ abstract contract ICS20InvariantHandler is Test {
         _limitValues.push(baseLimit);
     }
 
-    /// @notice The rate limiter sets a new limit: it disables the limit one time in eight, and otherwise sets anything
-    /// from 1 to twice the base limit. Usage already counted must not change: a new limit applies from now on.
+    /// @notice The rate limiter sets a new limit, anything from 1 to twice the base limit, or disables it when
+    /// `_disablesLimit` says so. Usage already counted must not change: a new limit applies from now on.
     function setRateLimit(uint256 seed) external {
-        uint256 newLimit = seed % 8 == 0 ? 0 : bound(seed, 1, 2 * baseLimit);
+        uint256 newLimit = _disablesLimit(seed) ? 0 : bound(seed, 1, 2 * baseLimit);
         uint256 usage = _ESCROW.getDailyUsage(address(token));
 
         _ESCROW.setRateLimit(address(token), newLimit);
@@ -130,6 +130,9 @@ abstract contract ICS20InvariantHandler is Test {
             }
         }
     }
+
+    /// @notice Whether the retune drawn from `seed` disables the limit
+    function _disablesLimit(uint256 seed) internal pure virtual returns (bool);
 
     /// @notice `sender` sends `amount` of the token to the counterparty. A send above the limit in force must be
     /// refused, since its refund could never be paid; a send must not change the usage.

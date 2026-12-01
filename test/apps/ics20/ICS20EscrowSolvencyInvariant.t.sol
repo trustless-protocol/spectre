@@ -13,10 +13,10 @@ import { ICS20InvariantHandler, ICS20InvariantSetup } from "test/apps/ics20/ICS2
 
 /// @notice Plays honest users and relayers on both sides of one client, for one token: users here send to the
 /// counterparty, which delivers each packet or answers it with an error, or lets it time out; the counterparty sends to
-/// users here; the rate limiter retunes the limit; time passes. A refund the rate limit refuses stays owed and is
-/// retried; a receive it refuses is answered with an error acknowledgement, and the counterparty refunds its sender.
-/// The counterparty's side is a ledger: for a token native here, the vouchers the counterparty has minted; for a
-/// counterparty-native denom, what the counterparty holds in escrow.
+/// users here; the rate limiter retunes the limit, and disables it one time in eight; time passes. A refund the rate
+/// limit refuses stays owed and is retried; a receive it refuses is answered with an error acknowledgement, and the
+/// counterparty refunds its sender. The counterparty's side is a ledger: for a token native here, the vouchers the
+/// counterparty has minted; for a counterparty-native denom, what the counterparty holds in escrow.
 contract EscrowSolvencyHandler is ICS20InvariantHandler {
     /// @notice How the counterparty answered a packet sent from here
     enum Answer {
@@ -227,6 +227,12 @@ contract EscrowSolvencyHandler is ICS20InvariantHandler {
             }
         }
         return (false, 0);
+    }
+
+    /// @notice One retune in eight disables the limit. The seed is hashed first: forge's dictionary favours multiples
+    /// of eight, and `seed % 8 == 0` alone disabled about 28% of retunes.
+    function _disablesLimit(uint256 seed) internal pure override returns (bool) {
+        return uint256(keccak256(abi.encode(seed))) % 8 == 0;
     }
 
     function _removeOutbound(uint256 index) internal {

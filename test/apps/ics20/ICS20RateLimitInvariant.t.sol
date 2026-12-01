@@ -130,6 +130,12 @@ contract RateLimitHandler is ICS20InvariantHandler {
         }
     }
 
+    /// @notice The limit stays enabled here: a disabled limit bounds nothing, so the window invariants could not check
+    /// any window it was in force in. The solvency suite covers a disabled limit.
+    function _disablesLimit(uint256) internal pure override returns (bool) {
+        return false;
+    }
+
     function _remove(uint256 index) internal {
         _pending[index] = _pending[_pending.length - 1];
         _pending.pop();
@@ -139,8 +145,8 @@ contract RateLimitHandler is ICS20InvariantHandler {
 /// @notice The rate limit bounds what an attacker who forges every packet and acknowledgement can take, while the rate
 /// limiter retunes it: at most the highest limit in force within one block, and twice that within any 24 hours (the
 /// full limit at once, then the limit again as usage decays). Sends and settlements free nothing (#617 H-1, #613 12.2),
-/// refunds are charged like receives (#613 12.3a), and a new limit leaves the usage already counted as it is. A window
-/// in which the limit was disabled is not bounded.
+/// refunds are charged like receives (#613 12.3a), and a new limit leaves the usage already counted as it is. The rate
+/// limiter never disables the limit here, so both window invariants are checked after every call.
 abstract contract ICS20RateLimitInvariantBase is ICS20InvariantSetup {
     uint256 internal constant LIMIT = 1_000_000;
 
@@ -182,18 +188,16 @@ abstract contract ICS20RateLimitInvariantBase is ICS20InvariantSetup {
     function invariant_payoutsWithinOneBlockStayWithinTheLimit() public view {
         uint256 now_ = vm.getBlockTimestamp();
         (uint256 highest, bool disabled) = _handler.limitsSince(now_);
-        if (!disabled) {
-            assertLe(_handler.payoutsSince(now_), highest);
-        }
+        assertFalse(disabled, "the limit is never disabled in this suite");
+        assertLe(_handler.payoutsSince(now_), highest);
     }
 
     function invariant_payoutsWithinAnyDayStayWithinTwiceTheLimit() public view {
         uint256 now_ = vm.getBlockTimestamp();
         uint256 from = now_ > 1 days ? now_ - 1 days : 0;
         (uint256 highest, bool disabled) = _handler.limitsSince(from);
-        if (!disabled) {
-            assertLe(_handler.payoutsSince(from), 2 * highest);
-        }
+        assertFalse(disabled, "the limit is never disabled in this suite");
+        assertLe(_handler.payoutsSince(from), 2 * highest);
     }
 
     function invariant_tokensOnlyMoveBetweenEscrowAndAttacker() public view {
