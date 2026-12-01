@@ -487,3 +487,70 @@ func TestReceiptBlock(t *testing.T) {
 		t.Errorf("receiptBlock = %q, want 1234", got)
 	}
 }
+
+// #613 9.1: a paused ICS26Router refuses a receive with EnforcedPause(). The
+// packet is not dead -- it lands after the unpause -- so the refusal keeps its own
+// class, in the pre-flight and in a mined receipt, and the relay module decides.
+// The router does not pause client updates, so a lone update keeps the generic
+// class: the four bytes cannot be the router's there.
+func TestPausedRouterRefusalIsNotPermanent(t *testing.T) {
+	paused := revertDataHex("EnforcedPause()")
+
+	t.Run("pre-flight of a receive", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		node.FailCallWith(3, "execution reverted", paused)
+		h, _ := testHandler(t)
+
+		err := h.SendEthTx(testCtx(t), testEndpoint(t, node), "client-0", recvPacketMsg())
+		if !errors.Is(err, services.ErrRouterPaused) || errors.Is(err, services.ErrPermanentRelayFailure) {
+			t.Fatalf("err = %v, want ErrRouterPaused and not a permanent failure", err)
+		}
+		if sent := node.SentRawTxs(); len(sent) != 0 {
+			t.Fatalf("broadcast %d transaction(s), want 0", len(sent))
+		}
+	})
+
+	t.Run("pre-flight of a multicall", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		node.FailCallWith(3, "execution reverted", paused)
+		h, _ := testHandler(t)
+
+		err := h.SendEthTxBatch(testCtx(t), testEndpoint(t, node), "client-0", []any{recvPacketMsg(), recvPacketMsg()})
+		if !errors.Is(err, services.ErrRouterPaused) || errors.Is(err, services.ErrPermanentRelayFailure) {
+			t.Fatalf("err = %v, want ErrRouterPaused and not a permanent failure", err)
+		}
+		if sent := node.SentRawTxs(); len(sent) != 0 {
+			t.Fatalf("broadcast %d transaction(s), want 0", len(sent))
+		}
+	})
+
+	t.Run("receipt of a receive mined after the pause", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		node.SetBlockNumber(50)
+		node.MineEverything(rpcmock.RawReceipt{Status: 0, GasUsed: 300_000, BlockNumber: 51})
+		node.FailCallAtWith(51, 1, 3, "execution reverted", paused)
+		h, _ := testHandler(t)
+
+		err := h.SendEthTx(testCtx(t), testEndpoint(t, node), "client-0", recvPacketMsg())
+		if !errors.Is(err, services.ErrRouterPaused) || errors.Is(err, services.ErrPermanentRelayFailure) {
+			t.Fatalf("err = %v, want ErrRouterPaused and not a permanent failure", err)
+		}
+		if !strings.Contains(err.Error(), "EnforcedPause") {
+			t.Fatalf("err = %v, want it to name EnforcedPause", err)
+		}
+		if sent := node.SentRawTxs(); len(sent) != 1 {
+			t.Fatalf("broadcast %d transaction(s), want 1: the pre-flight passed before the pause", len(sent))
+		}
+	})
+
+	t.Run("lone client update", func(t *testing.T) {
+		node := rpcmock.NewEVMNode(t)
+		node.FailCallWith(3, "execution reverted", paused)
+		h, _ := testHandler(t)
+
+		err := h.SendEthTx(testCtx(t), routerManagedEndpoint(t, node), "client-0", clientUpdateMsg(services.ApplicationUpdate))
+		if errors.Is(err, services.ErrRouterPaused) || !errors.Is(err, services.ErrPermanentRelayFailure) {
+			t.Fatalf("err = %v, want the generic permanent failure: the router does not pause updates", err)
+		}
+	})
+}

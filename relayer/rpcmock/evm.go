@@ -288,11 +288,18 @@ type failCallAt struct {
 // with this JSON-RPC error, then answer normally. A call tagged "latest" is
 // never failed by it.
 func (n *EVMNode) FailCallAt(block uint64, times, code int, message string) {
+	n.FailCallAtWith(block, times, code, message, nil)
+}
+
+// FailCallAtWith is FailCallAt with revert data: the replay of a transaction
+// mined in block that reverted with a custom error, while a call at the head
+// still passes.
+func (n *EVMNode) FailCallAtWith(block uint64, times, code int, message string, data any) {
 	n.withLock(func() {
 		if n.failCallAt == nil {
 			n.failCallAt = make(map[uint64]*failCallAt)
 		}
-		n.failCallAt[block] = &failCallAt{remaining: times, err: rpcError{Code: code, Message: message}}
+		n.failCallAt[block] = &failCallAt{remaining: times, err: rpcError{Code: code, Message: message, Data: data}}
 	})
 }
 

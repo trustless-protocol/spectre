@@ -338,6 +338,19 @@ type ClientStatusChecker interface {
 	ClientActive(ctx context.Context) (active bool, status string, err error)
 }
 
+// RecvPauseChecker is an OPTIONAL Destination capability: report whether the
+// destination refuses every receive for now, while it still takes
+// acknowledgements, timeouts and client updates. A paused ICS26Router is that
+// state: recvPacket is whenNotPaused, ackPacket and timeoutPacket are not.
+//
+// The relay module asks before it sends a batch with a receive in it, and holds
+// the receives while the answer is true, so a pause no longer turns a packet
+// into a drop and then a refund (#613 9.1). A non-nil error means "do not know";
+// callers must not read it as either answer.
+type RecvPauseChecker interface {
+	RecvPaused(ctx context.Context) (bool, error)
+}
+
 // FoldingDestination is an optional destination capability for submitting a
 // client update followed by packet messages in one atomic transaction. The
 // relay module uses it only when SupportsUpdatePacketFolding returns true;
