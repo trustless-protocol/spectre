@@ -519,8 +519,8 @@ contract ICS20Transfer is
     /// @param packetData The packet data
     /// @return The address of the erc20 contract that was refunded
     /// @return The address that received the refunded tokens, i.e. sender of the packet
-    // Reached only from onAcknowledgementPacket and onTimeoutPacket, which only the router calls, from its
-    // nonReentrant ackPacket and timeoutPacket.
+    // Reached only from onAcknowledgementPacket and onTimeoutPacket, which are onlyRouter and nonReentrant on
+    // this contract, and which the router calls from its own nonReentrant ackPacket and timeoutPacket.
     // slither-disable-next-line reentrancy-no-eth
     function _refundTokens(
         string calldata sourcePort,

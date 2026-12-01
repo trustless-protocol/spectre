@@ -1,5 +1,5 @@
 {
-  "filter_paths": "node_modules/|/lib/|/test/|/scripts/|contracts/verifiers/",
+  "include_paths": "contracts/(apps|core|light-clients)/",
   "exclude_informational": true,
   "exclude_optimization": true,
   "fail_on": "medium"

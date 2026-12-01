@@ -173,8 +173,8 @@ abstract contract ICS02ClientUpgradeable is IICS02Client, IICS02ClientErrors, Ac
         return result;
     }
 
-    // The four functions below forward their calldata unchanged to a migration module, so their
-    // parameters are never read here; the names stay because they are part of the ABI.
+    // The four functions below pass their arguments on as raw calldata, under the migration module's
+    // selector, so their parameters are never read here; the names stay because they are part of the ABI.
     // solhint-disable no-unused-vars
     /// @inheritdoc IICS02ClientAccessControlled
     function migrateClient(
