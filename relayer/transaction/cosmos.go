@@ -217,19 +217,16 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 	log.Printf("[CreateEthClient] new client ID: %s", newClientID)
 
 	// No counterparty id given (e.g. an L2 bootstrap whose L2-side client id is not yet
-	// configured): the client is created, its counterparty registered later.
+	// configured): the client is created, its counterparty registered later. The
+	// signer stays the client creator: only the creator can register the
+	// counterparty, so deleting it here would leave the client unusable for good.
 	if counterpartyClientID == "" {
 		return newClientID, nil
 	}
 
-	// Build and broadcast MsgRegisterCounterparty as a separate transaction
-	registerMsg := clienttypesv2.NewMsgRegisterCounterparty(
-		newClientID,
-		[][]byte{[]byte("")},
-		counterpartyClientID,
-		signerAddr,
-	)
-	log.Printf("[CreateEthClient] MsgRegisterCounterparty built for clientID=%s", newClientID)
+	// Register the counterparty and delete the client creator, as one transaction.
+	registerMsgs := registerCounterpartyMsgs(newClientID, counterpartyClientID, signerAddr)
+	log.Printf("[CreateEthClient] MsgRegisterCounterparty and MsgDeleteClientCreator built for clientID=%s", newClientID)
 
 	// Re-query account info (sequence incremented after first tx)
 	log.Printf("[CreateEthClient] querying cosmos account info for register counterparty")
@@ -240,8 +237,8 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 	log.Printf("[CreateEthClient] register counterparty account info: accountNumber=%d sequence=%d", accountNumber, sequence)
 
 	txBuilder2 := txConfig.NewTxBuilder()
-	if err := txBuilder2.SetMsgs(registerMsg); err != nil {
-		return "", fmt.Errorf("failed to set register counterparty message: %w", err)
+	if err := txBuilder2.SetMsgs(registerMsgs...); err != nil {
+		return "", fmt.Errorf("failed to set register counterparty messages: %w", err)
 	}
 	txBuilder2.SetGasLimit(gasLimit)
 	txBuilder2.SetFeeAmount(sdk.NewCoins(sdk.NewCoin(feeDenom, sdkmath.NewInt(feeAmount))))
@@ -308,10 +305,11 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 	}
 
 	if result2.Code != 0 {
-		return "", fmt.Errorf("register counterparty tx failed with code %d: %s", result2.Code, result2.Log)
+		return "", fmt.Errorf("register counterparty tx (MsgRegisterCounterparty + MsgDeleteClientCreator) for created client %s failed with code %d: %s",
+			newClientID, result2.Code, result2.Log)
 	}
 
-	log.Printf("[CreateEthClient] MsgRegisterCounterparty broadcast successfully. Hash: %s", result2.Hash.String())
+	log.Printf("[CreateEthClient] MsgRegisterCounterparty and MsgDeleteClientCreator broadcast successfully. Hash: %s", result2.Hash.String())
 
 	// Wait for the counterparty registration to be committed before returning. The
 	// caller may immediately build another tx from this same account (e.g.
@@ -325,11 +323,28 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 		return "", fmt.Errorf("failed waiting for MsgRegisterCounterparty tx: %w", err)
 	}
 	if txResult2.TxResult.Code != 0 {
-		return "", fmt.Errorf("register counterparty tx failed with code %d: %s",
-			txResult2.TxResult.Code, txResult2.TxResult.Log)
+		return "", fmt.Errorf("register counterparty tx (MsgRegisterCounterparty + MsgDeleteClientCreator) for created client %s failed with code %d: %s",
+			newClientID, txResult2.TxResult.Code, txResult2.TxResult.Log)
 	}
+	log.Printf("[CreateEthClient] counterparty registered and client creator deleted for clientID=%s", newClientID)
 
 	return newClientID, nil
+}
+
+// registerCounterpartyMsgs returns the messages of the transaction that follows
+// MsgCreateClient: register the counterparty, then delete the client creator
+// (#613 11.1).
+//
+// ibc-go records the signer of MsgCreateClient as the client creator. Until the
+// creator is deleted, that key, besides governance, may change the client config,
+// allowed_relayers included: whoever steals the relayer key could then refuse
+// every other relayer's MsgUpdateClient. Registering needs the creator, so the
+// delete comes second; one transaction makes both land or neither.
+func registerCounterpartyMsgs(clientID, counterpartyClientID, signer string) []sdk.Msg {
+	return []sdk.Msg{
+		clienttypesv2.NewMsgRegisterCounterparty(clientID, [][]byte{[]byte("")}, counterpartyClientID, signer),
+		clienttypes.NewMsgDeleteClientCreator(clientID, signer),
+	}
 }
 
 // extractClientID parses the client_id from the MsgCreateClient tx result events.
