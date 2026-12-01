@@ -209,6 +209,13 @@ for i in "${!HOMES[@]}"; do
     configure_node "$i"
 done
 
+# The relayer env file is not tracked. Start it from the sample when it is missing,
+# so it holds the ETH key, spending caps and PROVER_ADDR besides the values below.
+if [ ! -f "$RELAYER_ENV_FILE" ]; then
+    mkdir -p "$(dirname "$RELAYER_ENV_FILE")"
+    cp relayer/.env.example "$RELAYER_ENV_FILE"
+    echo "Created $RELAYER_ENV_FILE from relayer/.env.example"
+fi
 COSMOS_PRIVATE_KEY="$("$GAIAD" keys export test1 --unarmored-hex --unsafe --keyring-backend "$KEYRING" --home "$PRIMARY_HOME" -y)"
 upsert_env_var "$RELAYER_ENV_FILE" "COSMOS_PRIVATE_KEY" "$COSMOS_PRIVATE_KEY"
 upsert_env_var "$RELAYER_ENV_FILE" "COSMOS_CHAIN_ID" "$CHAIN_ID"

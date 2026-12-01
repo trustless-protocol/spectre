@@ -316,6 +316,8 @@ done
 RELAYER_CONFIG=${RELAYER_CONFIG:-$REPO_ROOT/relayer/config.json}
 [ -f "$RELAYER_CONFIG" ] || fail "relayer config not found: $RELAYER_CONFIG"
 [ -f "$REPO_ROOT/.l2-deployment.json" ] || fail ".l2-deployment.json not found (deploy the L2 contracts first)"
+[ -f "$REPO_ROOT/relayer/.env" ] ||
+    fail "relayer/.env not found (run_cosmos_node.sh creates it from relayer/.env.example with the devnet's Cosmos key)"
 # shellcheck disable=SC1091
 set -a && . "$REPO_ROOT/relayer/.env" && set +a
 # shellcheck disable=SC1091

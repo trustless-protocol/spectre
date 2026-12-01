@@ -17,7 +17,7 @@ set -euxo pipefail
 #   RELAYER_CONFIG                      relayer config to patch
 #                                       (default: relayer/config.json)
 #   ETH_DEPLOYER_ADDRESS / _PRIVATE_KEY deployer (defaults to the devnet-only key
-#                                       relayer/.env ships). MUST match the relayer's
+#                                       relayer/.env.example ships). MUST match the relayer's
 #                                       ETH_PRIVATE_KEY — see the note below.
 #   E2E_FAUCET_ADDRESS                  test ERC20 recipient (defaults to the deployer)
 #
@@ -54,7 +54,7 @@ fi
 # unauthorized and every updateApplicationState reverts with no reason string, which
 # is indistinguishable from an unfunded signer until you run `cast run` on the tx.
 #
-# The defaults are the devnet-only key relayer/.env ships; override both on any real
+# The defaults are the devnet-only key relayer/.env.example ships; override both on any real
 # network. E2E_FAUCET_ADDRESS receives the test ERC20 and follows the deployer unless
 # set explicitly.
 ETH_DEPLOYER_ADDRESS=${ETH_DEPLOYER_ADDRESS:-0x8943545177806ED17B9F23F0a21ee5948eCaa776}

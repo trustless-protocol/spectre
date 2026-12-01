@@ -171,7 +171,7 @@ cp relayer/config.ethereum.example.json relayer/config.json
 ```
 
 Deploy with the SAME key the relayer runs with: E2ETestDeploy sets relayers[0] = msg.sender, so
-the deployer receives the ICS26Router relayer role. Defaults to the devnet key `relayer/.env`
+the deployer receives the ICS26Router relayer role. Defaults to the devnet key `relayer/.env.example`
 ships; on any other network set `ETH_DEPLOYER_ADDRESS` + `ETH_DEPLOYER_PRIVATE_KEY` (and
 `E2E_FAUCET_ADDRESS` if the test ERC20 should go elsewhere).
 
@@ -204,7 +204,8 @@ Tendermint light client wired to that id (writing `spectre_client`). Both write 
 script in step 3 patches all three in.
 
 The relayer reads `relayer/.env` (keys, spending caps, `PROVER_ADDR`) only when a command is
-given `--env-file .env`, as every command below is.
+given `--env-file .env`, as every command below is. Git ignores that file: `run_cosmos_node.sh`
+(step 4) creates it from `relayer/.env.example` when it is missing.
 
 ```bash
 cd relayer
@@ -340,7 +341,7 @@ through it. Add `./scripts/local/wasm.sh` only if this config also relays Cosmos
 **Step 4.** IBC contracts on the L2 (E2ETestDeployL2). Deploy with the SAME key the relayer will
 run with (`relayer/.env` `ETH_PRIVATE_KEY`): E2ETestDeployL2 grants the ICS26Router relayer role
 to msg.sender, and without that role every updateApplicationState reverts. The values below are
-the devnet-only key that `relayer/.env` ships as `ETH_PRIVATE_KEY`: change BOTH together or they
+the devnet-only key that `relayer/.env.example` ships as `ETH_PRIVATE_KEY`: change BOTH together or they
 drift apart. The account also needs an L2 balance, which step 1 gives it: `run_optimism_node.sh`
 deposits 100 ETH to it through the OptimismPortal (`L2_DEPLOYER_ADDRESS` to fund another one).
 Funding alone does NOT fix the role. The script first runs
@@ -989,7 +990,7 @@ Each key is a distinct account and needs its own gas balance on the Cosmos chain
 
 ## Spending caps
 
-`start` refuses to boot unless all four are set. `0` = no cap. `relayer/.env` ships
+`start` refuses to boot unless all four are set. `0` = no cap. `relayer/.env.example` ships
 devnet values; set your own for a public chain.
 
 | Variable | Caps | Unit |

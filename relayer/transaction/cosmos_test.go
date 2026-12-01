@@ -688,7 +688,7 @@ func TestSplitCosmosBatchAfterDuplicateWith(t *testing.T) {
 	})
 }
 
-// Devnet-only sample key (relayer/.env); safe to embed in tests.
+// Devnet-only key (an earlier relayer/.env sample); safe to embed in tests.
 const testCosmosPrivKeyHex = "a81f9eb900c02f35d28ec80d1da79dde52cc4cc37d6fbaef5768ab59f32cbfdd"
 
 func TestCosmosSignerAddress_Prefix(t *testing.T) {

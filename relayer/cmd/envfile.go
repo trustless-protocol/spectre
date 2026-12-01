@@ -14,11 +14,11 @@ import (
 // the relayer reads no file: every setting comes from the process environment.
 //
 // Every command used to call godotenv.Load(), which reads .env from the working
-// directory and fills in each variable the environment lacks. The tracked
-// relayer/.env holds the public Kurtosis prefunded key and a devnet Cosmos key, so
-// a deployment run from relayer/ that forgot one variable signed with a sample key,
-// and nothing said so (#613 9.2). Reading a file is now something the operator
-// asks for, once, on the command line.
+// directory and fills in each variable the environment lacks. relayer/.env, copied
+// from relayer/.env.example, holds the public Kurtosis prefunded key and a devnet
+// Cosmos key, so a deployment run from relayer/ that forgot one variable signed
+// with a sample key, and nothing said so (#613 9.2). Reading a file is now
+// something the operator asks for, once, on the command line.
 const flagEnvFile = "env-file"
 
 // annotationReadsEnvironment marks a command that reads variables a .env file
@@ -55,9 +55,9 @@ func registerEnvFileFlag(cmd *cobra.Command) {
 // Without the flag it reads nothing. A command that reads the environment
 // (readsEnvironment) then warns when the working directory has a .env file, which
 // an earlier relayer would have read: the commands that need a key from it now
-// fail asking for that key, and the warning says why. It also says that the
-// tracked relayer/.env holds devnet sample keys: run from relayer/, following the
-// advice signs with them.
+// fail asking for that key, and the warning says why. It also says that
+// relayer/.env, copied from relayer/.env.example, holds devnet sample keys: run from
+// relayer/, following the advice signs with them.
 func loadEnvFile(cmd *cobra.Command, logger *zap.Logger) error {
 	path, err := cmd.Flags().GetString(flagEnvFile)
 	if err != nil {
@@ -67,7 +67,7 @@ func loadEnvFile(cmd *cobra.Command, logger *zap.Logger) error {
 		if _, readsEnv := cmd.Annotations[annotationReadsEnvironment]; readsEnv {
 			if info, err := os.Stat(".env"); err == nil && info.Mode().IsRegular() {
 				logger.Warn("the .env file in the working directory is not read; pass --" + flagEnvFile +
-					" .env to read it (the tracked relayer/.env holds devnet sample keys)")
+					" .env to read it (relayer/.env, copied from relayer/.env.example, holds devnet sample keys)")
 			}
 		}
 		return nil

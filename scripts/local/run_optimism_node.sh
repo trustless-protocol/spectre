@@ -43,7 +43,7 @@ OP_PACKAGE_REF=${OP_PACKAGE_REF:-7bef190d7c0b9f619438ed08b17bd5e5f51e72ff}
 RUN_DIR=${RUN_DIR:-$REPO_ROOT/.op-devnet-run}
 GAME_WAIT_SECS=${GAME_WAIT_SECS:-900}
 OP_OBSERVABILITY=${OP_OBSERVABILITY:-0}
-# Public devnet keys, the same account deploy_l2_contracts.sh and relayer/.env use.
+# Public devnet keys, the same account deploy_l2_contracts.sh and relayer/.env.example use.
 # Never use these keys outside local devnets.
 L2_DEPLOYER_ADDRESS=${L2_DEPLOYER_ADDRESS:-0x8943545177806ED17B9F23F0a21ee5948eCaa776}
 L1_FUNDER_PRIVATE_KEY=${L1_FUNDER_PRIVATE_KEY:-bcdf20249abf0ed6d944c0288fad489e33f66b3960d9e6229c1cd214ed3bbe31}
