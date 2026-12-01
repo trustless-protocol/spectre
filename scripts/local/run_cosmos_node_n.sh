@@ -12,8 +12,9 @@
 # - Ports are allocated with a stride of 1 per node from configurable bases.
 #   With N=180 the highest port reached is ~37179. Make sure your OS file
 #   descriptor limit is high (e.g. `ulimit -n 65535`).
-# - The relayer .env is updated with the FIRST validator's RPC/API so existing
-#   tooling keeps working; treat node 0 as the "primary".
+# - The relayer env file (RELAYER_ENV_FILE, default relayer/.env, created from
+#   relayer/.env.example when missing) gets the primary home's test1 key and the
+#   chain id; treat node 0 as the "primary".
 
 set -euo pipefail
 
@@ -21,6 +22,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 . ./scripts/local/gaiad_binary.sh
+. ./scripts/local/relayer_env.sh
 
 NUM_NODES="${NUM_NODES:-180}"
 CHAIN_ID="${CHAIN_ID:-test-ibc-eth}"
@@ -336,13 +338,10 @@ for i in "${!HOMES[@]}"; do
     configure_node "$i"
 done
 
-# The relayer env file is not tracked. Start it from the sample when it is missing,
-# so it holds the ETH key, spending caps and PROVER_ADDR besides the values below.
-if [ ! -f "$RELAYER_ENV_FILE" ]; then
-    mkdir -p "$(dirname "$RELAYER_ENV_FILE")"
-    cp relayer/.env.example "$RELAYER_ENV_FILE"
-    echo "Created $RELAYER_ENV_FILE from relayer/.env.example"
-fi
+# The relayer env file is not tracked. prepare_relayer_env (relayer_env.sh) starts it
+# from relayer/.env.example when it is missing, so it holds the ETH key, spending caps
+# and PROVER_ADDR besides the values below, and stops on a stash left in the sample.
+prepare_relayer_env "$RELAYER_ENV_FILE"
 COSMOS_PRIVATE_KEY="$("$GAIAD" keys export test1 --unarmored-hex --unsafe --keyring-backend "$KEYRING" --home "$PRIMARY_HOME" -y 2>/dev/null)"
 upsert_env_var "$RELAYER_ENV_FILE" "COSMOS_PRIVATE_KEY" "$COSMOS_PRIVATE_KEY"
 upsert_env_var "$RELAYER_ENV_FILE" "COSMOS_CHAIN_ID" "$CHAIN_ID"

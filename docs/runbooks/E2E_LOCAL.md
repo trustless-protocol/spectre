@@ -205,7 +205,7 @@ script in step 3 patches all three in.
 
 The relayer reads `relayer/.env` (keys, spending caps, `PROVER_ADDR`) only when a command is
 given `--env-file .env`, as every command below is. Git ignores that file: `run_cosmos_node.sh`
-(step 4) creates it from `relayer/.env.example` when it is missing.
+or `run_cosmos_node_n.sh` (step 4) creates it from `relayer/.env.example` when it is missing.
 
 ```bash
 cd relayer

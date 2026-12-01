@@ -176,10 +176,10 @@ func TestRootCmd_ReadsNoFileWithoutTheFlag(t *testing.T) {
 	if v := (*seen)[name]; v != nil {
 		t.Fatalf("%s = %q came from ./.env without --env-file", name, *v)
 	}
-	// The warning also says that relayer/.env holds sample keys: following its
-	// advice from relayer/ signs with them.
+	// The warning also says that relayer/.env may hold sample keys: following its
+	// advice from relayer/ can sign with them.
 	warned := logs.FilterLevelExact(zapcore.WarnLevel).FilterMessageSnippet("--env-file .env").
-		FilterMessageSnippet("copied from relayer/.env.example, holds devnet sample keys").Len()
+		FilterMessageSnippet("copied from relayer/.env.example, may hold devnet sample keys").Len()
 	if warned != 1 {
 		t.Fatalf("got %d warnings about the unread .env that name the sample keys, want 1: %v", warned, logs.All())
 	}

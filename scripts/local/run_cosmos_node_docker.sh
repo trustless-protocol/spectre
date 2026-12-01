@@ -70,6 +70,7 @@ docker exec $CONTAINER_NAME simd genesis validate-genesis
 echo ""
 echo "=== test1 private key (hex) ==="
 docker exec $CONTAINER_NAME simd keys export test1 --unarmored-hex --unsafe --keyring-backend test -y
+echo "Set it as COSMOS_PRIVATE_KEY in relayer/.env (cp relayer/.env.example relayer/.env first)."
 echo ""
 
 # Print test1 address
