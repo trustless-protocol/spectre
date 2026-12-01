@@ -59,7 +59,10 @@ library ProductionConfigLib {
     }
 
     /// @notice Collects every privileged production principal in one canonical order.
-    /// @dev The upgrade guardian is optional (#599 GOV-01): unset (zero), it is left out, and governance is the only
+    /// @dev The second relayer is optional (#613 9.3): unset (zero), it is left out. Set, it is a second operator's
+    ///      key and must differ from every other principal, the first relayer included: two relayers on one key hand
+    ///      out the same nonce, and one operator's stopped key would stop both.
+    ///      The upgrade guardian is optional (#599 GOV-01): unset (zero), it is left out, and governance is the only
     ///      account that can cancel a scheduled upgrade. It may also be one of the two pausers, and is then left out
     ///      too: a pauser can stop the bridge but never reopen it, so one key that both pauses and cancels upgrades
     ///      can delay a fix but opens no window to drain funds. Every other principal must stay distinct from it.
@@ -70,6 +73,7 @@ library ProductionConfigLib {
         address governance,
         address upgrader,
         address relayer,
+        address relayer2,
         address pauser1,
         address pauser2,
         address unpauser,
@@ -81,9 +85,10 @@ library ProductionConfigLib {
         pure
         returns (address[] memory principals)
     {
+        bool secondRelayer = relayer2 != address(0);
         bool separateGuardian =
             upgradeGuardian != address(0) && upgradeGuardian != pauser1 && upgradeGuardian != pauser2;
-        principals = new address[](separateGuardian ? 10 : 9);
+        principals = new address[](9 + (secondRelayer ? 1 : 0) + (separateGuardian ? 1 : 0));
         principals[0] = bootstrap;
         principals[1] = governance;
         principals[2] = upgrader;
@@ -93,8 +98,12 @@ library ProductionConfigLib {
         principals[6] = unpauser;
         principals[7] = watcher;
         principals[8] = rateLimiter;
+        uint256 next = 9;
+        if (secondRelayer) {
+            principals[next++] = relayer2;
+        }
         if (separateGuardian) {
-            principals[9] = upgradeGuardian;
+            principals[next] = upgradeGuardian;
         }
     }
 }
