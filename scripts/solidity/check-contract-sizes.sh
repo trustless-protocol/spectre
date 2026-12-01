@@ -10,6 +10,11 @@
 # The limits are constants here, not forge's margins: forge measures against the
 # limits of foundry.toml's evm_version, which can be set to a fork with larger ones.
 #
+# The initcode size is the creation code alone. A deployment appends the constructor
+# arguments, and EIP-3860 counts them too. SpectreClient's include the source chain's
+# whole validator set, 224 bytes per validator, so its real initcode margin is smaller
+# than the one printed here.
+#
 # The sizes come from a fresh build of contracts/ and what it imports, into a
 # temporary directory: out/ and cache/ are left alone, and neither the test files nor
 # the git-ignored generated verifiers are needed. With via_ir, bytecode can depend on
@@ -50,15 +55,16 @@ forge_status=0
 forge build --force --sizes --json --out "$build_dir/out" --cache-path "$build_dir/cache" contracts \
     >"$build_dir/build.jsonl" 2>"$build_dir/build.err" || forge_status=$?
 
-# The output is a stream of JSON values: lint diagnostics, then either the size report
-# (contract name -> sizes) or, when compilation fails, solc's output with its errors.
+# stdout holds JSON: the size report (contract name -> sizes) or, when compilation
+# fails, solc's output with its errors. Other failures, such as a bad configuration,
+# are text on stderr. The report is picked out by its shape, so any other JSON value a
+# later forge prints next to it is ignored.
 report=$(jq -c 'select(type == "object" and length > 0 and all(.[]; type == "object"
     and (.runtime_size | type) == "number" and (.init_size | type) == "number"))' \
     "$build_dir/build.jsonl" 2>/dev/null || true)
 if [ -z "$report" ] || [ "$(jq -s 'length' <<<"$report")" != 1 ]; then
-    jq -r 'if type == "object" and has("errors") then .errors[] | select(.severity == "error") | .formattedMessage
-        elif type == "object" and .["$message_type"] == "diagnostic" and .level == "error" then .rendered
-        else empty end' "$build_dir/build.jsonl" >&2 2>/dev/null || true
+    jq -r 'select(type == "object" and has("errors")) | .errors[] | select(.severity == "error")
+        | .formattedMessage' "$build_dir/build.jsonl" >&2 2>/dev/null || true
     cat "$build_dir/build.err" >&2
     fail_to_run "forge build printed no size report (exit status $forge_status)"
 fi
