@@ -388,6 +388,9 @@ func (m *Module) flushOnce(ctx context.Context, lister chain.PacketLister) {
 	// Before the enumeration and whatever it returns: a dropped packet that
 	// settled is no longer listed, so no later step would see it again.
 	m.reconcileDropped(ctx)
+	// Before the enumeration too: a path with nothing outstanding sends no batch,
+	// and only a read lifts a receive hold (pause_hold.go).
+	m.recheckRecvPause(ctx)
 
 	candidates, err := lister.UnrelayedPackets(ctx)
 	if err != nil {

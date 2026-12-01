@@ -15,7 +15,9 @@
 // Now the module asks the destination before it sends a batch with a receive in
 // it. While the router reads paused, the receives are re-queued -- not dropped,
 // not proven, and still tracked, so the timeout scanner refunds one whose
-// timeout passes first -- and the rest of the batch is relayed. A pause that
+// timeout passes first -- and the rest of the batch is relayed. While the hold
+// is armed, every batch and every flush pass asks again, so the hold lifts after
+// the unpause even when no receive is left to send. A pause that
 // lands between that read and the send fails the send with ErrRouterPaused, and
 // the module asks the router again before holding anything: EnforcedPause() is
 // OpenZeppelin Pausable's error, so a paused token reverts a refund with the same
@@ -51,11 +53,11 @@ func carriesReceive(packets []chain.RelayPacket) bool {
 	return false
 }
 
-// recvsHeldByPause asks the destination whether its router is paused, before a
-// batch with a receive in it is proven, arms or lifts the hold on the answer,
-// and reports whether the receives wait this pass. The read is one view call
-// per batch with a receive, so receives resume with the first batch after the
-// unpause.
+// recvsHeldByPause asks the destination whether its router is paused, arms or
+// lifts the hold on the answer, and reports whether the receives wait this pass.
+// It runs before a batch with a receive in it is proven, and, while the hold is
+// armed, for every batch and every flush pass (recheckRecvPause). The read is
+// one view call, so receives resume with the first batch after the unpause.
 //
 // A failed read is "do not know": a held module keeps holding, and an unheld
 // one sends the receives, so a pause that refuses them comes back as
@@ -79,6 +81,21 @@ func (m *Module) recvsHeldByPause(ctx context.Context) bool {
 	}
 	m.noteRecvUnpaused()
 	return false
+}
+
+// recheckRecvPause reads the router again while the hold is armed, and does
+// nothing otherwise. The flush pass calls it, because a batch may never come: the
+// held receives can all time out and be refunded during the pause, and on a path
+// with nothing else outstanding the hold, and the HELD line in `relayer status`,
+// then outlived the pause. A failed read keeps the hold.
+//
+// It takes batchMu, so callers must not hold it.
+func (m *Module) recheckRecvPause(ctx context.Context) {
+	m.batchMu.Lock()
+	defer m.batchMu.Unlock()
+	if m.recvPaused {
+		m.recvsHeldByPause(ctx)
+	}
 }
 
 // attributeRouterPause decides what a send refused with ErrRouterPaused means,

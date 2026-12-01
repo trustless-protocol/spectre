@@ -291,6 +291,98 @@ func TestPauseHold(t *testing.T) {
 		}
 	})
 
+	// The held receives can all time out and be refunded during the pause. The
+	// router was asked only for a batch with an unsettled receive in it, so after
+	// the unpause nothing asked again, and `relayer status` printed HELD for a
+	// router that was no longer paused. Found in review.
+	t.Run("the hold lifts after the unpause when every held receive has settled", func(t *testing.T) {
+		settled := false
+		dst := &pausableRouterDest{paused: true}
+		m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{},
+			WithPendingSettlementGuard(func([]byte) bool { return settled }))
+		captureLog(func() { m.handleBatch(context.Background(), twoSends()) })
+
+		settled = true // both timed out and were refunded on the source chain
+		dst.paused = false
+		var rq []int
+		out := captureLog(func() { rq = m.handleBatch(context.Background(), twoSends()) })
+
+		if len(rq) != 0 || dst.relayCalls != 0 {
+			t.Fatalf("re-queued %v with %d send(s); a settled receive is neither", rq, dst.relayCalls)
+		}
+		if !strings.Contains(out, "no longer paused; receives resume") {
+			t.Fatalf("the unpause must be read with no receive left to send:\n%s", out)
+		}
+		if got := m.Status(context.Background()).ReceivesHeld; got != "" {
+			t.Fatalf("status still reports a hold after the unpause: %q", got)
+		}
+	})
+
+	// While the hold is armed, a batch with no receive asks too; without a hold
+	// it does not, so acknowledgements and timeouts cost no read.
+	t.Run("a batch without a receive reads the router only while the hold is armed", func(t *testing.T) {
+		ack := []chain.Event{{Type: chain.AckPacket, Sequence: 2, Height: 4, Raw: []byte("b")}}
+		dst := &pausableRouterDest{}
+		m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		captureLog(func() { m.handleBatch(context.Background(), ack) })
+		if dst.reads != 0 {
+			t.Fatalf("an acknowledgement batch with no hold read the pause %d time(s), want 0", dst.reads)
+		}
+
+		dst.paused = true
+		captureLog(func() { m.handleBatch(context.Background(), twoSends()) })
+		captureLog(func() { m.handleBatch(context.Background(), ack) })
+		if m.recvPauseHold.Load() == nil {
+			t.Fatal("a read that still sees the pause lifted the hold")
+		}
+
+		dst.paused = false
+		captureLog(func() { m.handleBatch(context.Background(), ack) })
+		if m.recvPauseHold.Load() != nil {
+			t.Fatal("an acknowledgement batch after the unpause left the hold armed")
+		}
+		if dst.reads != 3 {
+			t.Fatalf("read the pause %d times, want 3: the receive batch and the two held acknowledgement batches",
+				dst.reads)
+		}
+		if got := relayedSequences(dst.relayed); fmt.Sprint(got) != "[2 2 2]" {
+			t.Fatalf("relayed %v, want the acknowledgement each time", got)
+		}
+	})
+
+	// A path with nothing outstanding sends no batch at all. The flush pass asks
+	// while the hold is armed, and only then.
+	t.Run("the flush pass lifts the hold on a path with nothing outstanding", func(t *testing.T) {
+		src := &listerSource{mockSource: mockSource{latest: 100}}
+		dst := &pausableRouterDest{}
+		m := NewModule("cosmos->eth", "client-0", src, dst, &mockBuilder{}, WithPacketFlush(0, 0))
+
+		captureLog(func() { m.flushOnce(context.Background(), src) })
+		if dst.reads != 0 {
+			t.Fatalf("a flush with no hold read the pause %d time(s), want 0", dst.reads)
+		}
+
+		dst.paused = true
+		captureLog(func() { m.handleBatch(context.Background(), twoSends()) })
+		captureLog(func() { m.flushOnce(context.Background(), src) })
+		if m.recvPauseHold.Load() == nil {
+			t.Fatal("a flush that still reads the pause lifted the hold")
+		}
+
+		dst.paused = false
+		out := captureLog(func() { m.flushOnce(context.Background(), src) })
+		if !strings.Contains(out, "no longer paused; receives resume") {
+			t.Fatalf("the flush must read the unpause:\n%s", out)
+		}
+		if got := m.Status(context.Background()).ReceivesHeld; got != "" {
+			t.Fatalf("status still reports a hold after the unpause: %q", got)
+		}
+		if dst.reads != 3 || dst.relayCalls != 0 {
+			t.Fatalf("reads=%d relayCalls=%d, want 3 reads (the batch, two flushes) and no send", dst.reads, dst.relayCalls)
+		}
+	})
+
 	// A Cosmos destination has no router to pause: it is never asked, and a
 	// batch goes out exactly as before.
 	t.Run("a destination that cannot be paused is never asked", func(t *testing.T) {

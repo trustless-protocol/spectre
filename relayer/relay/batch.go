@@ -201,13 +201,19 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 	// A paused destination router refuses receives and nothing else, so only the
 	// receives wait: re-queued unproven, still tracked for the timeout scanner,
 	// while the acknowledgements and timeouts go on (pause_hold.go). The router is
-	// asked only for a batch that has a receive to send.
-	recvHeld := false
+	// asked for a batch that has a receive to send, and for any batch while the
+	// hold is armed: only a read lifts it, and by the unpause the held receives
+	// may all have timed out and settled, leaving no receive to ask for.
+	hasRecv := false
 	for i, e := range events {
 		if e.Type == chain.SendPacket && !trackFailed[i] && !skippedSettled[i] {
-			recvHeld = m.recvsHeldByPause(ctx)
+			hasRecv = true
 			break
 		}
+	}
+	recvHeld := false
+	if hasRecv || m.recvPaused {
+		recvHeld = m.recvsHeldByPause(ctx)
 	}
 
 	var stalled []waiting // still-waiting packets, with how long each has waited
