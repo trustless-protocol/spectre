@@ -358,6 +358,15 @@ func CreateClientsCosmos(logger *zap.Logger) *cobra.Command {
 						"create-clients-cosmos[l2]: %s has no counterparty_client_id, cannot locate its module; "+
 							"set cosmos_wasm_client_id=%s manually before create-clients-eth",
 						l2Path, l2ClientID)
+					// Only the creator can register the counterparty, so the relayer
+					// key keeps the creator role, and with it the power to change
+					// allowed_relayers, until the operator drops it (#613 11.1).
+					logger.Sugar().Warnf(
+						"create-clients-cosmos[l2]: the relayer key stays the client creator of %s, which on "+
+							"ibc-go v10.1 or later can change its allowed_relayers; with that key, register the "+
+							"counterparty (tx ibc client add-counterparty %s <counterparty-client-id> \"\"), then run "+
+							"tx ibc client delete-client-creator %s (on ibc-go v10.0 the registration deletes the creator)",
+						l2ClientID, l2ClientID, l2ClientID)
 					continue
 				}
 				if err := writeL2WasmClientID(configPath, target, l2ClientID); err != nil {

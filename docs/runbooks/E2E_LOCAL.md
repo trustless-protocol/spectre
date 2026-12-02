@@ -640,13 +640,20 @@ must equal the client id the SpectreClient was added under on the L2 router: the
 picks up packets whose `destination_client` matches its configured `ics26_client_id`.
 
 `create-clients-cosmos` registers it for you when the l2-config carries
-`counterparty_client_id`, which is the normal path; the command below is for the case where it
-does not, or where you need to repoint one by hand.
+`counterparty_client_id`, which is the normal path, and then deletes the client creator. The
+commands below are for the case where it does not. They must be signed by the key that created
+the client (`test1`, the relayer's `COSMOS_PRIVATE_KEY`). A registered counterparty cannot be
+changed.
 
 ```bash
 . ./scripts/local/gaiad_binary.sh
 
 "$GAIAD" tx ibc client add-counterparty <l2-client-on-cosmos> <ics26_client_id> "" \
+  --from test1 --home "$HOME/.gaia" --chain-id test-ibc-eth \
+  --keyring-backend test --gas-prices 1stake --gas 300000 -y
+
+# Once the registration is included: the creator could change allowed_relayers.
+"$GAIAD" tx ibc client delete-client-creator <l2-client-on-cosmos> \
   --from test1 --home "$HOME/.gaia" --chain-id test-ibc-eth \
   --keyring-backend test --gas-prices 1stake --gas 300000 -y
 

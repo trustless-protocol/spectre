@@ -311,6 +311,22 @@ no bootstrap for a checkpoint whose first slot has no block; take a later one
 then. The pin does not cover the fork schedule or the slot timing, so also pass
 the beacon nodes of your list of trusted endpoints as `--witness-beacon`.
 
+#### The client creator on Cosmos
+
+ibc-go makes the key that sends `MsgCreateClient` the client creator. Until it is
+deleted, that key can change the client's `allowed_relayers` and so refuse every
+other relayer's update; after that, only governance can. On ibc-go v10.0,
+registering the counterparty deletes the creator and `allowed_relayers` does not
+exist; the list below is for v10.1 or later.
+
+- `create-clients-cosmos` deletes it in the transaction that registers the
+  counterparty.
+- An L2 client created without `counterparty_client_id` keeps it. With the same key:
+  `tx ibc client add-counterparty`, then `tx ibc client delete-client-creator <client-id>`.
+- A client created by an older relayer keeps it too: delete it the same way.
+- Before launch: `query ibc client creator <client-id>` prints an empty creator for
+  every client.
+
 ### Governed client migration
 
 Migration is scoped by `LIGHT_CLIENT_MIGRATOR_ROLE_<clientId>`. No deployment

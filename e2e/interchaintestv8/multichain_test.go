@@ -234,12 +234,13 @@ func (s *MultichainTestSuite) createMockEthereumLightClient(
 	s.Require().NoError(err)
 	s.Require().Equal(testvalues.FirstWasmClientID, clientID)
 
+	// Delete the creator in the same transaction, as create-clients-cosmos does (#613 11.1).
 	_, err = s.BroadcastMessages(ctx, chain, signer, 200_000, &clienttypesv2.MsgRegisterCounterparty{
 		ClientId:                 testvalues.FirstWasmClientID,
 		CounterpartyClientId:     counterpartyClientID,
 		CounterpartyMerklePrefix: [][]byte{[]byte("")},
 		Signer:                   signer.FormattedAddress(),
-	})
+	}, clienttypes.NewMsgDeleteClientCreator(testvalues.FirstWasmClientID, signer.FormattedAddress()))
 	s.Require().NoError(err)
 }
 
@@ -673,7 +674,7 @@ func (s *MultichainTestSuite) SetupSuite(ctx context.Context, proofType types.Su
 			CounterpartyClientId:     ibctesting.SecondClientID,
 			CounterpartyMerklePrefix: merklePathPrefix,
 			Signer:                   s.SimdARelayerSubmitter.FormattedAddress(),
-		})
+		}, clienttypes.NewMsgDeleteClientCreator(ibctesting.SecondClientID, s.SimdARelayerSubmitter.FormattedAddress()))
 		s.Require().NoError(err)
 	}))
 
@@ -685,7 +686,7 @@ func (s *MultichainTestSuite) SetupSuite(ctx context.Context, proofType types.Su
 			CounterpartyClientId:     ibctesting.SecondClientID,
 			CounterpartyMerklePrefix: merklePathPrefix,
 			Signer:                   s.SimdBRelayerSubmitter.FormattedAddress(),
-		})
+		}, clienttypes.NewMsgDeleteClientCreator(ibctesting.SecondClientID, s.SimdBRelayerSubmitter.FormattedAddress()))
 		s.Require().NoError(err)
 	}))
 
