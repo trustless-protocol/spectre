@@ -76,8 +76,10 @@ func spendingCapEnv() []string {
 	return env
 }
 
-// StartRelayer starts the relayer with the given config file.
-func StartRelayer(configPath string) (*os.Process, error) {
+// StartRelayer starts the relayer with the given config file. extraEnv entries
+// (KEY=value) override the test process's environment for this relayer only, e.g.
+// its own ETH_PRIVATE_KEY.
+func StartRelayer(configPath string, extraEnv ...string) (*os.Process, error) {
 	config, err := os.ReadFile(configPath)
 	if err != nil {
 		return nil, err
@@ -87,7 +89,8 @@ func StartRelayer(configPath string) (*os.Process, error) {
 	cmd := exec.Command(binaryPath(), "start", "--config", configPath)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.Env = append(append(os.Environ(), proverEnv()...), spendingCapEnv()...)
+	// exec uses the last value of a duplicated key, so extraEnv wins.
+	cmd.Env = append(append(append(os.Environ(), proverEnv()...), spendingCapEnv()...), extraEnv...)
 
 	// run this command in the background
 	err = cmd.Start()
