@@ -950,18 +950,14 @@ Either lock refuses to boot and names the address and the lock file, instead of
 colliding at the first submission. Both are `flock`, so they reach one user on one
 machine; two hosts sharing a key still collide and nothing local can see it.
 
-**A second ETH key is not usable until it is funded AND granted the router's
-`RELAYER_ROLE`.** A key that lacks funds and a key that lacks the role fail in the same way from
-the relayer's side: `E2ETestDeploy.s.sol:95-96` builds
-a one-element relayer list and grants the role to `msg.sender` alone, so any key
-other than the deployer's is unauthorized. `updateApplicationState` then reverts with
-a bare custom error: no revert string, and nothing in the relayer log beyond
-`execution reverted`. Funding the address does not help; it is authorization, not
-gas. `cast run <tx>` names the cause in one line: `canCall(<signer>, <ICS26Router>,
-0x9c11bece) -> false`.
+**A second ETH key needs funds AND the router's `RELAYER_ROLE`.**
 
-Grant it from the AccessManager admin, which is the account that deployed the
-contracts. `RELAYER_ROLE` is `1` (`contracts/shared/access/IBCRolesLib.sol:14`):
+- `E2ETestDeploy.s.sol:95-96` grants the role to `msg.sender` (the deployer) only.
+- Without it, `updateApplicationState` reverts with a bare custom error; the relayer
+  logs only `execution reverted`. `cast run <tx>` shows the cause:
+  `canCall(<signer>, <ICS26Router>, 0x9c11bece) -> false`.
+- Grant from the AccessManager admin (the deployer). `RELAYER_ROLE` is `1`
+  (`contracts/shared/access/IBCRolesLib.sol:14`):
 
 ```bash
 AM=$(cast call <ICS26Router> "authority()(address)" --rpc-url $RPC)
@@ -969,8 +965,10 @@ cast send $AM "grantRole(uint64,address,uint32)" 1 <second-relayer-address> 0 \
   --private-key <deployer-key> --rpc-url $RPC
 ```
 
-Then fund the address for gas. Repeat per extra EVM signer, and per chain: a key
-authorized on the L1 router has no standing on an L2 router.
+- Then fund it for gas. Per extra EVM signer, per chain: an L1 grant is nothing on an
+  L2 router.
+- The e2e `MultichainTestSuite` does the same for its second relayer
+  (`e2e/interchaintestv8/multichain_test.go`).
 
 **One-shot commands take `start`'s locks** (`cmd/oneshot_signer_lock.go`):
 

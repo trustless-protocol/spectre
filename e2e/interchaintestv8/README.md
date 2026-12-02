@@ -74,7 +74,7 @@ started yourself and `PROVER_ADDR` pointing at it.
 | `Test_TimeoutPacketFromEth`, `Test_5_TimeoutPacketFromEth`, `Test_10_TimeoutPacketFromEth` | 1 / 5 / 10 short-deadline ETH→Cosmos packets settle by either auto-delivery or timeout refund with balanced cross-chain accounting |
 | `Test_TimeoutPacketFromCosmos`, `Test_10_TimeoutPacketFromCosmos` | 1 / 10 short-deadline Cosmos→ETH packets settle by either auto-delivery or timeout refund with balanced cross-chain accounting |
 | `Test_TimeoutPacketEthRemintsVouchers` | timed-out ETH→Cosmos voucher transfer remints/restores the ETH-side voucher balance |
-| `Test_TimeoutPacketCosmosRemintsVouchers` | timed-out Cosmos→ETH voucher transfer remints/restores the Cosmos-side voucher balance |
+| `Test_TimeoutPacketCosmosRemintsVouchers` | Cosmos→ETH voucher transfer with a 10 s deadline (shorter than the relay) times out; Cosmos-side voucher balance restored |
 | `Test_ErrorAckToEthereum` | Cosmos transfer module writes error ack → `MsgAck` on ETH → escrow refund |
 
 ## `RelayerTestSuite` daemon cases
@@ -95,6 +95,10 @@ waits for it instead of pulling a relay transaction. Run one case with
 `TestWithMultichainTestSuite` (`multichain_test.go`) runs two simd chains and one
 Ethereum devnet. Run one case with `just test-e2e-multichain <name>`.
 
+Two relayers, one per Cosmos chain, each on its own ETH key: the signer lock refuses a
+second process on one key. The deployer grants the second key `RELAYER_ROLE`
+(`grantRole(1, <key>, 0)`).
+
 | Test | Route |
 |------|-------|
 | `Test_Deploy` | contracts and clients for both Cosmos chains are wired |
@@ -107,3 +111,11 @@ Ethereum devnet. Run one case with `just test-e2e-multichain <name>`.
 `TestWithSpectreClientTestSuite` (`spectre_client_test.go`) tests the Spectre client
 on its own, without the daemon matrix: `Test_Deploy` and `Test_UpdateClient`.
 Generating Solidity fixtures from `Test_UpdateClient` is not supported.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `bind: address already in use` while starting a chain | interchaintest picked a host port another process took first | rerun the test |
+| Docker API `500 Internal Server Error`; Kurtosis cannot clone a package | Docker Desktop lost its VM network (`no route to host` in `com.docker.backend.log`) | restart Docker Desktop, then `kurtosis engine restart` |
+| `another relayer process ... already signing EVM transactions` | two relayers on one ETH key | one ETH key per relayer, each granted `RELAYER_ROLE` |
