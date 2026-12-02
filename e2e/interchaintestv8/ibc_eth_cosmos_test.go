@@ -1915,7 +1915,9 @@ func (s *EthCosmosTestSuite) TimeoutPacketCosmosRemintsVouchersTest(ctx context.
 	}))
 
 	s.Require().True(s.Run("Send voucher from Cosmos to Eth (timeout)", func() {
-		timeout := uint64(time.Now().Add(30 * time.Second).Unix())
+		// Shorter than the relay: the running relayer can deliver Cosmos -> Eth within 30 s,
+		// and this packet must expire first.
+		timeout := uint64(time.Now().Add(10 * time.Second).Unix())
 		ibcCoin := sdk.NewCoin(denomOnCosmos.Path(), sdkmath.NewIntFromBigInt(transferAmount))
 
 		transferPayload := transfertypes.FungibleTokenPacketData{
