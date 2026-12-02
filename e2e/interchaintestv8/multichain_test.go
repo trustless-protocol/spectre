@@ -20,6 +20,8 @@ import (
 	"github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/ethereum/go-ethereum/accounts/abi"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -82,11 +84,26 @@ type MultichainTestSuite struct {
 
 	SimdARelayerSubmitter ibc.Wallet
 	SimdBRelayerSubmitter ibc.Wallet
-	EthRelayerSubmitter   *ecdsa.PrivateKey
+	// EthRelayerSubmitter is the SimdB relayer's ETH key. Both relayers write to one
+	// router, and a second process on the SimdA relayer's key (the deployer) is refused
+	// by the signer lock: one nonce domain per process.
+	EthRelayerSubmitter *ecdsa.PrivateKey
 
 	simdACosmosPrivateKey string
 	simdBCosmosPrivateKey string
 }
+
+// relayerRoleID is IBCRolesLib.RELAYER_ROLE.
+const relayerRoleID uint64 = 1
+
+// accessManagerABI is the part of OpenZeppelin's AccessManager the suite calls.
+const accessManagerABI = `[
+	{"type":"function","name":"grantRole","stateMutability":"nonpayable","outputs":[],"inputs":[
+		{"name":"roleId","type":"uint64"},{"name":"account","type":"address"},{"name":"executionDelay","type":"uint32"}]},
+	{"type":"function","name":"hasRole","stateMutability":"view","inputs":[
+		{"name":"roleId","type":"uint64"},{"name":"account","type":"address"}],
+		"outputs":[{"name":"isMember","type":"bool"},{"name":"executionDelay","type":"uint32"}]}
+]`
 
 const (
 	multichainRelayerConfigAPath = "relayer/config-multichain-a.json"
@@ -690,6 +707,28 @@ func (s *MultichainTestSuite) SetupSuite(ctx context.Context, proofType types.Su
 		s.Require().NoError(err)
 	}))
 
+	// E2ETestDeploy grants RELAYER_ROLE to the deployer only. Grant it to the SimdB
+	// relayer's key before the SimdA relayer starts signing with the deployer key.
+	s.Require().True(s.Run("Grant RELAYER_ROLE to the SimdB relayer key", func() {
+		authority, err := s.ics26Contract.Authority(nil)
+		s.Require().NoError(err)
+		parsed, err := abi.JSON(strings.NewReader(accessManagerABI))
+		s.Require().NoError(err)
+		manager := bind.NewBoundContract(authority, parsed, eth.RPCClient, eth.RPCClient, eth.RPCClient)
+		relayerB := crypto.PubkeyToAddress(s.EthRelayerSubmitter.PublicKey)
+
+		tx, err := manager.Transact(s.GetTransactOpts(s.deployer, eth), "grantRole", relayerRoleID, relayerB, uint32(0))
+		s.Require().NoError(err)
+		receipt, err := eth.GetTxReciept(ctx, tx.Hash())
+		s.Require().NoError(err)
+		s.Require().Equal(ethtypes.ReceiptStatusSuccessful, receipt.Status)
+
+		var out []any
+		s.Require().NoError(manager.Call(nil, &out, "hasRole", relayerRoleID, relayerB))
+		s.Require().True(out[0].(bool), "SimdB relayer key lacks RELAYER_ROLE")
+		s.Require().Equal(uint32(0), out[1].(uint32))
+	}))
+
 	var relayerProcesses []*os.Process
 	s.T().Cleanup(func() {
 		for _, relayerProcess := range relayerProcesses {
@@ -713,7 +752,8 @@ func (s *MultichainTestSuite) SetupSuite(ctx context.Context, proofType types.Su
 	s.Require().True(s.Run("Start SimdB relay loop", func() {
 		s.setCosmosRelayerEnv(simdB, s.simdBCosmosPrivateKey)
 
-		relayerProcess, err := relayer.StartRelayer(multichainRelayerConfigBPath)
+		relayerProcess, err := relayer.StartRelayer(multichainRelayerConfigBPath,
+			"ETH_PRIVATE_KEY="+hex.EncodeToString(crypto.FromECDSA(s.EthRelayerSubmitter)))
 		s.Require().NoError(err)
 		relayerProcesses = append(relayerProcesses, relayerProcess)
 	}))
