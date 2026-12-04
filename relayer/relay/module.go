@@ -684,8 +684,17 @@ func (m *Module) periodicUpdateLoop(ctx context.Context) {
 				return
 			}
 			next := m.periodicUpdateInterval
-			notDueFor, err := m.runPeriodicUpdate(ctx, leave)
+			notDueFor, held, err := m.runPeriodicUpdate(ctx, leave)
 			switch {
+			case held:
+				// The hold owns the cadence from here, exactly as on the held branch
+				// above, instead of a backoff that keeps paying for reverts. Armed
+				// by a refusal of this run, or by the refresh this run waited out.
+				backoff = 0
+				next = min(periodicUpdateBackoffMax, m.periodicUpdateInterval)
+				m.beats.record(workerPeriodicUpdate, "held: destination client not active; next in "+next.String())
+				timer.Reset(next)
+				continue
 			case notDueFor > 0:
 				// Not a failure and not a run: whatever backoff was building belonged
 				// to a rotation that has since landed by another route.
@@ -702,15 +711,6 @@ func (m *Module) periodicUpdateLoop(ctx context.Context) {
 				backoff = 0
 				next = forcedRotationPollInterval(m.periodicUpdateInterval)
 				log.Printf("[%s UpdateClient] waiting for a new source block to rotate the pinned set; retrying after %s", m.name, next)
-			case m.armClientHoldFrom(ctx, err):
-				// Refused by an inactive client: the hold owns the cadence from here,
-				// exactly as on the held branch above, instead of a backoff that
-				// keeps paying for reverts.
-				backoff = 0
-				next = min(periodicUpdateBackoffMax, m.periodicUpdateInterval)
-				m.beats.record(workerPeriodicUpdate, "held: destination client not active; next in "+next.String())
-				timer.Reset(next)
-				continue
 			default:
 				// Exponential backoff on repeated failure (1m→15m) so a persistently
 				// failing client-update tx does not resubmit every interval and drain

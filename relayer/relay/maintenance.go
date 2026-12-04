@@ -2,11 +2,13 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sync"
 	"time"
 
 	"relayer/chain"
+	"relayer/services"
 )
 
 // maintenanceGate is held by whichever scheduler is refreshing the destination
@@ -17,48 +19,54 @@ import (
 // The two schedulers reach the client by different paths. The expiry refresh
 // goes through updateClient, under m.mu. The periodic update is a callback the
 // composition root supplies, and it takes no lock of this package. They come
-// due together whenever the rotation interval is derived rather than
-// configured -- a trusting period short enough that the period less its margin
-// is under the configured interval (deriveCosmosRefreshInterval) -- because
-// that interval ends at exactly the instant the expiry refresh starts. Each
-// then read the same stale snapshot, and each paid for a proof and a rotation of
-// a client the other was already rotating (#643).
+// due together whenever no refresh interval is configured and the trusting
+// period less its margin is under the 24h default, because
+// deriveCosmosRefreshInterval then rotates on exactly that: an interval that
+// ends at the instant the expiry refresh starts. Each then read the same stale
+// snapshot, and each paid for a proof and a rotation of a client the other was
+// already rotating (#643).
 //
 // Serializing the two sends would not be enough: the second scheduler would
 // still rotate, only later. So the gate is held from BEFORE the freshness check
-// to after the update, and each scheduler checks again once it holds the gate:
+// to after the update, and once a scheduler holds it, it asks the gate when
+// this module last finished a refresh of the client (refreshedAt):
 //
-//   - the expiry refresh re-reads the client's expiry on chain, the read it
-//     already decides by;
-//   - the periodic update asks the gate when this module last finished a
-//     refresh of the client (refreshedAt), on the host's monotonic clock.
+//   - the expiry refresh stops if one finished since it read the expiry;
+//   - the periodic update is skipped if one finished less than an interval ago,
+//     and its timer re-armed for one interval after it.
 //
-// The periodic update does NOT compare the snapshot's chain timestamp with this
-// host's clock. Its timer never depended on the two agreeing, and a check that
-// did would let a clock running behind the chain push a rotation past the
-// client's expiry. Nor does it compare two chain reads: the expiry refresh
-// usually lands a little BEFORE the periodic timer fires, so both reads would
-// see the same, already fresh, snapshot. The cost of the record is that it only
-// knows this module's refreshes: another relayer's rotation still costs this
-// one a rotation of its own, as it did before.
+// The record is the finished rotation itself, timed on the host's monotonic
+// clock. It does not depend on the snapshot's chain timestamp agreeing with
+// this host's clock -- a check that did would let a clock running behind the
+// chain push a periodic rotation past the client's expiry, where the periodic
+// timer never could -- nor on a second read reaching a node that has seen the
+// rotation, nor on that read succeeding. Comparing two chain reads would also
+// miss the usual case: the expiry refresh lands a little before the periodic
+// timer fires, so both reads see the same, already fresh, snapshot. The cost is
+// that it only knows this module's refreshes: another relayer's rotation still
+// costs this one a rotation of its own, as it did before.
 //
 // The wait is bounded (enterMaintenance), so the gate is a one-slot channel and
 // not a mutex: a waiter can leave on shutdown and when its patience runs out.
 //
+// A scheduler that waited checks the client hold again before it runs: the
+// update it waited out may have been refused by an inactive client, and arms
+// the hold before it leaves the gate.
+//
 // It is NOT m.mu. That one also serializes the packet-driven update, and a
 // batch does not wait behind the periodic update today. Lock order where they
-// meet is gate first, then m.mu or batchMu (the expiry refresh, and the client
-// hold it may arm); nothing takes the gate while holding either.
+// meet is gate first, then m.mu or batchMu (the update, and the client hold);
+// nothing takes the gate while holding either.
 type maintenanceGate struct {
 	slot chan struct{}
 
 	mu sync.Mutex
 	// hold numbers the acquisitions, so a waiter can name the hold it waited for.
 	hold uint64
-	// givenUp is the hold a waiter stopped waiting for; zero for none. While that
-	// hold lasts, a scheduler that finds the gate taken goes ahead at once:
-	// waiting out its patience again on every retry would spend, retry after
-	// retry, the trust the wait was sized to leave.
+	// givenUp is the hold a waiter stopped waiting for; zero for none, and
+	// cleared when that hold ends. While it lasts, a scheduler that finds the gate
+	// taken goes ahead at once: waiting out its patience again on every retry
+	// would spend, retry after retry, the trust the wait was sized to leave.
 	givenUp uint64
 	// refreshedAt is when a scheduler last finished refreshing the client.
 	refreshedAt time.Time
@@ -106,7 +114,14 @@ func (g *maintenanceGate) acquire(ctx context.Context, patience time.Duration) b
 	}
 }
 
-func (g *maintenanceGate) release() { <-g.slot }
+func (g *maintenanceGate) release() {
+	g.mu.Lock()
+	if g.givenUp == g.hold {
+		g.givenUp = 0 // the hold a waiter gave up on is over
+	}
+	g.mu.Unlock()
+	<-g.slot
+}
 
 func (g *maintenanceGate) taken() {
 	g.mu.Lock()
@@ -114,23 +129,20 @@ func (g *maintenanceGate) taken() {
 	g.hold++
 }
 
-// current names the hold in force, or the last one when the gate is free.
-func (g *maintenanceGate) current() uint64 {
+// giveUp marks the hold in force as one a waiter stopped waiting for.
+func (g *maintenanceGate) giveUp() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.hold
+	g.givenUp = g.hold
 }
 
-func (g *maintenanceGate) giveUpOn(hold uint64) {
+// givenUpOn reports whether the hold in force is one a waiter gave up on. A
+// hold just taken may not be numbered yet; it then reads as the one before,
+// which release cleared, so the answer errs towards waiting.
+func (g *maintenanceGate) givenUpOn() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.givenUp = hold
-}
-
-func (g *maintenanceGate) gaveUpOn(hold uint64) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.givenUp != 0 && g.givenUp == hold
+	return g.givenUp != 0 && g.givenUp == g.hold
 }
 
 // refreshed records that a scheduler finished refreshing the client just now.
@@ -138,6 +150,14 @@ func (g *maintenanceGate) refreshed() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.refreshedAt = time.Now()
+}
+
+// refreshedSince reports whether a scheduler finished refreshing the client
+// after t.
+func (g *maintenanceGate) refreshedSince(t time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.refreshedAt.After(t)
 }
 
 // notDueFor is how long a scheduler that refreshes every interval is still not
@@ -189,11 +209,7 @@ func (m *Module) enterMaintenance(
 	if gate.tryAcquire() {
 		return gate.release, true
 	}
-	hold := gate.current()
-	if gate.gaveUpOn(hold) {
-		if gate.tryAcquire() { // it ended a moment ago
-			return gate.release, true
-		}
+	if gate.givenUpOn() {
 		log.Printf("WARN [%s UpdateClient] %s: the client refresh this relayer stopped waiting for is still in flight; going ahead beside it",
 			m.name, what)
 		m.beats.record(worker, what+" due; going ahead beside a client refresh that has not finished")
@@ -203,18 +219,29 @@ func (m *Module) enterMaintenance(
 	if ctx.Err() != nil {
 		return nil, false
 	}
-	log.Printf("[%s UpdateClient] %s is due, but another refresh of this client is in flight; waiting up to %s for it before deciding",
-		m.name, what, wait.Round(time.Second))
-	m.beats.record(worker, what+" due; waiting for the client refresh in flight")
-	if gate.acquire(ctx, wait) {
+	if wait > 0 {
+		log.Printf("[%s UpdateClient] %s is due, but another refresh of this client is in flight; waiting up to %s for it before deciding",
+			m.name, what, wait.Round(time.Second))
+		m.beats.record(worker, what+" due; waiting for the client refresh in flight")
+		if gate.acquire(ctx, wait) {
+			return gate.release, true
+		}
+		if ctx.Err() != nil {
+			return nil, false
+		}
+	}
+	if gate.tryAcquire() { // it ended as the wait did
 		return gate.release, true
 	}
-	if ctx.Err() != nil {
-		return nil, false
+	gate.giveUp()
+	if wait > 0 {
+		log.Printf("WARN [%s UpdateClient] %s: the client refresh in flight has not finished after %s; going ahead beside it",
+			m.name, what, wait.Round(time.Second))
+	} else {
+		log.Printf("WARN [%s UpdateClient] %s: another refresh of this client is in flight and the wait cannot be sized; going ahead beside it",
+			m.name, what)
 	}
-	gate.giveUpOn(hold)
-	log.Printf("WARN [%s UpdateClient] %s: the client refresh in flight has not finished after %s; going ahead beside it",
-		m.name, what, wait.Round(time.Second))
+	m.beats.record(worker, what+" due; going ahead beside a client refresh that has not finished")
 	return func() {}, true
 }
 
@@ -238,17 +265,28 @@ func (m *Module) periodicPatience(ctx context.Context) time.Duration {
 // runPeriodicUpdate runs one periodic update and then leaves the maintenance
 // gate the caller has just entered.
 //
+// held means the destination client is held: by a hold the expiry refresh
+// armed while this run waited at the gate, or by one this run's refusal armed.
+// It is armed before the gate is left, so a scheduler waiting at it sees it.
 // notDueFor > 0 means nothing ran: this module refreshed the client since the
 // update was scheduled, and the next one is owed that long from now.
-func (m *Module) runPeriodicUpdate(ctx context.Context, leave func()) (notDueFor time.Duration, err error) {
+func (m *Module) runPeriodicUpdate(ctx context.Context, leave func()) (notDueFor time.Duration, held bool, err error) {
 	defer leave()
+	if m.clientStillHeld(ctx) {
+		return 0, true, nil
+	}
 	if notDueFor = m.maintenance.notDueFor(m.periodicUpdateInterval); notDueFor > 0 {
-		return notDueFor, nil
+		return notDueFor, false, nil
 	}
-	if err = m.periodicUpdate(ctx); err == nil {
+	switch err = m.periodicUpdate(ctx); {
+	case err == nil:
 		m.maintenance.refreshed()
+	case errors.Is(err, services.ErrForcedRotationNotReady):
+		// Nothing was refused: the source has no block to rotate to yet.
+	default:
+		held = m.armClientHoldFrom(ctx, err)
 	}
-	return 0, err
+	return 0, held, err
 }
 
 // expiryRefreshLanded records a completed expiry refresh for the periodic

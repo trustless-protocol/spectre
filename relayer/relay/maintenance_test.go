@@ -28,6 +28,11 @@ type maintainedClient struct {
 	// updateErr fails every update the destination is sent; updates counts them.
 	updateErr error
 	updates   int
+	// failReadEvery, when non-zero, fails every n-th expiry read; reads counts them.
+	failReadEvery int
+	reads         int
+	// frozen is what the client's status reads.
+	frozen bool
 }
 
 func (c *maintainedClient) rotate(by string) {
@@ -61,7 +66,22 @@ type maintainedDest struct {
 func (d *maintainedDest) ClientExpiresAt(context.Context, string) (time.Time, time.Duration, error) {
 	d.client.mu.Lock()
 	defer d.client.mu.Unlock()
+	d.client.reads++
+	if n := d.client.failReadEvery; n > 0 && d.client.reads%n == 0 {
+		return time.Time{}, 0, errors.New("rpc blip")
+	}
 	return d.client.snapshotAt.Add(d.client.period), d.client.period, nil
+}
+
+// ClientActive makes a hold on this destination last: without a status to
+// read, a hold lapses at its first probe.
+func (d *maintainedDest) ClientActive(context.Context) (bool, string, error) {
+	d.client.mu.Lock()
+	defer d.client.mu.Unlock()
+	if d.client.frozen {
+		return false, "Frozen", nil
+	}
+	return true, "Active", nil
 }
 
 func (d *maintainedDest) UpdateClient(context.Context, string, chain.ClientUpdate) error {
@@ -452,6 +472,142 @@ func TestMaintenance_AStuckUpdateIsWaitedForOnce(t *testing.T) {
 		time.Sleep(2*time.Minute + rigProofTime + rigTxTime + time.Minute)
 		if n := r.client.updateCount(); n < 2 {
 			t.Fatalf("%d refresh attempt(s) a backoff after the first, want a second: it waited for the stuck update again", n)
+		}
+	})
+}
+
+// The update a scheduler waited out may have been refused by an inactive
+// client. It arms the hold before it leaves the gate, and the scheduler that
+// waited checks the hold again instead of paying for a proof and a revert
+// (#643, second review).
+func TestMaintenance_AHoldArmedDuringTheWaitIsSeen(t *testing.T) {
+	t.Run("the periodic update after a refused expiry refresh", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newMaintenanceRig()
+			r.client.updateErr, r.client.frozen = errFrozenRevert, true
+			stop := r.run(20*time.Second, 0)
+			defer stop()
+			time.Sleep(r.interval + 10*time.Minute)
+			stop()
+
+			if n := r.client.updateCount(); n != 1 {
+				t.Fatalf("%d refresh attempt(s), want the one that armed the hold", n)
+			}
+			if n := r.periodicCallCount(); n != 0 {
+				t.Fatalf("the periodic update ran %d time(s) against a client the refresh found frozen", n)
+			}
+		})
+	})
+
+	t.Run("the expiry refresh after a refused periodic update", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newMaintenanceRig()
+			r.periodicErrs, r.client.frozen = []error{errFrozenRevert}, true
+			stop := r.run(0, 20*time.Second)
+			defer stop()
+			time.Sleep(r.interval + 10*time.Minute)
+			stop()
+
+			if n := r.periodicCallCount(); n != 1 {
+				t.Fatalf("%d periodic call(s), want the one that armed the hold", n)
+			}
+			if n := r.client.updateCount(); n != 0 {
+				t.Fatalf("the expiry refresh sent %d update(s) to a client the periodic update found frozen", n)
+			}
+		})
+	})
+}
+
+// The order the test above cannot force: a refusal arms the hold BEFORE the
+// periodic update leaves the gate, so the scheduler that takes the gate next
+// cannot run between the two.
+func TestRunPeriodicUpdate_ArmsTheHoldBeforeLeavingTheGate(t *testing.T) {
+	client := &maintainedClient{snapshotAt: time.Now(), period: rigPeriod, frozen: true}
+	m := NewModule("cosmos->eth", "client-0", &mockSource{latest: 50}, &maintainedDest{client: client}, &slowRotationBuilder{},
+		WithPeriodicUpdate(time.Hour, time.Hour, func(context.Context) error { return errFrozenRevert }))
+
+	var heldAtLeave bool
+	var held bool
+	captureLog(func() {
+		_, held, _ = m.runPeriodicUpdate(context.Background(), func() { heldAtLeave = m.clientHold.Load() != nil })
+	})
+	if !held {
+		t.Fatal("the refusal did not arm the hold; the fixture is wrong")
+	}
+	if !heldAtLeave {
+		t.Fatal("the gate was left before the hold was armed: the scheduler waiting at it would run against a frozen client")
+	}
+}
+
+// A due refresh decides on the expiry it read and the gate's record. A second
+// read could only fail, and a failure backed the anti-expiry loop off where
+// main went on (#643, second review).
+func TestRefreshLoop_ReadsTheExpiryOncePerDueTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newMaintenanceRig()
+		r.client.failReadEvery = 2 // a second read, were there one, fails
+		start := time.Now()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); r.module.refreshLoop(ctx) }()
+		time.Sleep(r.interval + 3*time.Minute)
+		cancel()
+		<-done
+
+		// Ticks fail every other read, so the first due tick to read cleanly is at
+		// interval or one minute after it; the rotation lands a proof and a
+		// transaction later.
+		if got := r.client.rotations(); len(got) != 1 {
+			t.Fatalf("rotations = %v by %s, want the refresh's", got, time.Since(start))
+		}
+		if landed := r.client.snapshotAt.Sub(start); landed > r.interval+time.Minute+rigProofTime+rigTxTime {
+			t.Fatalf("the refresh landed %s in, want by the first clean due tick plus a rotation", landed)
+		}
+	})
+}
+
+// A hold that ends clears the give-up on it: until the next hold is numbered,
+// the gate must not read it as the one given up on.
+func TestMaintenanceGate_AGiveUpEndsWithItsHold(t *testing.T) {
+	g := newMaintenanceGate()
+	if !g.tryAcquire() {
+		t.Fatal("a new gate is taken")
+	}
+	g.giveUp()
+	if !g.givenUpOn() {
+		t.Fatal("the hold in force was given up on")
+	}
+	g.release()
+	if g.givenUpOn() {
+		t.Fatal("the give-up outlived its hold: the next hold would be gone ahead of before it is numbered")
+	}
+}
+
+// A wait that cannot be sized is no wait, and the log says so once.
+func TestMaintenance_AWaitThatCannotBeSized(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewModule("cosmos->eth", "client-0", &mockSource{}, &mockDest{}, &mockBuilder{})
+		if !m.maintenance.tryAcquire() {
+			t.Fatal("the gate is taken; the fixture is wrong")
+		}
+		defer m.maintenance.release()
+
+		var ok bool
+		out := captureLog(func() {
+			_, ok = m.enterMaintenance(t.Context(), workerPeriodicUpdate, "periodic update",
+				func(context.Context) time.Duration { return 0 })
+		})
+		if !ok {
+			t.Fatal("enterMaintenance stopped; it must go ahead beside the update in flight")
+		}
+		if strings.Contains(out, "waiting up to") || strings.Contains(out, "has not finished after") {
+			t.Fatalf("a wait that was never sized is reported as one:\n%s", out)
+		}
+		if !strings.Contains(out, "the wait cannot be sized; going ahead beside it") {
+			t.Fatalf("going ahead must be said:\n%s", out)
+		}
+		if m.maintenance.tryAcquire() {
+			t.Fatal("the gate came free: going ahead beside a holder must not release its hold")
 		}
 	})
 }

@@ -81,6 +81,7 @@ func (m *Module) refreshLoop(ctx context.Context) {
 				continue
 			}
 
+			readAt := time.Now() // what the maintenance gate's record is compared with, below
 			expiresAt, trustingPeriod, err := m.dst.ClientExpiresAt(ctx, m.clientID)
 			if err != nil {
 				// Sized by the LAST period this loop read, not by zero.
@@ -112,36 +113,31 @@ func (m *Module) refreshLoop(ctx context.Context) {
 				continue
 			}
 
-			// Due on this read. The periodic update refreshes the same client by
+			// Due on this read. The periodic update rotates the same snapshot by
 			// its own path, so everything from here runs under the maintenance gate
-			// (maintenance.go) -- and starts by reading the expiry AGAIN. If the
-			// periodic update was in flight, the read above saw the client it was
-			// about to refresh; and it can land between that read and the gate
-			// even when there was no wait at all. The wait is sized by the expiry
-			// just read.
-			dueExpiry := expiresAt
+			// (maintenance.go). A periodic rotation that was in flight when the
+			// expiry was read, or that landed between the read and the gate, is in
+			// the gate's record by the time this holds it, and then there is
+			// nothing left to do. The wait is sized by the expiry just read.
 			leave, ok := m.enterMaintenance(ctx, workerRefresh, "refresh",
-				func(context.Context) time.Duration { return maintenancePatience(dueExpiry) })
+				func(context.Context) time.Duration { return maintenancePatience(expiresAt) })
 			if !ok {
 				return // shutting down
 			}
 			func() {
 				defer leave()
 
-				expiresAt, trustingPeriod, err := m.dst.ClientExpiresAt(ctx, m.clientID)
-				if err != nil {
-					backoff, retryAt = m.refreshFailed(backoff, lastTrustingPeriod, "re-read client expiry", err)
-					lastFailure = "refresh due, re-read of client expiry failed: " + err.Error()
-					m.beats.record(workerRefresh, lastFailure)
+				// The hold check above may be a wait old: the update this refresh
+				// waited out may have been refused by an inactive client.
+				if m.clientStillHeld(ctx) {
+					m.beats.record(workerRefresh, "held: destination client not active")
 					return
 				}
-				lastTrustingPeriod = trustingPeriod
-				if !needsRefresh(expiresAt, time.Now(), trustingPeriod) {
+				if m.maintenance.refreshedSince(readAt) {
 					backoff, retryAt = 0, time.Time{}
-					trustLeft := time.Until(expiresAt).Round(time.Second)
-					log.Printf("[%s UpdateClient] refresh: no longer due, the client was refreshed since it was found due; it expires in %s",
-						m.name, trustLeft)
-					m.beats.record(workerRefresh, "client expires in "+trustLeft.String())
+					log.Printf("[%s UpdateClient] refresh: no longer due, the periodic update rotated the client since it was found due",
+						m.name)
+					m.beats.record(workerRefresh, "skipped: the periodic update rotated the client")
 					return
 				}
 
