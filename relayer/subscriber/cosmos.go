@@ -805,6 +805,15 @@ func recoverCosmosEventsForQuery(
 	page := 1
 	perPage := cosmosTxSearchPerPage
 	query := cosmosTxSearchQuery(baseQuery, startHeight, endHeight)
+	// seen holds the transactions read so far; total is the highest result count
+	// any page reported. The query is done when len(seen) reaches total, and not
+	// before: returning nil lets the caller move the recovery cursor past this
+	// range, so every result the node says exists must have been read first
+	// (#617 L-8). Counting distinct transactions matters because the failure is
+	// pages that do not belong to one result set -- a page served twice, or two
+	// nodes whose pages overlap -- and a repeated result is not progress.
+	seen := make(map[string]struct{})
+	total := 0
 
 	for {
 		if page > maxCosmosTxSearchPages {
@@ -818,11 +827,22 @@ func recoverCosmosEventsForQuery(
 		if err != nil {
 			return stats, fmt.Errorf("TxSearch query %q page %d failed: %w", query, page, err)
 		}
-		if result == nil || len(result.Txs) == 0 {
-			return stats, nil
+		if result == nil {
+			return stats, fmt.Errorf("TxSearch query %q page %d returned no result", query, page)
 		}
+		total = max(total, result.TotalCount)
 
+		fresh := 0
 		for _, tx := range result.Txs {
+			if tx == nil {
+				continue
+			}
+			key := txSearchResultKey(tx)
+			if _, repeated := seen[key]; repeated {
+				continue
+			}
+			seen[key] = struct{}{}
+			fresh++
 			if tx.TxResult.Code != 0 {
 				continue
 			}
@@ -836,11 +856,32 @@ func recoverCosmosEventsForQuery(
 			}
 		}
 
-		if page*perPage >= result.TotalCount {
+		// Counting what was read, rather than page*perPage, also holds on a node
+		// that caps per_page below the size asked for.
+		if len(seen) >= total {
 			return stats, nil
+		}
+		if fresh == 0 {
+			// The node reported more results than it returned: its tx index is
+			// behind, or a load balancer answered this page from a node that is. A
+			// page with nothing new -- empty, or one already read -- used to end the
+			// query as if the range had been read, and the cursor then moved past
+			// packets nobody had seen. An error keeps the cursor where it is, so the
+			// next pass reads the range again.
+			return stats, fmt.Errorf("TxSearch query %q page %d returned nothing new after %d of %d results; "+
+				"the range is not fully read and will be scanned again", query, page, len(seen), total)
 		}
 		page++
 	}
+}
+
+// txSearchResultKey identifies one transaction among the results of a query. The
+// hash is unique on a chain; height and index stand in for a result without one.
+func txSearchResultKey(tx *coretypes.ResultTx) string {
+	if len(tx.Hash) > 0 {
+		return string(tx.Hash)
+	}
+	return fmt.Sprintf("%d/%d", tx.Height, tx.Index)
 }
 
 func cosmosTxSearchQuery(baseQuery string, startHeight uint64, endHeight uint64) string {
