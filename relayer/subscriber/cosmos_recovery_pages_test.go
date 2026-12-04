@@ -22,8 +22,12 @@ import (
 // txSearchPage is one tx_search answer: how many transactions the page holds, the
 // total_count it reports, and the position in the result set of its first
 // transaction. Two pages that cover the same positions return the same
-// transactions.
-type txSearchPage struct{ txs, total, first int }
+// transactions. A page with rpcError set is answered with that JSON-RPC error
+// instead.
+type txSearchPage struct {
+	txs, total, first int
+	rpcError          string
+}
 
 // pageOf is the page a consistent node returns: full pages of 100, in order.
 func pageOf(page, txs, total int) txSearchPage {
@@ -75,6 +79,10 @@ func newPagedTxSearchNode(t *testing.T, head int64, answer func(query string, pa
 			node.pages = append(node.pages, page)
 			node.mu.Unlock()
 			a := answer(req.Params.Query, page)
+			if a.rpcError != "" {
+				_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":%q}}`, id, a.rpcError)
+				return
+			}
 			txs := make([]string, 0, a.txs)
 			for i := 0; i < a.txs; i++ {
 				txs = append(txs, fmt.Sprintf(`{"hash":"%064X","height":"5","index":%d,"tx_result":{"code":0,"events":[]},"tx":""}`, a.first+i+1, a.first+i))
@@ -172,6 +180,26 @@ func TestRecoverCosmosEventsForQuery_ReadsEveryResultTheNodeReports(t *testing.T
 		})
 		if err == nil || !strings.Contains(err.Error(), "120 of 150") {
 			t.Fatalf("err = %v, want the unread results reported (120 of 150)", err)
+		}
+		wantPages(t, pages, 1, 2, 3)
+	})
+
+	// The same two nodes as a stock CometBFT node answers: a page past its last
+	// one is an RPC error, never an empty page (rpc/core validatePage). The node
+	// with 120 results has two pages, so page 3 is refused.
+	t.Run("a total that shrinks, then a page past the end refused", func(t *testing.T) {
+		pages, err := run(t, func(page int) txSearchPage {
+			switch page {
+			case 1:
+				return pageOf(page, 100, 150)
+			case 2:
+				return pageOf(page, 20, 120)
+			default:
+				return txSearchPage{rpcError: "page should be within [1, 2] range, given 3"}
+			}
+		})
+		if err == nil || !strings.Contains(err.Error(), "page 3 failed") {
+			t.Fatalf("err = %v, want the refused page reported (page 3 failed)", err)
 		}
 		wantPages(t, pages, 1, 2, 3)
 	})
