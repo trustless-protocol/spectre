@@ -95,13 +95,20 @@ func (s *Source) finalizedExecBlock(parent context.Context) (uint64, error) {
 	if beaconURL == "" {
 		return 0, fmt.Errorf("eth source: beacon API URL is not configured")
 	}
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	fu, err := relayerclient.GetFinalityUpdate(ctx, beaconURL)
+	// Two reads, two bounds. The beacon read keeps 15s like every other beacon
+	// API read. The execution-node read (a Gloas-format header names its block
+	// by hash only) is a short read against the EVM chain, so it takes the
+	// endpoint's fetch timeout, as the Cosmos source's LatestHeight does (#598
+	// item 7).
+	beaconCtx, cancelBeacon := context.WithTimeout(parent, 15*time.Second)
+	fu, err := relayerclient.GetFinalityUpdate(beaconCtx, beaconURL)
+	cancelBeacon()
 	if err != nil {
 		return 0, fmt.Errorf("eth source: finality update: %w", err)
 	}
-	block, err := relayerclient.FinalizedExecutionBlockNumber(ctx, s.evm.EthClient(), fu.FinalizedHeader)
+	execCtx, cancelExec := s.evm.FetchCtx(parent)
+	defer cancelExec()
+	block, err := relayerclient.FinalizedExecutionBlockNumber(execCtx, s.evm.EthClient(), fu.FinalizedHeader)
 	if err != nil {
 		return 0, fmt.Errorf("eth source: finalized exec block: %w", err)
 	}

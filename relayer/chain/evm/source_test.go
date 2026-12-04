@@ -407,21 +407,10 @@ func livePacket(t *testing.T) []byte {
 	return raw
 }
 
-// The proof MUST be taken at the height the module hands down, not at whatever
-// the on-chain client currently reports.
-//
-// Folding is why: the client update and the packet go out in ONE tx, so at
-// proof-build time the update is not on chain and the client still reports the
-// PREVIOUS execution block -- while the MsgRecvPacket names the consensus height
-// the folded update installs. Proving at the client's current height there builds
-// a proof against one state root and declares another, and the light client
-// rejects it with "get trie node failed: Invalid state root".
-// #598 item 7, the ETH->Cosmos half: the membership proof was bounded by a
-// literal 15s, while the Cosmos source's proof already used the configured fetch
-// timeout. Against a node that never answers it must fail at the endpoint's
-// timeout, not the default.
-func TestMembershipProof_HonoursTheEndpointFetchTimeout(t *testing.T) {
-	const fetchTimeout = 150 * time.Millisecond
+// stalledEVMEndpoint is an EVM endpoint whose node accepts every request and
+// never answers it.
+func stalledEVMEndpoint(t *testing.T, fetchTimeout time.Duration) services.EVMEndpoint {
+	t.Helper()
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 	t.Cleanup(server.Close)
@@ -431,27 +420,85 @@ func TestMembershipProof_HonoursTheEndpointFetchTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	s := &Source{evm: services.EVMEndpoint{Client: client, FetchTimeout: fetchTimeout}}
+	return services.EVMEndpoint{Client: client, FetchTimeout: fetchTimeout}
+}
 
+// requireFailsAtFetchTimeout runs read against a stalled node and requires it to
+// fail once fetchTimeout has passed, long before the 15s default.
+func requireFailsAtFetchTimeout(t *testing.T, fetchTimeout time.Duration, read func() error) {
+	t.Helper()
 	start := time.Now()
 	done := make(chan error, 1)
-	go func() {
-		_, err := s.MembershipProof(context.Background(), livePacket(t), 10, chain.SendPacket)
-		done <- err
-	}()
+	go func() { done <- read() }()
 	select {
 	case err := <-done:
 		if err == nil {
-			t.Fatal("a proof read against a node that never answers succeeded")
+			t.Fatal("a read against a node that never answers succeeded")
 		}
 		if took := time.Since(start); took < fetchTimeout {
 			t.Fatalf("returned after %s, before the configured timeout %s: %v", took, fetchTimeout, err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatalf("still waiting after 5s: the proof read ignored the configured timeout %s", fetchTimeout)
+		t.Fatalf("still waiting after 5s: the read ignored the configured timeout %s", fetchTimeout)
 	}
 }
 
+// #598 item 7, the ETH->Cosmos half: the membership proof was bounded by a
+// literal 15s, while the Cosmos source's proof already used the configured fetch
+// timeout. Against a node that never answers it must fail at the endpoint's
+// timeout, not the default.
+func TestMembershipProof_HonoursTheEndpointFetchTimeout(t *testing.T) {
+	const fetchTimeout = 150 * time.Millisecond
+	s := &Source{evm: stalledEVMEndpoint(t, fetchTimeout)}
+	requireFailsAtFetchTimeout(t, fetchTimeout, func() error {
+		_, err := s.MembershipProof(context.Background(), livePacket(t), 10, chain.SendPacket)
+		return err
+	})
+}
+
+// #598 item 7: both height methods read the finalized beacon header, and a
+// Gloas-format header names its execution block by hash only, so they then ask
+// the execution node for its number. That second read is a short read against
+// the EVM chain: with a beacon that answers at once and an execution node that
+// never does, it must fail at the endpoint's fetch timeout.
+func TestHeightReads_HonourTheEndpointFetchTimeout(t *testing.T) {
+	const fetchTimeout = 150 * time.Millisecond
+	beacon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/eth/v1/beacon/light_client/finality_update" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":"gloas","data":{"finalized_header":{"beacon":{"slot":"64"},` +
+			`"execution_block_hash":"0x` + strings.Repeat("ab", 32) + `"}}}`))
+	}))
+	t.Cleanup(beacon.Close)
+	evm := stalledEVMEndpoint(t, fetchTimeout)
+	evm.BeaconAPIURL = beacon.URL
+	s := &Source{evm: evm}
+
+	for name, read := range map[string]func(context.Context) (uint64, error){
+		"LatestHeight":    s.LatestHeight,
+		"RelayableHeight": s.RelayableHeight,
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireFailsAtFetchTimeout(t, fetchTimeout, func() error {
+				_, err := read(context.Background())
+				return err
+			})
+		})
+	}
+}
+
+// The proof MUST be taken at the height the module hands down, not at whatever
+// the on-chain client currently reports.
+//
+// Folding is why: the client update and the packet go out in ONE tx, so at
+// proof-build time the update is not on chain and the client still reports the
+// PREVIOUS execution block -- while the MsgRecvPacket names the consensus height
+// the folded update installs. Proving at the client's current height there builds
+// a proof against one state root and declares another, and the light client
+// rejects it with "get trie node failed: Invalid state root".
 func TestMembershipProof(t *testing.T) {
 	cases := []struct {
 		name      string
