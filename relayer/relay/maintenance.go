@@ -43,8 +43,9 @@ import (
 // rotation, nor on that read succeeding. Comparing two chain reads would also
 // miss the usual case: the expiry refresh lands a little before the periodic
 // timer fires, so both reads see the same, already fresh, snapshot. The cost is
-// that it only knows this module's refreshes: another relayer's rotation still
-// costs this one a rotation of its own, as it did before.
+// that it only knows these two schedulers: a rotation by another relayer, or by
+// this module's packet-driven update, still costs one of their own, as it did
+// before.
 //
 // The wait is bounded (enterMaintenance), so the gate is a one-slot channel and
 // not a mutex: a waiter can leave on shutdown and when its patience runs out.
@@ -114,12 +115,15 @@ func (g *maintenanceGate) acquire(ctx context.Context, patience time.Duration) b
 	}
 }
 
+// release frees the gate, and ends a give-up on the hold it frees in the same
+// step: giveUp then cannot land between the two and name a hold that is over.
+// The receive cannot block: the caller holds the slot.
 func (g *maintenanceGate) release() {
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	if g.givenUp == g.hold {
 		g.givenUp = 0 // the hold a waiter gave up on is over
 	}
-	g.mu.Unlock()
 	<-g.slot
 }
 
@@ -129,16 +133,19 @@ func (g *maintenanceGate) taken() {
 	g.hold++
 }
 
-// giveUp marks the hold in force as one a waiter stopped waiting for.
+// giveUp marks the hold in force as one a waiter stopped waiting for. With the
+// gate free there is none, and nothing is marked. A hold just taken may not be
+// numbered yet: the mark then names the hold before, which is over, and never
+// matches again; the next wait errs towards waiting.
 func (g *maintenanceGate) giveUp() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.givenUp = g.hold
+	if len(g.slot) == 1 {
+		g.givenUp = g.hold
+	}
 }
 
-// givenUpOn reports whether the hold in force is one a waiter gave up on. A
-// hold just taken may not be numbered yet; it then reads as the one before,
-// which release cleared, so the answer errs towards waiting.
+// givenUpOn reports whether the hold in force is one a waiter gave up on.
 func (g *maintenanceGate) givenUpOn() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -238,7 +245,8 @@ func (m *Module) enterMaintenance(
 		log.Printf("WARN [%s UpdateClient] %s: the client refresh in flight has not finished after %s; going ahead beside it",
 			m.name, what, wait.Round(time.Second))
 	} else {
-		log.Printf("WARN [%s UpdateClient] %s: another refresh of this client is in flight and the wait cannot be sized; going ahead beside it",
+		// The expiry could not be read, or the client has no trust left to wait in.
+		log.Printf("WARN [%s UpdateClient] %s: another refresh of this client is in flight, and there is no time to wait for it; going ahead beside it",
 			m.name, what)
 	}
 	m.beats.record(worker, what+" due; going ahead beside a client refresh that has not finished")

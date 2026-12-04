@@ -496,6 +496,11 @@ func TestMaintenance_AHoldArmedDuringTheWaitIsSeen(t *testing.T) {
 			if n := r.periodicCallCount(); n != 0 {
 				t.Fatalf("the periodic update ran %d time(s) against a client the refresh found frozen", n)
 			}
+			// The hold sets the next try, not the interval: a full interval is a
+			// day with the default cadence.
+			if note, _ := beatNote(r.module, workerPeriodicUpdate); note != "held: destination client not active; next in 15m0s" {
+				t.Fatalf("periodic update beat %q, want it held on the hold's cadence", note)
+			}
 		})
 	})
 
@@ -566,6 +571,62 @@ func TestRefreshLoop_ReadsTheExpiryOncePerDueTick(t *testing.T) {
 	})
 }
 
+// The record skips a refresh only for a rotation that landed after the
+// refresh read the expiry. One that landed earlier says nothing about now: the
+// periodic update rotated once and then fails, and the expiry refresh must keep
+// the client alive (#643, third review).
+func TestRefreshLoop_AnOlderPeriodicRotationDoesNotSkipIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newMaintenanceRig()
+		calls := 0
+		r.module.periodicUpdate = func(context.Context) error {
+			calls++
+			time.Sleep(rigProofTime + rigTxTime)
+			if calls > 1 {
+				return errors.New("prover unavailable")
+			}
+			r.client.rotate("periodic")
+			return nil
+		}
+		stop := r.run(0, 20*time.Second)
+		defer stop()
+		time.Sleep(2*r.interval + 10*time.Minute)
+		stop()
+
+		if got := r.client.rotations(); !slices.Equal(got, []string{"periodic", "refresh"}) {
+			t.Fatalf("rotations = %v, want the periodic one and then the refresh's when the client came due again", got)
+		}
+	})
+}
+
+// A holder that ends while the waiter decides is taken, not run beside: the
+// final tryAcquire. The wait here is unsized, so it is deterministic.
+func TestMaintenance_AHolderThatEndsAsTheWaitDoesIsTaken(t *testing.T) {
+	m := NewModule("cosmos->eth", "client-0", &mockSource{}, &mockDest{}, &mockBuilder{})
+	if !m.maintenance.tryAcquire() {
+		t.Fatal("the gate is taken; the fixture is wrong")
+	}
+	var leave func()
+	var ok bool
+	captureLog(func() {
+		leave, ok = m.enterMaintenance(context.Background(), workerPeriodicUpdate, "periodic update",
+			func(context.Context) time.Duration {
+				m.maintenance.release() // the update in flight ends now
+				return 0
+			})
+	})
+	if !ok {
+		t.Fatal("enterMaintenance stopped")
+	}
+	if m.maintenance.tryAcquire() {
+		t.Fatal("the gate is free: the scheduler went ahead beside an update that had ended, without the gate")
+	}
+	leave()
+	if !m.maintenance.tryAcquire() {
+		t.Fatal("leave did not free the gate")
+	}
+}
+
 // A hold that ends clears the give-up on it: until the next hold is numbered,
 // the gate must not read it as the one given up on.
 func TestMaintenanceGate_AGiveUpEndsWithItsHold(t *testing.T) {
@@ -580,6 +641,14 @@ func TestMaintenanceGate_AGiveUpEndsWithItsHold(t *testing.T) {
 	g.release()
 	if g.givenUpOn() {
 		t.Fatal("the give-up outlived its hold: the next hold would be gone ahead of before it is numbered")
+	}
+	// With the gate free there is nothing to give up on.
+	g.giveUp()
+	if !g.tryAcquire() {
+		t.Fatal("the gate is taken; the fixture is wrong")
+	}
+	if g.givenUpOn() {
+		t.Fatal("a give-up made while the gate was free landed on the next hold")
 	}
 }
 
@@ -603,7 +672,7 @@ func TestMaintenance_AWaitThatCannotBeSized(t *testing.T) {
 		if strings.Contains(out, "waiting up to") || strings.Contains(out, "has not finished after") {
 			t.Fatalf("a wait that was never sized is reported as one:\n%s", out)
 		}
-		if !strings.Contains(out, "the wait cannot be sized; going ahead beside it") {
+		if !strings.Contains(out, "there is no time to wait for it; going ahead beside it") {
 			t.Fatalf("going ahead must be said:\n%s", out)
 		}
 		if m.maintenance.tryAcquire() {
