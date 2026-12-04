@@ -627,6 +627,64 @@ func TestBuildCosmosToEthSource(t *testing.T) {
 		})
 	})
 
+	// #598 item 7: the status, expiry, receipt and catch-up reads are handed an
+	// endpoint and nothing else, so the endpoints have to carry the configured
+	// fetch timeout or those reads fall back to the default. Checked from the
+	// config field and from the FETCH_TIMEOUT override. buildCosmosToL2Dest sets
+	// the same two fields but starts a WebSocket client before it builds them, so
+	// it cannot be run against unreachable endpoints here.
+	t.Run("endpoints carry the configured fetch timeout", func(t *testing.T) {
+		const unreachable = "http://127.0.0.1:1"
+		source := func(fetchTimeout uint64) cosmosToEthConfig {
+			return cosmosToEthConfig{
+				EthRpcUrl:          unreachable,
+				TmRpcUrl:           unreachable,
+				ICS26ClientID:      "cosmos-0",
+				CosmosWasmClientID: "08-wasm-0",
+				SpectreClient:      "0x0000000000000000000000000000000000000001",
+				FetchTimeout:       fetchTimeout,
+			}
+		}
+		requireEndpoints := func(t *testing.T, deps services.RelayDeps, want time.Duration) {
+			t.Helper()
+			if deps.Config.FetchTimeout != want {
+				t.Fatalf("Config.FetchTimeout = %s, want %s", deps.Config.FetchTimeout, want)
+			}
+			if deps.Cosmos.FetchTimeout != want || deps.EVM.FetchTimeout != want {
+				t.Fatalf("endpoint fetch timeouts = (cosmos %s, evm %s), want %s on both",
+					deps.Cosmos.FetchTimeout, deps.EVM.FetchTimeout, want)
+			}
+		}
+
+		for _, tc := range []struct {
+			name   string
+			config uint64
+			env    string
+			want   time.Duration
+		}{
+			{name: "from the config", config: 45, want: 45 * time.Second},
+			{name: "from FETCH_TIMEOUT, which wins", config: 45, env: "70", want: 70 * time.Second},
+			{name: "unset keeps the service default", want: services.DefaultConfig().FetchTimeout},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("FETCH_TIMEOUT", tc.env)
+				c2e := source(tc.config)
+
+				t.Run("cosmos_to_eth", func(t *testing.T) {
+					_, deps, cleanup, err := buildCosmosToEthSource(
+						zap.NewNop(), c2e, ethToCosmosConfig{}, services.BatchConfig{}, nil, nil,
+						buildCosmosToEthSourceOptions{ids: relayClientIDs{router: c2e.ICS26ClientID, wasm: c2e.CosmosWasmClientID}},
+					)
+					if err != nil {
+						t.Fatalf("buildCosmosToEthSource: %v", err)
+					}
+					t.Cleanup(cleanup)
+					requireEndpoints(t, deps, tc.want)
+				})
+			})
+		}
+	})
+
 	// The structural half. Both regressions on this PR were the same shape: a value
 	// the environment can override, resolved inside the builder rather than in the
 	// caller beside the others. The fix moved every one of them to the caller, and

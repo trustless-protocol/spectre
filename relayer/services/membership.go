@@ -36,7 +36,7 @@ func HasEthIBCPathValue(stdCtx context.Context, ctx EVMEndpoint, path []byte) (b
 		return false, fmt.Errorf("router contract address is nil")
 	}
 
-	callCtx, cancel := fetchCtx(stdCtx, defaultFetchTimeout)
+	callCtx, cancel := fetchCtx(stdCtx, ctx.FetchTimeout)
 	defer cancel()
 
 	value, err := ctx.EthClient().StorageAt(callCtx, *ctx.RouterContract(), EthIBCStorageKey(path), nil)

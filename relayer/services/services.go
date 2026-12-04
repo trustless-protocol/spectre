@@ -164,7 +164,7 @@ func NewWithPendingState(txHandler TransactionHandler, prover Prover, cosmosConf
 // already started rejecting every update (#541). The snapshot is pinned at or
 // below latestHeight, so its bound is never the looser of the two.
 func CosmosClientExpiry(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint) (time.Time, time.Duration, error) {
-	readCtx, cancelRead := fetchCtx(stdCtx, defaultFetchTimeout)
+	readCtx, cancelRead := fetchCtx(stdCtx, evm.FetchTimeout)
 	clientState, err := fetchOnChainClientState(readCtx, evm)
 	cancelRead()
 	if err != nil {
@@ -172,7 +172,7 @@ func CosmosClientExpiry(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEn
 	}
 	period := time.Duration(clientState.TrustingPeriod) * time.Second
 
-	snapCtx, cancelSnap := fetchCtx(stdCtx, defaultFetchTimeout)
+	snapCtx, cancelSnap := fetchCtx(stdCtx, evm.FetchTimeout)
 	snapshotTime, supported, err := fetchPinnedSnapshotTime(snapCtx, evm)
 	cancelSnap()
 	if err != nil {
@@ -188,7 +188,7 @@ func CosmosClientExpiry(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEn
 	if err != nil {
 		return time.Time{}, 0, err
 	}
-	lightCtx, cancelLight := fetchCtx(stdCtx, defaultFetchTimeout)
+	lightCtx, cancelLight := fetchCtx(stdCtx, cosmos.FetchTimeout)
 	defer cancelLight()
 	lightBlock, err := client.GetLightBlock(lightCtx, cosmos.CosmosClient(), trustedHeight)
 	if err != nil {

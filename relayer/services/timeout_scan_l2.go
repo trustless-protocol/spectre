@@ -52,7 +52,7 @@ func (s *Services) scanForCosmosL2Timeouts(stdCtx context.Context, cosmos Cosmos
 	// This first head query is only a cheap candidate filter. The attested update
 	// below provides the actual proof timestamp and can be lower than the raw L2
 	// head, so it is checked again before building timeout messages.
-	headerCtx, cancelHeader := fetchCtx(stdCtx, defaultFetchTimeout)
+	headerCtx, cancelHeader := fetchCtx(stdCtx, s.cosmosConfig.FetchTimeout)
 	l2Head, err := evm.EthClient().HeaderByNumber(headerCtx, nil)
 	cancelHeader()
 	if err != nil {

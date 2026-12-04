@@ -105,8 +105,9 @@ func buildCosmosToL2Dest(
 	}
 
 	deps := services.RelayDeps{
-		Cosmos: services.CosmosEndpoint{Client: cosmosClient, RPCURL: c2l.TmRpcUrl},
-		EVM: services.EVMEndpoint{Client: ethClient, WSURL: c2l.EthWsUrl, Contracts: services.EVMContracts{
+		// Both endpoints carry the configured fetch timeout, as in buildCosmosToEthSource.
+		Cosmos: services.CosmosEndpoint{Client: cosmosClient, RPCURL: c2l.TmRpcUrl, FetchTimeout: cosmosConfig.FetchTimeout},
+		EVM: services.EVMEndpoint{Client: ethClient, WSURL: c2l.EthWsUrl, FetchTimeout: cosmosConfig.FetchTimeout, Contracts: services.EVMContracts{
 			Router: common.HexToAddress(c2l.ICS26Address), SignatureVerifier: common.HexToAddress(c2l.SignatureVerifier),
 			Membership: common.HexToAddress(c2l.Membership), Misbehaviour: common.HexToAddress(c2l.Misbehaviour),
 			UpdateClient: common.HexToAddress(c2l.UpdateClient), RoleManager: common.HexToAddress(c2l.ICS26Address), SpectreClient: common.HexToAddress(c2l.SpectreClient),

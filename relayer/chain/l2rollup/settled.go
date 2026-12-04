@@ -51,8 +51,7 @@ func (s *Source) HasPacketCommitment(ctx context.Context, packet []byte) (bool, 
 	if err := pkt.Unmarshal(packet); err != nil {
 		return false, fmt.Errorf("l2 source: decode packet: %w", err)
 	}
-	router := services.EVMEndpoint{Client: s.eth, Contracts: services.EVMContracts{Router: s.router}}
-	return services.HasPendingEthPacketCommitment(ctx, router, pkt)
+	return services.HasPendingEthPacketCommitment(ctx, s.l2Endpoint(), pkt)
 }
 
 var _ chain.CommitmentChecker = (*Source)(nil)

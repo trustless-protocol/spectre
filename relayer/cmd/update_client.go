@@ -136,6 +136,9 @@ func UpdateClient(logger *zap.Logger) *cobra.Command {
 			}
 			cosmosConfig.BatchConfig = cfg.BatchConfig
 			deps.Config = cosmosConfig
+			// The reads that take only an endpoint use the same budget.
+			deps.Cosmos.FetchTimeout = cosmosConfig.FetchTimeout
+			deps.EVM.FetchTimeout = cosmosConfig.FetchTimeout
 
 			if err := cosmosClient.Start(); err != nil {
 				return fmt.Errorf("failed to start Cosmos WS client: %w", err)

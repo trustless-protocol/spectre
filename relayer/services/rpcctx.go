@@ -6,8 +6,11 @@ import (
 )
 
 // defaultFetchTimeout is the fallback when the caller's fetch timeout is unset
-// (a zero-value Config in a test, or a config file that omits fetch_timeout).
-// It matches the configured default in NewConfig.
+// (a zero-value Config in a test, an endpoint built without one, or a config
+// file that omits fetch_timeout). It matches the configured default in
+// NewConfig. Nothing but fetchCtx may use it: a call site that passes it
+// ignores the operator's fetch_timeout (#598 item 7), and
+// TestDefaultFetchTimeoutIsOnlyTheFallback fails on one.
 const defaultFetchTimeout = 15 * time.Second
 
 // fetchCtx bounds one short RPC call — a header read, a storage read, a status
@@ -16,7 +19,10 @@ const defaultFetchTimeout = 15 * time.Second
 // It takes the duration rather than a Config because #274 dissolved the
 // process-wide context: the scoped dependencies carry a fetchTimeout directly,
 // and passing that keeps this helper usable from all of them without
-// reintroducing a shared config object.
+// reintroducing a shared config object. A Services method passes its config's
+// FetchTimeout; a function or Worker method that is handed only an endpoint
+// passes that endpoint's FetchTimeout, which the composition root sets from the
+// same configured value.
 //
 // This is the per-call budget, distinct from the transport-level ceiling in
 // client.DefaultRPCTimeout. The transport bound exists so nothing can hang

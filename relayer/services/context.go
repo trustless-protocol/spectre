@@ -1,7 +1,9 @@
 package services
 
 import (
+	"context"
 	"log"
+	"time"
 
 	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
 	"github.com/ethereum/go-ethereum/common"
@@ -14,9 +16,15 @@ import (
 // RPCURL is the address Client was dialled from. The live subscriber needs it to
 // open a new connection of its own for each subscription session; a client only
 // used for queries can leave it empty.
+//
+// FetchTimeout bounds one short read against this chain (a status query, a
+// client-state or light-block read); zero means the default, see fetchCtx. The
+// composition root sets it from the configured fetch_timeout, so code that is
+// handed only the endpoint still honours the operator's value.
 type CosmosEndpoint struct {
-	Client *rpchttp.HTTP
-	RPCURL string
+	Client       *rpchttp.HTTP
+	RPCURL       string
+	FetchTimeout time.Duration
 }
 
 // EVMContracts contains the contracts used by the EVM side of a relay path.
@@ -27,11 +35,16 @@ type EVMContracts struct {
 }
 
 // EVMEndpoint is the transport and contract set for one EVM chain.
+//
+// FetchTimeout bounds one short read against this chain (a header, a storage
+// slot, an eth_call); zero means the default, see fetchCtx. Set like
+// CosmosEndpoint.FetchTimeout.
 type EVMEndpoint struct {
 	Client       *ethclient.Client
 	WSURL        string
 	BeaconAPIURL string
 	Contracts    EVMContracts
+	FetchTimeout time.Duration
 }
 
 // ClientIDs name the two counterparty clients without tying either identifier
@@ -42,6 +55,18 @@ type ClientIDs struct {
 }
 
 func (e CosmosEndpoint) CosmosClient() *rpchttp.HTTP { return e.Client }
+
+// FetchCtx bounds one short read against this chain at the endpoint's
+// FetchTimeout, or the default when it is unset. The chain adapters use it for
+// the reads they make themselves; inside this package it is fetchCtx.
+func (e CosmosEndpoint) FetchCtx(parent context.Context) (context.Context, context.CancelFunc) {
+	return fetchCtx(parent, e.FetchTimeout)
+}
+
+// FetchCtx is CosmosEndpoint.FetchCtx for the EVM chain.
+func (e EVMEndpoint) FetchCtx(parent context.Context) (context.Context, context.CancelFunc) {
+	return fetchCtx(parent, e.FetchTimeout)
+}
 
 func (e EVMEndpoint) EthClient() *ethclient.Client { return e.Client }
 func (e EVMEndpoint) EthWsURL() string             { return e.WSURL }

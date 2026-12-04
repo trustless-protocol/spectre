@@ -106,6 +106,10 @@ type Source struct {
 	// without it.
 	includeProvisional bool
 
+	// fetchTimeout bounds one short read against the L2 node (the head read and
+	// the router commitment check); zero means the default. See WithFetchTimeout.
+	fetchTimeout time.Duration
+
 	// cosmosState reconciles scanned events against what Cosmos already records,
 	// so a packet another relayer settled is not proven a second time. nil skips
 	// reconciliation entirely (one-shot and test callers).
@@ -178,6 +182,20 @@ func NewSource(chainType chain.ChainType, eth *ethclient.Client, headKind HeadKi
 		refused:       &services.RefusedSends{},
 		undeliverable: &services.RefusedSends{},
 	}
+}
+
+// WithFetchTimeout sets the bound on one short read against the L2 node, the
+// configured fetch_timeout. Unset, those reads keep the 15s default, which is
+// what the one-shot and test callers get (#598 item 7).
+func (s *Source) WithFetchTimeout(d time.Duration) *Source {
+	s.fetchTimeout = d
+	return s
+}
+
+// l2Endpoint is the L2 node as a services endpoint: its client, its router and
+// the fetch timeout its short reads take.
+func (s *Source) l2Endpoint() services.EVMEndpoint {
+	return services.EVMEndpoint{Client: s.eth, Contracts: services.EVMContracts{Router: s.router}, FetchTimeout: s.fetchTimeout}
 }
 
 // WithRecoveryState gives this source a durable scan cursor. Without one the
@@ -310,6 +328,7 @@ func (s *Source) RelayableHeight(ctx context.Context) (uint64, error) {
 	if s.attestor == nil {
 		return s.head(ctx)
 	}
+	// An attestor read, not a read against the L2 node: it keeps its own bound.
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	root, found, err := s.attestor.AttestedUpTo(cctx, s.srcChainID, s.includeProvisional)
@@ -339,7 +358,7 @@ func (s *Source) head(ctx context.Context) (uint64, error) {
 	case Finalized:
 		tag = big.NewInt(int64(rpc.FinalizedBlockNumber))
 	}
-	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	cctx, cancel := s.l2Endpoint().FetchCtx(ctx)
 	defer cancel()
 	h, err := s.eth.HeaderByNumber(cctx, tag)
 	if err != nil {

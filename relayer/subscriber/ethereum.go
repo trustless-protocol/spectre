@@ -243,7 +243,10 @@ func hasCosmosIBCPathValue(stdCtx context.Context, endpoint services.CosmosEndpo
 	queryPath := fmt.Sprintf("store/%s/key", string(path[0]))
 	request := path[1]
 
-	rpcCtx, cancel := context.WithTimeout(stdCtx, subscriberRPCTimeout)
+	// The endpoint's fetch timeout, like services.HasEthIBCPathValue on the other
+	// chain: the two answer the same receipt and commitment questions, so one
+	// must not honour fetch_timeout while the other keeps 15s (#598 item 7).
+	rpcCtx, cancel := endpoint.FetchCtx(stdCtx)
 	defer cancel()
 	result, err := endpoint.CosmosClient().ABCIQuery(rpcCtx, queryPath, request)
 	if err != nil {

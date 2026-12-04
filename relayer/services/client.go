@@ -281,7 +281,7 @@ func fetchPinnedSnapshotTimeAt(stdCtx context.Context, ctx EVMEndpoint, block *b
 	// Bounded here, not only by callers: CosmosClientStatus hands its expiry
 	// check the parent context so the confirming read can wait out a lagging
 	// backend, and every read inside it still needs a ceiling.
-	readCtx, cancel := fetchCtx(stdCtx, defaultFetchTimeout)
+	readCtx, cancel := fetchCtx(stdCtx, ctx.FetchTimeout)
 	defer cancel()
 	snapshot, err := spectre.GetPinnedSnapshot(&bind.CallOpts{Context: readCtx, BlockNumber: block})
 	if err != nil {
@@ -940,7 +940,7 @@ func (w *Worker) BuildEthClientUpdateHeaders(stdCtx context.Context, cosmos Cosm
 		return nil, fmt.Errorf("ethereum client ID is not configured")
 	}
 
-	readCtx, cancelRead := fetchCtx(stdCtx, defaultFetchTimeout)
+	readCtx, cancelRead := fetchCtx(stdCtx, cosmos.FetchTimeout)
 	ethClientState, err := relayerclient.GetEthereumClientState(readCtx, cosmos.CosmosClient(), ethClientID)
 	cancelRead()
 	if err != nil {
@@ -1028,7 +1028,7 @@ func (w *Worker) WaitForCosmosCatchUp(stdCtx context.Context, cosmos CosmosEndpo
 		if stdCtx.Err() != nil {
 			return stdCtx.Err()
 		}
-		statusCtx, cancel := fetchCtx(stdCtx, defaultFetchTimeout)
+		statusCtx, cancel := fetchCtx(stdCtx, cosmos.FetchTimeout)
 		status, err := cosmos.CosmosClient().Status(statusCtx)
 		cancel()
 		if err != nil {
@@ -1075,7 +1075,7 @@ func RouterPaused(stdCtx context.Context, evm EVMEndpoint) (bool, error) {
 	if router == (common.Address{}) {
 		return false, errors.New("no ICS26Router configured")
 	}
-	readCtx, cancel := fetchCtx(stdCtx, defaultFetchTimeout)
+	readCtx, cancel := fetchCtx(stdCtx, evm.FetchTimeout)
 	defer cancel()
 	ics26, err := routerContract.NewContractICS26Router(router, evm.EthClient())
 	if err != nil {
@@ -1103,7 +1103,7 @@ func RouterPaused(stdCtx context.Context, evm EVMEndpoint) (bool, error) {
 // against the replacement would mix two contracts' state. The status names both
 // addresses so the operator can update the configuration and restart.
 func CosmosClientStatus(stdCtx context.Context, evm EVMEndpoint, routerClientID string) (string, error) {
-	readCtx, cancel := fetchCtx(stdCtx, defaultFetchTimeout)
+	readCtx, cancel := fetchCtx(stdCtx, evm.FetchTimeout)
 	defer cancel()
 	configured := *evm.SpectreClientContract()
 	if router := *evm.RouterContract(); router != (common.Address{}) && routerClientID != "" {
@@ -1258,7 +1258,7 @@ func confirmPinnedSnapshotAt(stdCtx context.Context, evm EVMEndpoint, block *big
 // readDestinationHead reads the latest header, whose number pins the snapshot
 // read and whose timestamp is the contract's block.timestamp there.
 func readDestinationHead(stdCtx context.Context, evm EVMEndpoint) (*types.Header, error) {
-	headCtx, cancel := fetchCtx(stdCtx, defaultFetchTimeout)
+	headCtx, cancel := fetchCtx(stdCtx, evm.FetchTimeout)
 	defer cancel()
 	head, err := evm.EthClient().HeaderByNumber(headCtx, nil)
 	if err != nil {

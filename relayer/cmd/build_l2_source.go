@@ -275,7 +275,13 @@ func buildL2ToCosmosModule(logger *zap.Logger, cfg l2ToCosmosConfig, txHandler s
 
 	// Cosmos-side context for the destination (it uses only CosmosClient + the
 	// signer via the tx handler); the L2 exec client fills the eth slot unused here.
-	svcCtx := services.CosmosEndpoint{Client: cosmosClient}
+	//
+	// l2_to_cosmos has no fetch_timeout of its own. Like eth->cosmos, which takes
+	// cosmos_to_eth's, this leg takes the value of the cosmos_to_l2 destination it
+	// is paired with (FETCH_TIMEOUT already applied), so one configured value
+	// bounds the short reads of both directions (#598 item 7).
+	fetchTimeout := timeoutReturn.deps.Config.FetchTimeout
+	svcCtx := services.CosmosEndpoint{Client: cosmosClient, FetchTimeout: fetchTimeout}
 	worker := services.NewWorker(txHandler, nil)
 
 	// One builder for every chain: the header is the canonical L2 block plus a router
@@ -306,6 +312,7 @@ func buildL2ToCosmosModule(logger *zap.Logger, cfg l2ToCosmosConfig, txHandler s
 	}
 	trackL2Pending, untrackL2Pending, deliveredL2Pending := l2PendingTrackerHooks(timeoutReturn.svc)
 	source := l2rollup.NewSource(cfg.kind, l2, headKind, cfg.L2ICS26ClientID, cfg.L2WasmClientID, cfg.AttestorSrcChain, router, frontier, includeProvisional).
+		WithFetchTimeout(fetchTimeout).
 		WithLogScanChunk(cfg.LogScanChunk).
 		WithRouterDeployBlock(cfg.RouterDeployBlock).
 		// AckPacket / TimeoutPacket on the L2 close a packet's lifecycle. Reading

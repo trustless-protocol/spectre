@@ -279,7 +279,7 @@ func (d *Destination) RelayWithUpdate(ctx context.Context, _ string, update chai
 // proofs must be verified against. The wasm ClientState carries LatestHeight
 // directly; for the L2 client its revision height is the L2 block number.
 func (d *Destination) proofHeight(ctx context.Context) (clienttypes.Height, error) {
-	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	readCtx, cancel := d.cosmos.FetchCtx(ctx)
 	defer cancel()
 	h, err := relayerclient.GetWasmClientLatestHeight(readCtx, d.cosmos.CosmosClient(), d.clientID)
 	if err != nil {
@@ -314,7 +314,7 @@ func (d *Destination) ClientActive(ctx context.Context) (bool, string, error) {
 	if d.cosmos.CosmosClient() == nil {
 		return false, "", fmt.Errorf("l2 dest: no Cosmos client to query client status on")
 	}
-	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	readCtx, cancel := d.cosmos.FetchCtx(ctx)
 	defer cancel()
 	status, err := relayerclient.GetClientStatus(readCtx, d.cosmos.CosmosClient(), d.clientID)
 	if err != nil {
