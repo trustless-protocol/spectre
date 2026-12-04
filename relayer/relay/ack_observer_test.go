@@ -515,6 +515,55 @@ func TestAckObserver_AFlushPassThatStallsNotesWhatItDidNotReach(t *testing.T) {
 			}
 		}
 	})
+
+	// A frontier that could not be read says nothing about any height, and a
+	// frontier an earlier pass read must not stand in for it.
+	t.Run("behind a failed frontier read, the rest are failing whatever their height", func(t *testing.T) {
+		events := acks(4)
+		events[2].Height, events[3].Height = 90, 90
+		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 50}, candidate: events}
+		notes := &ackNotes{}
+		m := NewModule("eth->cosmos", "client-0", src, &batchRecordingDest{}, &mockBuilder{},
+			WithPacketFlush(0, 2), WithAckWatch(0, 0, nil, nil, notes.note, nil))
+		captureLog(func() { m.flushOnce(context.Background(), src) }) // reads the frontier at 50
+
+		src.relayableErr = errors.New("rpc down")
+		captureLog(func() { m.flushOnce(context.Background(), src) })
+
+		last := lastNotes(notes)
+		for _, packet := range []string{"ack-3", "ack-4"} {
+			if got := last[packet]; got != services.AckRelayFailing {
+				t.Errorf("%s: last note %d, want failing: the frontier of an earlier pass stood in for one that failed", packet, got)
+			}
+		}
+	})
+
+	// A failed submission comes after the height check. An acknowledgement the
+	// stalled pass would have parked above its frontier is still waiting for
+	// its height, not failing (#643, third review).
+	t.Run("behind a failed submission, one above the frontier is still waiting", func(t *testing.T) {
+		events := acks(4)
+		events[2].Height, events[3].Height = 90, 90 // the second batch is above the frontier
+		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 50}, candidate: events}
+		dst := &batchRecordingDest{}
+		dst.relayErr = errors.New("rpc down")
+		notes := &ackNotes{}
+		m := NewModule("eth->cosmos", "client-0", src, dst, &mockBuilder{},
+			WithPacketFlush(0, 2), WithAckWatch(0, 0, nil, nil, notes.note, nil))
+
+		captureLog(func() { m.flushOnce(context.Background(), src) })
+
+		want := map[string]services.AckStage{
+			"ack-1": services.AckRelayFailing, "ack-2": services.AckRelayFailing,
+			"ack-3": services.AckAwaitingHeight, "ack-4": services.AckAwaitingHeight,
+		}
+		last := lastNotes(notes)
+		for packet, stage := range want {
+			if got := last[packet]; got != stage {
+				t.Errorf("%s: last note %d, want %d", packet, got, stage)
+			}
+		}
+	})
 }
 
 // Every hold on the path reads "held", whether the pass met it armed or armed
@@ -582,6 +631,39 @@ func TestAckObserver_HoldsAndPauses(t *testing.T) {
 			}
 		})
 	}
+
+	// A refusal for a pause that cannot be read holds nothing: the next pass
+	// sends the receive and the acknowledgement together again, and is refused
+	// again. That is a failing relay, not "no answer" (#643, third review).
+	t.Run("router pause that cannot be read: failing", func(t *testing.T) {
+		dst := &pausableRouterDest{paused: true, readErr: errors.New("rpc down")}
+		notes := &ackNotes{}
+		m := NewModule("eth->cosmos", "client-0", &mockSource{latest: 100}, dst, &mockBuilder{},
+			WithAckWatch(0, 0, nil, nil, notes.note, nil))
+
+		captureLog(func() { m.handleBatch(context.Background(), []chain.Event{recv, ack}) })
+
+		if got := ackNotesOf(notes); !slices.Equal(got, []services.AckStage{seen, services.AckRelayFailing}) {
+			t.Fatalf("notes = %v, want seen then failing", got)
+		}
+	})
+
+	// A client hold whose probe time has passed, on a destination that cannot
+	// report its status, does not hold the pass (clientHeldOff), and must not
+	// read as held either.
+	t.Run("a client hold past its probe time is not held", func(t *testing.T) {
+		notes := &ackNotes{}
+		m := NewModule("eth->cosmos", "client-0", &mockSource{latest: 100}, &mockDest{relayErr: errors.New("rpc blip")}, &mockBuilder{},
+			WithAckWatch(0, 0, nil, nil, notes.note, nil))
+		m.clientInactive = true
+		m.clientProbeAt = time.Now().Add(-time.Minute)
+
+		captureLog(func() { m.handleBatch(context.Background(), []chain.Event{ack}) })
+
+		if got := ackNotesOf(notes); !slices.Equal(got, []services.AckStage{seen, services.AckRelayFailing}) {
+			t.Fatalf("notes = %v, want seen then failing: the pass went through the lapsed hold and failed", got)
+		}
+	})
 
 	for name, onRelay := range map[string]func(int, []chain.RelayPacket) (int, error){
 		"refused with EnforcedPause": func(int, []chain.RelayPacket) (int, error) { return 0, errPausedRevert },

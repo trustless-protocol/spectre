@@ -103,23 +103,31 @@ func (m *Module) noteAckPass(events []chain.Event, pass ackPass) {
 // acknowledgement but the first batch's.
 //
 // What stalled the batch is not about its packets (relayLocked): a hold, or the
-// source frontier, the client update or the submission failing. The next batch
-// meets the same thing, so these are held or failing like the first batch's,
-// and a stage left from an earlier pass -- waiting for a height that has since
-// come -- would no longer be true. A shutdown stalls too; the flush does not
-// come here then.
-func (m *Module) noteAcksNotReached(events []chain.Event) {
+// source frontier, the client update or the submission failing. A hold or a
+// failing frontier stops the next batch before anything else, so its
+// acknowledgements are held or failing like the first batch's. A failing
+// update or submission comes after the height check, which an acknowledgement
+// above the frontier the stalled pass read (relayable, zero for none) would
+// not have passed: that one is still waiting for its height. A stage left from
+// an earlier pass is replaced either way: waiting for a height that has come
+// since would no longer be true. A shutdown stalls too; the flush does not come
+// here then.
+func (m *Module) noteAcksNotReached(events []chain.Event, relayable uint64) {
 	if m.ackObserved == nil {
 		return
 	}
 	m.batchMu.Lock()
 	defer m.batchMu.Unlock()
-	stage := services.AckRelayFailing
-	if m.pathHeld() {
-		stage = services.AckHeld
-	}
+	held := m.pathHeld()
 	for _, e := range events {
-		m.noteAck(e.Type, e.Raw, stage)
+		switch {
+		case held:
+			m.noteAck(e.Type, e.Raw, services.AckHeld)
+		case relayable > 0 && e.Height > relayable:
+			m.noteAck(e.Type, e.Raw, services.AckAwaitingHeight)
+		default:
+			m.noteAck(e.Type, e.Raw, services.AckRelayFailing)
+		}
 	}
 }
 

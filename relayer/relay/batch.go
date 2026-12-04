@@ -88,6 +88,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 	// What this pass comes to for each acknowledgement, noted as it ends
 	// (ack_stage.go).
 	acks := make(ackPass, len(events))
+	m.passRelayable = 0
 	defer func() { m.noteAckPass(events, acks) }()
 	trackFailed := make([]bool, len(events))
 	// skippedSettled marks an event this pass neither relays nor re-queues: it
@@ -212,6 +213,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		return nonSettledIndices(skippedSettled), true
 	}
 	m.noteSourceHealthy()
+	m.passRelayable = relayable
 
 	// A paused destination router refuses receives and nothing else, so only the
 	// receives wait: re-queued unproven, still tracked for the timeout scanner,
@@ -566,9 +568,13 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if foldPlan != nil {
 			foldPlan.release()
 		}
-		// The pause refused the receives. The acknowledgements were never
-		// judged, and go out on the next pass: no answer for them this one.
-		acks.set(services.AckSeen, relayedIdx...)
+		// The pause refused the receives, and the acknowledgements go out without
+		// them on the next pass: no answer for them this one. Unless the pause
+		// could not be read: then nothing is held, the next pass sends them
+		// together again, and the refusal stands for the acknowledgements too.
+		if m.recvPaused {
+			acks.set(services.AckSeen, relayedIdx...)
+		}
 		return append(requeue, relayedIdx...), false
 	}
 	// The client refused, not the packets: hold the direction and keep them all.
@@ -655,7 +661,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if foldPlan != nil {
 			foldPlan.release()
 		}
-		acks.set(services.AckSeen, relayedIdx...) // as for the pause above
+		acks.set(services.AckSeen, relayedIdx...) // the router read paused: as for the pause above
 		return append(requeue, relayedIdx...), false
 	}
 	// A folded transaction carried the client update AND the packets, so a
@@ -954,8 +960,7 @@ func (m *Module) relayIsolated(ctx context.Context, packets []chain.RelayPacket,
 			// Refused by a paused router: this receive waits, the rest go on.
 			var pauseHeld bool
 			pauseHeld, err = m.attributeRouterPause(ctx, err, single)
-			if pauseHeld {
-				acks.set(services.AckSeen, relayedIdx[j])
+			if pauseHeld { // a receive: a lone acknowledgement is never held by a pause
 				requeue = append(requeue, relayedIdx[j])
 				continue
 			}
@@ -981,8 +986,7 @@ func (m *Module) relayIsolated(ctx context.Context, packets []chain.RelayPacket,
 					requeue = append(requeue, relayedIdx[j:]...)
 					break
 				}
-				if m.heldOnPausedRouter(ctx, single, err) {
-					acks.set(services.AckSeen, relayedIdx[j])
+				if m.heldOnPausedRouter(ctx, single, err) { // a receive, as above
 					requeue = append(requeue, relayedIdx[j])
 					continue
 				}

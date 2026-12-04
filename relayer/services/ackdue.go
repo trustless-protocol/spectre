@@ -89,7 +89,8 @@ const (
 	// filter refuses it.
 	AckHeld
 	// AckRelayFailing: the last pass tried and failed: the source frontier, the
-	// client update, its proof or its submission. Or it is held after a
+	// client update, its proof or its submission. Or a flush pass stalled on
+	// such a failure before it reached this one, or it is held after a
 	// permanent failure.
 	AckRelayFailing
 	// AckSettledNotCleared: the acknowledgement is home and its record is still
