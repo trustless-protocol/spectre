@@ -477,13 +477,31 @@ func (s *Subscriber) processLiveCosmosEvent(
 			// event are still processed below.
 			ctx.Logger.Printf("WARN [SubscribeCosmos] live event at height %d is above the chain head %d; "+
 				"the recovery cursor stays at %d", height, head, *nextRecoveryStartHeight)
-		} else if stats, err := recoverCosmosEvents(stdCtx, ctx, batchBuilder, *nextRecoveryStartHeight, height-1, seenEvents); err != nil {
-			ctx.Logger.Printf("WARN [SubscribeCosmos] gap recovery before live height %d failed: %v", height, err)
-		} else {
-			ctx.Logger.Printf("[SubscribeCosmos] gap recovery complete before live height %d: recovered=%d skipped=%d",
-				height, stats.recovered, stats.skipped)
-			*nextRecoveryStartHeight = height
-			s.persistCosmosCursor(ctx, batchBuilder, *nextRecoveryStartHeight)
+		} else if from, to, ok := cosmosScanRange(*nextRecoveryStartHeight, height); ok {
+			// The gap scan follows the periodic pass's rule, with the event's own
+			// height standing in for the chain head: it stops
+			// cosmosIndexerLagBlocks short of it. The node that answers TxSearch
+			// may not have indexed the heights above that yet, and it answers
+			// "nothing" for them.
+			//
+			// The event's height and not a head read: observedHead is the highest
+			// head any read has returned and it never goes down, so it can be above
+			// the node answering now (another node behind the same endpoint, or the
+			// one that took over after a failover).
+			//
+			// When the range is empty the cursor stays, and the periodic pass reads
+			// those heights once they are indexed.
+			if stats, err := recoverCosmosEvents(stdCtx, ctx, batchBuilder, from, to, seenEvents); err != nil {
+				ctx.Logger.Printf("WARN [SubscribeCosmos] gap recovery before live height %d failed: %v", height, err)
+			} else {
+				ctx.Logger.Printf("[SubscribeCosmos] gap recovery complete before live height %d: scanned [%d,%d] recovered=%d skipped=%d",
+					height, from, to, stats.recovered, stats.skipped)
+				// Only as far as the scan read. With the cursor at the event's own
+				// height, gap recovery never read the heights in between again, and
+				// a packet there waited for the packet flush (#598 item 3).
+				*nextRecoveryStartHeight = to + 1
+				s.persistCosmosCursor(ctx, batchBuilder, *nextRecoveryStartHeight)
+			}
 		}
 	}
 
@@ -736,6 +754,9 @@ func (s *Subscriber) recoverCosmosGapToLatest(
 // matters is not "the arithmetic is right" but "the scan never reads up to the
 // head" -- and a helper the caller could stop calling would let that property be
 // removed without a test noticing.
+//
+// Both scans use it: the periodic pass with the head it has just read, and the
+// live path with the height of the event it is handling.
 func cosmosScanRange(cursor, latestHeight uint64) (from, to uint64, ok bool) {
 	if cursor == 0 {
 		return 0, 0, false
@@ -805,6 +826,15 @@ func recoverCosmosEventsForQuery(
 	page := 1
 	perPage := cosmosTxSearchPerPage
 	query := cosmosTxSearchQuery(baseQuery, startHeight, endHeight)
+	// seen holds the transactions read so far; total is the highest result count
+	// any page reported. The query is done when len(seen) reaches total, and not
+	// before: returning nil lets the caller move the recovery cursor past this
+	// range, so every result the node says exists must have been read first
+	// (#617 L-8). Counting distinct transactions matters because the failure is
+	// pages that do not belong to one result set -- a page served twice, or two
+	// nodes whose pages overlap -- and a repeated result is not progress.
+	seen := make(map[string]struct{})
+	total := 0
 
 	for {
 		if page > maxCosmosTxSearchPages {
@@ -818,11 +848,22 @@ func recoverCosmosEventsForQuery(
 		if err != nil {
 			return stats, fmt.Errorf("TxSearch query %q page %d failed: %w", query, page, err)
 		}
-		if result == nil || len(result.Txs) == 0 {
-			return stats, nil
+		if result == nil {
+			return stats, fmt.Errorf("TxSearch query %q page %d returned no result", query, page)
 		}
+		total = max(total, result.TotalCount)
 
+		fresh := 0
 		for _, tx := range result.Txs {
+			if tx == nil {
+				continue
+			}
+			key := txSearchResultKey(tx)
+			if _, repeated := seen[key]; repeated {
+				continue
+			}
+			seen[key] = struct{}{}
+			fresh++
 			if tx.TxResult.Code != 0 {
 				continue
 			}
@@ -836,11 +877,32 @@ func recoverCosmosEventsForQuery(
 			}
 		}
 
-		if page*perPage >= result.TotalCount {
+		// Counting what was read, rather than page*perPage, also holds on a node
+		// that caps per_page below the size asked for.
+		if len(seen) >= total {
 			return stats, nil
+		}
+		if fresh == 0 {
+			// The node reported more results than it returned: its tx index is
+			// behind, or a load balancer answered this page from a node that is. A
+			// page with nothing new -- empty, or one already read -- used to end the
+			// query as if the range had been read, and the cursor then moved past
+			// packets nobody had seen. An error keeps the cursor where it is, so the
+			// next pass reads the range again.
+			return stats, fmt.Errorf("TxSearch query %q page %d returned nothing new after %d of %d results; "+
+				"the range is not fully read and will be scanned again", query, page, len(seen), total)
 		}
 		page++
 	}
+}
+
+// txSearchResultKey identifies one transaction among the results of a query. The
+// hash is unique on a chain; height and index stand in for a result without one.
+func txSearchResultKey(tx *coretypes.ResultTx) string {
+	if len(tx.Hash) > 0 {
+		return string(tx.Hash)
+	}
+	return fmt.Sprintf("%d/%d", tx.Height, tx.Index)
 }
 
 func cosmosTxSearchQuery(baseQuery string, startHeight uint64, endHeight uint64) string {
