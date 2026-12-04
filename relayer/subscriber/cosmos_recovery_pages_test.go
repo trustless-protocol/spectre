@@ -19,9 +19,16 @@ import (
 	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
 )
 
-// txSearchPage is one tx_search answer: how many transactions the page holds and
-// the total_count it reports.
-type txSearchPage struct{ txs, total int }
+// txSearchPage is one tx_search answer: how many transactions the page holds, the
+// total_count it reports, and the position in the result set of its first
+// transaction. Two pages that cover the same positions return the same
+// transactions.
+type txSearchPage struct{ txs, total, first int }
+
+// pageOf is the page a consistent node returns: full pages of 100, in order.
+func pageOf(page, txs, total int) txSearchPage {
+	return txSearchPage{txs: txs, total: total, first: (page - 1) * 100}
+}
 
 // pagedTxSearchNode answers `status` with head and `tx_search` from answer, which
 // is asked for each page in turn. The transactions carry no IBC events: these
@@ -70,7 +77,7 @@ func newPagedTxSearchNode(t *testing.T, head int64, answer func(query string, pa
 			a := answer(req.Params.Query, page)
 			txs := make([]string, 0, a.txs)
 			for i := 0; i < a.txs; i++ {
-				txs = append(txs, fmt.Sprintf(`{"hash":"%064X","height":"5","index":%d,"tx_result":{"code":0,"events":[]},"tx":""}`, page*1000+i, i))
+				txs = append(txs, fmt.Sprintf(`{"hash":"%064X","height":"5","index":%d,"tx_result":{"code":0,"events":[]},"tx":""}`, a.first+i+1, a.first+i))
 			}
 			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"txs":[%s],"total_count":"%d"}}`, id, strings.Join(txs, ","), a.total)
 		default:
@@ -107,7 +114,7 @@ func TestRecoverCosmosEventsForQuery_ReadsEveryResultTheNodeReports(t *testing.T
 	}
 
 	t.Run("an empty range is done after one page", func(t *testing.T) {
-		pages, err := run(t, func(int) txSearchPage { return txSearchPage{0, 0} })
+		pages, err := run(t, func(page int) txSearchPage { return pageOf(page, 0, 0) })
 		if err != nil {
 			t.Fatalf("err = %v, want nil", err)
 		}
@@ -117,9 +124,9 @@ func TestRecoverCosmosEventsForQuery_ReadsEveryResultTheNodeReports(t *testing.T
 	t.Run("two full pages are both read", func(t *testing.T) {
 		pages, err := run(t, func(page int) txSearchPage {
 			if page == 1 {
-				return txSearchPage{100, 150}
+				return pageOf(page, 100, 150)
 			}
-			return txSearchPage{50, 150}
+			return pageOf(page, 50, 150)
 		})
 		if err != nil {
 			t.Fatalf("err = %v, want nil", err)
@@ -132,9 +139,9 @@ func TestRecoverCosmosEventsForQuery_ReadsEveryResultTheNodeReports(t *testing.T
 	t.Run("an empty page before the reported total is an error", func(t *testing.T) {
 		pages, err := run(t, func(page int) txSearchPage {
 			if page == 1 {
-				return txSearchPage{100, 150}
+				return pageOf(page, 100, 150)
 			}
-			return txSearchPage{0, 150}
+			return pageOf(page, 0, 150)
 		})
 		if err == nil || !strings.Contains(err.Error(), "100 of 150") {
 			t.Fatalf("err = %v, want the unread results reported (100 of 150)", err)
@@ -143,7 +150,7 @@ func TestRecoverCosmosEventsForQuery_ReadsEveryResultTheNodeReports(t *testing.T
 	})
 
 	t.Run("an empty first page with a non-zero total is an error", func(t *testing.T) {
-		_, err := run(t, func(int) txSearchPage { return txSearchPage{0, 7} })
+		_, err := run(t, func(page int) txSearchPage { return pageOf(page, 0, 7) })
 		if err == nil || !strings.Contains(err.Error(), "0 of 7") {
 			t.Fatalf("err = %v, want the unread results reported (0 of 7)", err)
 		}
@@ -156,11 +163,11 @@ func TestRecoverCosmosEventsForQuery_ReadsEveryResultTheNodeReports(t *testing.T
 		pages, err := run(t, func(page int) txSearchPage {
 			switch page {
 			case 1:
-				return txSearchPage{100, 150}
+				return pageOf(page, 100, 150)
 			case 2:
-				return txSearchPage{20, 120}
+				return pageOf(page, 20, 120)
 			default:
-				return txSearchPage{0, 120}
+				return pageOf(page, 0, 120)
 			}
 		})
 		if err == nil || !strings.Contains(err.Error(), "120 of 150") {
@@ -170,9 +177,41 @@ func TestRecoverCosmosEventsForQuery_ReadsEveryResultTheNodeReports(t *testing.T
 	})
 
 	t.Run("a node that caps the page size is read to the end", func(t *testing.T) {
-		pages, err := run(t, func(int) txSearchPage { return txSearchPage{30, 90} })
+		pages, err := run(t, func(page int) txSearchPage {
+			return txSearchPage{txs: 30, total: 90, first: (page - 1) * 30}
+		})
 		if err != nil {
 			t.Fatalf("err = %v, want nil", err)
+		}
+		wantPages(t, pages, 1, 2, 3)
+	})
+
+	// A repeated result is not progress. Counting results instead of distinct
+	// transactions would call both of the next two queries complete.
+	t.Run("the same page served twice is an error", func(t *testing.T) {
+		pages, err := run(t, func(int) txSearchPage { return txSearchPage{txs: 100, total: 150, first: 0} })
+		if err == nil || !strings.Contains(err.Error(), "100 of 150") {
+			t.Fatalf("err = %v, want the unread results reported (100 of 150)", err)
+		}
+		wantPages(t, pages, 1, 2)
+	})
+
+	// Page 1 from a node that no longer has the first 30 results (it returns
+	// positions 30-129 and a total of 120), page 2 from one that has all 150
+	// (positions 100-149). 150 results come back, but only 120 different ones.
+	t.Run("pages that overlap are not counted twice", func(t *testing.T) {
+		pages, err := run(t, func(page int) txSearchPage {
+			switch page {
+			case 1:
+				return txSearchPage{txs: 100, total: 120, first: 30}
+			case 2:
+				return txSearchPage{txs: 50, total: 150, first: 100}
+			default:
+				return txSearchPage{txs: 0, total: 150}
+			}
+		})
+		if err == nil || !strings.Contains(err.Error(), "120 of 150") {
+			t.Fatalf("err = %v, want the unread results reported (120 of 150)", err)
 		}
 		wantPages(t, pages, 1, 2, 3)
 	})
@@ -183,12 +222,12 @@ func TestRecoverCosmosEventsForQuery_ReadsEveryResultTheNodeReports(t *testing.T
 func TestRecoverCosmosGapToLatest_KeepsTheCursorOnARangeNotFullyRead(t *testing.T) {
 	node := newPagedTxSearchNode(t, 200, func(query string, page int) txSearchPage {
 		if !strings.Contains(query, "send_packet") {
-			return txSearchPage{0, 0}
+			return pageOf(page, 0, 0)
 		}
 		if page == 1 {
-			return txSearchPage{100, 150}
+			return pageOf(page, 100, 150)
 		}
-		return txSearchPage{0, 150}
+		return pageOf(page, 0, 150)
 	})
 
 	var s Subscriber
@@ -206,12 +245,12 @@ func TestRecoverCosmosGapToLatest_KeepsTheCursorOnARangeNotFullyRead(t *testing.
 	// Once the node serves the whole range, the same pass reads it and moves on.
 	healthy := newPagedTxSearchNode(t, 200, func(query string, page int) txSearchPage {
 		if !strings.Contains(query, "send_packet") {
-			return txSearchPage{0, 0}
+			return pageOf(page, 0, 0)
 		}
 		if page == 1 {
-			return txSearchPage{100, 150}
+			return pageOf(page, 100, 150)
 		}
-		return txSearchPage{50, 150}
+		return pageOf(page, 50, 150)
 	})
 	if _, err := s.recoverCosmosGapToLatest(context.Background(), healthy.deps, services.NewBatchBuilder(),
 		&cursor, map[cosmosEventKey]struct{}{}, &quiet, &cosmosLiveHealth{}, &blockRate{}); err != nil {
@@ -226,7 +265,7 @@ func TestRecoverCosmosGapToLatest_KeepsTheCursorOnARangeNotFullyRead(t *testing.
 // the node reports: the cap test in cosmos_test.go covers a total that never
 // runs out, and this covers the new rule not adding a way to spin.
 func TestRecoverCosmosEventsForQuery_AnEmptyPageNeverLoops(t *testing.T) {
-	node := newPagedTxSearchNode(t, 1000, func(string, int) txSearchPage { return txSearchPage{0, 1_000_000} })
+	node := newPagedTxSearchNode(t, 1000, func(_ string, page int) txSearchPage { return pageOf(page, 0, 1_000_000) })
 	done := make(chan error, 1)
 	go func() {
 		_, err := recoverCosmosEventsForQuery(context.Background(), node.deps, services.NewBatchBuilder(),
