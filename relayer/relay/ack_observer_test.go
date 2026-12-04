@@ -543,7 +543,9 @@ func TestAckObserver_AFlushPassThatStallsNotesWhatItDidNotReach(t *testing.T) {
 	// its height, not failing (#643, third review).
 	t.Run("behind a failed submission, one above the frontier is still waiting", func(t *testing.T) {
 		events := acks(4)
-		events[2].Height, events[3].Height = 90, 90 // the second batch is above the frontier
+		// The second batch: one exactly at the frontier, which the pass could
+		// prove, and one above it.
+		events[2].Height, events[3].Height = 50, 90
 		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 50}, candidate: events}
 		dst := &batchRecordingDest{}
 		dst.relayErr = errors.New("rpc down")
@@ -555,12 +557,60 @@ func TestAckObserver_AFlushPassThatStallsNotesWhatItDidNotReach(t *testing.T) {
 
 		want := map[string]services.AckStage{
 			"ack-1": services.AckRelayFailing, "ack-2": services.AckRelayFailing,
-			"ack-3": services.AckAwaitingHeight, "ack-4": services.AckAwaitingHeight,
+			"ack-3": services.AckRelayFailing, "ack-4": services.AckAwaitingHeight,
 		}
 		last := lastNotes(notes)
 		for packet, stage := range want {
 			if got := last[packet]; got != stage {
 				t.Errorf("%s: last note %d, want %d", packet, got, stage)
+			}
+		}
+	})
+
+	// A hold the stalled batch armed after reading the frontier outranks the
+	// frontier, as it does for the batch's own acknowledgements (noteAckPass).
+	t.Run("behind a hold the failed batch armed, one above the frontier is held", func(t *testing.T) {
+		events := acks(4)
+		events[2].Height, events[3].Height = 90, 90
+		src := &listerSource{mockSource: mockSource{latest: 100, relayable: 50}, candidate: events}
+		dst := &batchRecordingDest{}
+		dst.relayErr = fmt.Errorf("sign: %w", services.ErrSpendCapExceeded)
+		notes := &ackNotes{}
+		m := NewModule("eth->cosmos", "client-0", src, dst, &mockBuilder{},
+			WithPacketFlush(0, 2), WithAckWatch(0, 0, nil, nil, notes.note, nil))
+
+		captureLog(func() { m.flushOnce(context.Background(), src) })
+
+		last := lastNotes(notes)
+		for _, packet := range []string{"ack-1", "ack-2", "ack-3", "ack-4"} {
+			if got := last[packet]; got != services.AckHeld {
+				t.Errorf("%s: last note %d, want held", packet, got)
+			}
+		}
+	})
+
+	// The batch that stalls notes what is behind it before it lets the lock
+	// go. Noted after, a live pass that took the lock in between had its notes
+	// written over with this older pass's (#643, fourth review).
+	t.Run("the stalled batch notes the rest under its own lock", func(t *testing.T) {
+		events := acks(4)
+		src := &listerSource{mockSource: mockSource{latest: 100}, candidate: events}
+		dst := &batchRecordingDest{}
+		dst.relayErr = errors.New("rpc down")
+		notes := &ackNotes{}
+		m := NewModule("eth->cosmos", "client-0", src, dst, &mockBuilder{},
+			WithPacketFlush(0, 2), WithAckWatch(0, 0, nil, nil, notes.note, nil))
+
+		var stalled bool
+		captureLog(func() { _, _, stalled = m.flushBatch(context.Background(), events[:2], events[2:], 1, 2) })
+
+		if !stalled {
+			t.Fatal("the batch did not stall; the fixture is wrong")
+		}
+		last := lastNotes(notes)
+		for _, packet := range []string{"ack-3", "ack-4"} {
+			if got, ok := last[packet]; !ok || got != services.AckRelayFailing {
+				t.Errorf("%s: last note %d (noted: %v) when the batch returned, want failing", packet, got, ok)
 			}
 		}
 	})

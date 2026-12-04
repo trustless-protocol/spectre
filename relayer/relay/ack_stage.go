@@ -96,8 +96,8 @@ func (m *Module) noteAckPass(events []chain.Event, pass ackPass) {
 	}
 }
 
-// noteAcksNotReached notes the acknowledgements a flush pass listed and did not
-// get to, because an earlier batch stalled. They were handed to this relayer
+// noteAcksNotReachedLocked notes the acknowledgements a flush pass listed and
+// did not get to, because an earlier batch stalled. They were handed to this relayer
 // all the same, and unnoted they would read as not observed -- after a restart,
 // with a backlog larger than one batch behind a hold, that is every
 // acknowledgement but the first batch's.
@@ -112,12 +112,13 @@ func (m *Module) noteAckPass(events []chain.Event, pass ackPass) {
 // an earlier pass is replaced either way: waiting for a height that has come
 // since would no longer be true. A shutdown stalls too; the flush does not come
 // here then.
-func (m *Module) noteAcksNotReached(events []chain.Event, relayable uint64) {
+//
+// Callers hold batchMu, the hold of the pass that stalled: a pathHeld read or a
+// frontier taken after another pass would describe that pass, not this one.
+func (m *Module) noteAcksNotReachedLocked(events []chain.Event, relayable uint64) {
 	if m.ackObserved == nil {
 		return
 	}
-	m.batchMu.Lock()
-	defer m.batchMu.Unlock()
 	held := m.pathHeld()
 	for _, e := range events {
 		switch {

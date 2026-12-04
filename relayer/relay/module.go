@@ -179,7 +179,7 @@ type Module struct {
 	// passRelayable is the relayable source height the last relayLocked pass
 	// read, zero when it stopped before reading one. A stalled flush pass says
 	// with it which of the acknowledgements it did not reach are still above the
-	// frontier (noteAcksNotReached). Guarded by batchMu.
+	// frontier (noteAcksNotReachedLocked). Guarded by batchMu.
 	passRelayable uint64
 
 	// clientInactive is set while the destination's light client refuses every
@@ -500,7 +500,7 @@ func (m *Module) flushBatches(ctx context.Context, outstanding, held int, unsett
 			return
 		}
 		batch := unsettled[start:min(start+size, len(unsettled))]
-		sent, heldLate, stalled, relayable := m.flushBatch(ctx, batch, n, total)
+		sent, heldLate, stalled := m.flushBatch(ctx, batch, unsettled[start+len(batch):], n, total)
 		offered += sent
 		held += heldLate
 		if stalled {
@@ -510,7 +510,6 @@ func (m *Module) flushBatches(ctx context.Context, outstanding, held int, unsett
 				return
 			}
 			if rest := len(unsettled) - start - len(batch); rest > 0 {
-				m.noteAcksNotReached(unsettled[start+len(batch):], relayable)
 				log.Printf("[%s Relay] packet flush: batch %d of %d stalled; leaving the other %d packet(s) for the next pass",
 					m.name, n, total, rest)
 				m.beats.record(workerPacketFlush, fmt.Sprintf("batch %d of %d stalled; %d left for the next pass", n, total, rest))
@@ -529,10 +528,14 @@ func (m *Module) flushBatches(ctx context.Context, outstanding, held int, unsett
 }
 
 // flushBatch relays one batch of a flush pass under batchMu. It reports how many
-// packets it handed to relayLocked, how many the drop ledger held back, whether
-// the batch stalled (see relayLocked), and the relayable source height its pass
-// read (zero for none).
-func (m *Module) flushBatch(ctx context.Context, batch []chain.Event, n, total int) (sent, held int, stalled bool, relayable uint64) {
+// packets it handed to relayLocked, how many the drop ledger held back, and
+// whether the batch stalled (see relayLocked).
+//
+// rest is what the pass listed behind this batch. When the batch stalls, the
+// pass stops there, and their acknowledgements are noted before the lock is
+// let go: a live pass that takes it next then writes over these notes, never
+// the other way round (noteAcksNotReachedLocked).
+func (m *Module) flushBatch(ctx context.Context, batch, rest []chain.Event, n, total int) (sent, held int, stalled bool) {
 	m.batchMu.Lock()
 	defer m.batchMu.Unlock()
 	// Re-check under the lock. The filter in flushOnce is an optimisation and
@@ -544,7 +547,7 @@ func (m *Module) flushBatch(ctx context.Context, batch []chain.Event, n, total i
 	batch = m.dropSettled(ctx, batch)
 	batch, held = m.dropHeld(batch)
 	if len(batch) == 0 {
-		return 0, held, false, 0
+		return 0, held, false
 	}
 	of := ""
 	if total > 1 {
@@ -565,7 +568,10 @@ func (m *Module) flushBatch(ctx context.Context, batch []chain.Event, n, total i
 	// The re-queue list is discarded, as flushOnce explains: the next pass lists
 	// whatever is still outstanding.
 	_, stalled = m.relayLocked(ctx, batch, false) // keepAllowed in flushOnce already filtered them
-	return len(batch), held, stalled, m.passRelayable
+	if stalled && ctx.Err() == nil {
+		m.noteAcksNotReachedLocked(rest, m.passRelayable)
+	}
+	return len(batch), held, stalled
 }
 
 // dropSettled removes candidates the destination has already delivered. An

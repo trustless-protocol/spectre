@@ -61,6 +61,7 @@ func (m *Module) handleBatchLocked(ctx context.Context, events []chain.Event) []
 //
 // Callers MUST hold batchMu.
 func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter bool) ([]int, bool) {
+	m.passRelayable = 0 // until this pass reads one
 	if len(events) == 0 {
 		return nil, false
 	}
@@ -88,7 +89,6 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 	// What this pass comes to for each acknowledgement, noted as it ends
 	// (ack_stage.go).
 	acks := make(ackPass, len(events))
-	m.passRelayable = 0
 	defer func() { m.noteAckPass(events, acks) }()
 	trackFailed := make([]bool, len(events))
 	// skippedSettled marks an event this pass neither relays nor re-queues: it
