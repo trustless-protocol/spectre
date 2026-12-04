@@ -599,8 +599,9 @@ func TestRefreshLoop_AnOlderPeriodicRotationDoesNotSkipIt(t *testing.T) {
 	})
 }
 
-// A holder that ends while the waiter decides is taken, not run beside: the
-// final tryAcquire. The wait here is unsized, so it is deterministic.
+// A holder that ends while the waiter decides is taken, not run beside: a
+// give-up that finds the gate free takes it instead. The wait here is unsized,
+// so it is deterministic.
 func TestMaintenance_AHolderThatEndsAsTheWaitDoesIsTaken(t *testing.T) {
 	m := NewModule("cosmos->eth", "client-0", &mockSource{}, &mockDest{}, &mockBuilder{})
 	if !m.maintenance.tryAcquire() {

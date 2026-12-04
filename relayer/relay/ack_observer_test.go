@@ -589,10 +589,13 @@ func TestAckObserver_AFlushPassThatStallsNotesWhatItDidNotReach(t *testing.T) {
 		}
 	})
 
-	// The batch that stalls notes what is behind it before it lets the lock
-	// go. Noted after, a live pass that took the lock in between had its notes
-	// written over with this older pass's (#643, fourth review).
-	t.Run("the stalled batch notes the rest under its own lock", func(t *testing.T) {
+	// The batch that stalls notes what is behind it before it returns, so
+	// under the lock its pass ran in. Noted after the return, a live pass that
+	// took the lock in between had its notes written over with this older
+	// pass's (#643, fourth review). This checks the notes are written by the
+	// time flushBatch returns; that it does not let the lock go and take it
+	// again before them is held by flushBatch's code, not by this test.
+	t.Run("the stalled batch notes the rest before it returns", func(t *testing.T) {
 		events := acks(4)
 		src := &listerSource{mockSource: mockSource{latest: 100}, candidate: events}
 		dst := &batchRecordingDest{}
