@@ -1966,11 +1966,13 @@ func TestRecoverCosmosEventsForQuery_StopsAtThePageCap(t *testing.T) {
 			ID json.RawMessage `json:"id"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		pages.Add(1)
-		// One unrelated transaction per page, and a total that never runs out.
+		page := pages.Add(1)
+		// One unrelated transaction per page, a different one each time, and a
+		// total that never runs out. (The same transaction again would end the
+		// query at once: a page with nothing new is an error, see #617 L-8.)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(req.ID) +
-			`,"result":{"txs":[{"hash":"00","height":"5","index":0,"tx_result":{"code":0,"events":[]},"tx":""}],"total_count":"1000000000"}}`))
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"txs":[{"hash":"%064X","height":"5","index":%d,"tx_result":{"code":0,"events":[]},"tx":""}],"total_count":"1000000000"}}`,
+			req.ID, page, page)
 	}))
 	t.Cleanup(server.Close)
 	client, err := rpchttp.New(server.URL, "/websocket")
