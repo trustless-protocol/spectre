@@ -118,6 +118,10 @@ type Module struct {
 	periodicUpdate             PeriodicUpdateFunc
 	periodicUpdateInterval     time.Duration
 	periodicUpdateInitialDelay time.Duration
+	// periodicFreshness re-reads when the client was last refreshed, so a
+	// periodic update the client no longer needs is skipped (nil: every run is
+	// taken as due). See WithPeriodicUpdateFreshness.
+	periodicFreshness PeriodicFreshnessFunc
 
 	// waits records how long each parked packet has been waiting, so the waiting
 	// logs report an age and not just a count. Purely observational — it never
@@ -126,6 +130,11 @@ type Module struct {
 	// beats records when each background loop last completed a pass, so a quiet
 	// direction can be told from a wedged one without a goroutine dump.
 	beats *heartbeats
+
+	// maintenance is held by whichever of refreshLoop and periodicUpdateLoop is
+	// refreshing the client, across its freshness read and its update. See
+	// maintenance.go.
+	maintenance maintenanceGate
 
 	// lastHeight is the highest source height whose ClientUpdate we have
 	// submitted. It enforces the append-only / monotonic invariant across the
@@ -226,8 +235,9 @@ type waitLogState struct {
 func NewModule(name, clientID string, src chain.Source, dst chain.Destination, builder chain.Builder, opts ...Option) *Module {
 	m := &Module{
 		name: name, clientID: clientID, src: src, dst: dst, builder: builder,
-		waits: newWaitTracker(),
-		beats: newHeartbeats(),
+		waits:       newWaitTracker(),
+		beats:       newHeartbeats(),
+		maintenance: newMaintenanceGate(),
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -633,10 +643,15 @@ func forcedRotationPollInterval(interval time.Duration) time.Duration {
 // transient failure of the infrequent update is retried promptly rather than
 // waiting a full interval. A caught-up source is polled separately: no proof or
 // transaction failed, and the pinned snapshot still needs its rotation.
+//
+// A run the client no longer needs is skipped: the expiry refresh, or another
+// relayer, rotates the same snapshot, and each run asks the client first when
+// WithPeriodicUpdateFreshness is wired (#643, maintenance.go).
 func (m *Module) periodicUpdateLoop(ctx context.Context) {
 	// The first fire uses the on-chain-freshness-derived initial delay (0 = due
 	// now); every fire after that uses the full interval (a success resets the
-	// on-chain timestamp to now) or the failure backoff.
+	// on-chain timestamp to now), the failure backoff, or -- after a skipped run
+	// -- what is left of the interval since the rotation that did land.
 	timer := time.NewTimer(m.periodicUpdateInitialDelay)
 	defer timer.Stop()
 	var backoff time.Duration // 0 = healthy; grows on consecutive failures
@@ -659,9 +674,26 @@ func (m *Module) periodicUpdateLoop(ctx context.Context) {
 				timer.Reset(next)
 				continue
 			}
+			// The expiry refresh rotates the same snapshot, so this run waits for
+			// one in flight and then asks the client whether it is still owed
+			// (maintenance.go).
+			leave, ok := m.enterMaintenance(ctx, workerPeriodicUpdate, "periodic update")
+			if !ok {
+				return
+			}
 			next := m.periodicUpdateInterval
-			err := m.periodicUpdate(ctx)
+			notDueFor, err := m.runPeriodicUpdate(ctx, leave)
 			switch {
+			case notDueFor > 0:
+				// Not a failure and not a run: whatever backoff was building belonged
+				// to a rotation that has since landed by another route.
+				backoff = 0
+				next = notDueFor
+				log.Printf("[%s UpdateClient] periodic update skipped: the client was refreshed since this run was scheduled; next in %s",
+					m.name, next.Round(time.Second))
+				m.beats.record(workerPeriodicUpdate, "skipped: client already refreshed; next in "+next.Round(time.Second).String())
+				timer.Reset(next)
+				continue
 			case err == nil:
 				backoff = 0 // success resets the backoff
 			case errors.Is(err, services.ErrForcedRotationNotReady):

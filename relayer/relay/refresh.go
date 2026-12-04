@@ -112,51 +112,82 @@ func (m *Module) refreshLoop(ctx context.Context) {
 				continue
 			}
 
-			trustLeft := time.Until(expiresAt).Round(time.Second)
-			log.Printf("[%s UpdateClient] refresh: client expires in %s; advancing it", m.name, trustLeft)
+			// Due on this read. The periodic update refreshes the same client by
+			// its own path, so everything from here runs under the maintenance gate
+			// (maintenance.go) -- and starts by reading the expiry AGAIN. If the
+			// periodic update was in flight, the read above saw the client it was
+			// about to refresh; and it can land between that read and the gate
+			// even when there was no wait at all.
+			leave, ok := m.enterMaintenance(ctx, workerRefresh, "refresh")
+			if !ok {
+				return // shutting down
+			}
+			func() {
+				defer leave()
 
-			latest, err := m.src.LatestHeight(ctx)
-			if err != nil {
-				backoff, retryAt = m.refreshFailed(backoff, trustingPeriod, "latest source height", err)
-				lastFailure = "refresh due, source height unavailable: " + err.Error()
-				m.beats.record(workerRefresh, lastFailure)
-				continue
-			}
-			// refreshClientTo, not updateClientTo: on SpectreClient the expiry is
-			// the pinned snapshot's, which only a rotation moves. A plain update
-			// here lands as updateApplicationState and the client expires anyway.
-			if err := m.refreshClientTo(ctx, latest); err != nil {
-				// The source has no block past the client yet, so the rotation the
-				// refresh owes cannot be built. Nothing failed -- no proof, no tx --
-				// so this is not backed off; it stays owed and the next tick, which
-				// re-reads the unchanged expiry, tries again. The same case
-				// periodicUpdateLoop polls for. Checked before the hold, which must
-				// not read a caught-up source as an inactive client.
-				if errors.Is(err, services.ErrForcedRotationNotReady) {
-					backoff, retryAt = 0, time.Time{}
-					lastFailure = "rotation owed, waiting for a source block past " + strconv.FormatUint(latest, 10)
-					log.Printf("WARN [%s UpdateClient] refresh: client already at %d but its pinned snapshot is unrotated; "+
-						"retrying on the next tick (%s of trust left)", m.name, latest, trustLeft)
+				expiresAt, trustingPeriod, err := m.dst.ClientExpiresAt(ctx, m.clientID)
+				if err != nil {
+					backoff, retryAt = m.refreshFailed(backoff, lastTrustingPeriod, "re-read client expiry", err)
+					lastFailure = "refresh due, re-read of client expiry failed: " + err.Error()
 					m.beats.record(workerRefresh, lastFailure)
-					continue
+					return
 				}
-				// The hold now owns the retry cadence: the next tick skips on
-				// clientStillHeld and probes, and the refresh runs again as soon as
-				// the client is active -- not after a backoff built from reverts.
-				if m.armClientHoldFrom(ctx, err) {
+				lastTrustingPeriod = trustingPeriod
+				if !needsRefresh(expiresAt, time.Now(), trustingPeriod) {
 					backoff, retryAt = 0, time.Time{}
-					m.beats.record(workerRefresh, "held: destination client not active")
-					continue
+					trustLeft := time.Until(expiresAt).Round(time.Second)
+					log.Printf("[%s UpdateClient] refresh: no longer due, the client was refreshed since it was found due; it expires in %s",
+						m.name, trustLeft)
+					m.beats.record(workerRefresh, "client expires in "+trustLeft.String())
+					return
 				}
-				backoff, retryAt = m.refreshFailed(backoff, trustingPeriod, fmt.Sprintf("update to %d", latest), err)
-				lastFailure = "refresh to " + strconv.FormatUint(latest, 10) + " failed: " + err.Error()
-				m.beats.record(workerRefresh, lastFailure)
-				continue
-			}
-			backoff, retryAt = 0, time.Time{}
-			log.Printf("[%s UpdateClient] refresh: advanced the client to height %d, with %s of trust left when it started",
-				m.name, latest, trustLeft)
-			m.beats.record(workerRefresh, "refreshed to "+strconv.FormatUint(latest, 10))
+
+				trustLeft := time.Until(expiresAt).Round(time.Second)
+				log.Printf("[%s UpdateClient] refresh: client expires in %s; advancing it", m.name, trustLeft)
+
+				latest, err := m.src.LatestHeight(ctx)
+				if err != nil {
+					backoff, retryAt = m.refreshFailed(backoff, trustingPeriod, "latest source height", err)
+					lastFailure = "refresh due, source height unavailable: " + err.Error()
+					m.beats.record(workerRefresh, lastFailure)
+					return
+				}
+				// refreshClientTo, not updateClientTo: on SpectreClient the expiry is
+				// the pinned snapshot's, which only a rotation moves. A plain update
+				// here lands as updateApplicationState and the client expires anyway.
+				if err := m.refreshClientTo(ctx, latest); err != nil {
+					// The source has no block past the client yet, so the rotation the
+					// refresh owes cannot be built. Nothing failed -- no proof, no tx --
+					// so this is not backed off; it stays owed and the next tick, which
+					// re-reads the unchanged expiry, tries again. The same case
+					// periodicUpdateLoop polls for. Checked before the hold, which must
+					// not read a caught-up source as an inactive client.
+					if errors.Is(err, services.ErrForcedRotationNotReady) {
+						backoff, retryAt = 0, time.Time{}
+						lastFailure = "rotation owed, waiting for a source block past " + strconv.FormatUint(latest, 10)
+						log.Printf("WARN [%s UpdateClient] refresh: client already at %d but its pinned snapshot is unrotated; "+
+							"retrying on the next tick (%s of trust left)", m.name, latest, trustLeft)
+						m.beats.record(workerRefresh, lastFailure)
+						return
+					}
+					// The hold now owns the retry cadence: the next tick skips on
+					// clientStillHeld and probes, and the refresh runs again as soon as
+					// the client is active -- not after a backoff built from reverts.
+					if m.armClientHoldFrom(ctx, err) {
+						backoff, retryAt = 0, time.Time{}
+						m.beats.record(workerRefresh, "held: destination client not active")
+						return
+					}
+					backoff, retryAt = m.refreshFailed(backoff, trustingPeriod, fmt.Sprintf("update to %d", latest), err)
+					lastFailure = "refresh to " + strconv.FormatUint(latest, 10) + " failed: " + err.Error()
+					m.beats.record(workerRefresh, lastFailure)
+					return
+				}
+				backoff, retryAt = 0, time.Time{}
+				log.Printf("[%s UpdateClient] refresh: advanced the client to height %d, with %s of trust left when it started",
+					m.name, latest, trustLeft)
+				m.beats.record(workerRefresh, "refreshed to "+strconv.FormatUint(latest, 10))
+			}()
 		}
 	}
 }

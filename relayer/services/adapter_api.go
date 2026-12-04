@@ -164,6 +164,25 @@ func (s *Services) RotatePinnedSet(stdCtx context.Context, cosmos CosmosEndpoint
 	return err
 }
 
+// PinnedSnapshotTime returns the consensus time of the SpectreClient's pinned
+// snapshot as it reads on chain now: the time the last rotation installed,
+// whoever submitted it. The periodic rotation asks it before each run, so a
+// rotation the expiry refresh or another relayer already landed is not paid
+// for twice (#643, relay.WithPeriodicUpdateFreshness).
+//
+// A zero time with a nil error is a client deployed before the snapshot getter
+// existed. Its rotation cannot be told from a packet update on chain, so the
+// caller keeps rotating on its own timer.
+func (s *Services) PinnedSnapshotTime(stdCtx context.Context, evm EVMEndpoint) (time.Time, error) {
+	readCtx, cancel := fetchCtx(stdCtx, s.cosmosConfig.FetchTimeout)
+	defer cancel()
+	snapshotTime, supported, err := fetchPinnedSnapshotTime(readCtx, evm)
+	if err != nil || !supported {
+		return time.Time{}, err
+	}
+	return snapshotTime, nil
+}
+
 // PinnedSetRotationInterval derives the force-rotation cadence from the on-chain
 // trusting period exactly as the legacy routine did (min of the configured
 // refresh interval and trustingPeriod minus a safety margin), so the pinned set
