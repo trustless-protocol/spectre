@@ -188,8 +188,7 @@ func runAdapterEngine(ctx context.Context, svc *services.Services, deps services
 		// Name the acknowledgements that never come back. The wait tracker only
 		// follows packets it OBSERVED, so an ack written while this process was
 		// down leaves the packet silently unfinished and its escrow locked.
-		relay.WithAckWatch(0, 0, ackDue, ackSettled, svc.OverdueAcks),
-		relay.WithAckObserver(ackObserved),
+		relay.WithAckWatch(0, 0, ackDue, ackSettled, ackObserved, svc.OverdueAcks),
 		// The enumeration backstop. The block scan only ever sees its own window,
 		// so a lost cursor, an outage longer than the window, or a second relayer
 		// joining this path all leave older packets invisible to it. The Cosmos
@@ -214,16 +213,15 @@ func runAdapterEngine(ctx context.Context, svc *services.Services, deps services
 		relay.WithPacketFilter(portFilter(svc)),
 		relay.WithClientUpdateObserver(svc.ObserveEVMOnCosmosUpdate),
 		relay.WithTimeoutScanner(0, func(c context.Context) { svc.ScanEthTimeouts(c, deps.Cosmos, deps.EVM, deps.IDs.CosmosOnEVM) }),
-		// The same pair of hooks, and deliberately NO overdue reporter: the
-		// tracker is shared, so a second watch loop would report the same set
-		// twice. nil leaves the loop unstarted (see Module.Run) while the debt
-		// recording and settlement still happen on this side.
-		relay.WithAckWatch(0, 0, ackDue, ackSettled, nil),
-		// This module is the one handed the acknowledgements ETH wrote for
-		// Cosmos sends, which wait for ETH finality: without its notes the
-		// watch on the other module could not tell one of them from one that
-		// never arrived.
-		relay.WithAckObserver(ackObserved),
+		// The same hooks, and deliberately NO overdue reporter: the tracker is
+		// shared, so a second watch loop would report the same set twice. nil
+		// leaves the loop unstarted (see Module.Run) while the debt recording,
+		// the settlement and the notes still happen on this side. The notes
+		// matter most here: this module is the one handed the acknowledgements
+		// ETH wrote for Cosmos sends, which wait for ETH finality, and without
+		// them the watch on the other module could not tell one of those from
+		// one that never arrived.
+		relay.WithAckWatch(0, 0, ackDue, ackSettled, ackObserved, nil),
 		// The enumeration backstop for this direction: ETH sends the router still
 		// holds a commitment for, and acknowledgements it wrote for Cosmos sends
 		// that Cosmos still holds a commitment for.

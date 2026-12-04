@@ -504,6 +504,7 @@ func (m *Module) flushBatches(ctx context.Context, outstanding, held int, unsett
 				return
 			}
 			if rest := len(unsettled) - start - len(batch); rest > 0 {
+				m.noteAcksNotReached(unsettled[start+len(batch):])
 				log.Printf("[%s Relay] packet flush: batch %d of %d stalled; leaving the other %d packet(s) for the next pass",
 					m.name, n, total, rest)
 				m.beats.record(workerPacketFlush, fmt.Sprintf("batch %d of %d stalled; %d left for the next pass", n, total, rest))
@@ -588,6 +589,7 @@ func (m *Module) dropSettled(ctx context.Context, candidates []chain.Event) []ch
 			continue
 		}
 		m.clearDrop(e.Type, e.Raw)
+		m.noteAckSettled(e)
 	}
 	return unsettled
 }
@@ -827,9 +829,10 @@ var overdueAckStages = []struct {
 }{
 	{services.AckNotObserved, ", not observed by this relayer since it started"},
 	{services.AckRelayFailing, ", observed but failing to relay"},
+	{services.AckHeld, ", observed and held back by this relayer (a hold on the path, or its packet filter)"},
 	{services.AckAwaitingHeight, ", observed and waiting for a relayable source height"},
 	{services.AckSeen, ", observed and not relayed yet"},
-	{services.AckSettledNotCleared, " on record but already settled (the record could not be removed)"},
+	{services.AckSettledNotCleared, " on record but already settled on chain (the record is still open)"},
 }
 
 // reportOverdueAcks writes one line per stage that has an overdue
@@ -856,16 +859,6 @@ func (m *Module) reportOverdueAcks(overdue []services.OverdueAck) {
 			m.name, len(names), m.ackOverdueAfter, group.what,
 			joinCapped(len(names), func(i int) string { return names[i] }))
 	}
-}
-
-// noteAck tells the owed-acknowledgement ledger how far this path got with an
-// acknowledgement. A no-op for any other packet type and when no ledger is
-// wired.
-func (m *Module) noteAck(typ chain.EventType, raw []byte, stage services.AckStage) {
-	if typ != chain.AckPacket || m.ackObserved == nil {
-		return
-	}
-	m.ackObserved(raw, stage)
 }
 
 // allIndices returns [0, n) — every position in a batch (whole-batch re-queue).

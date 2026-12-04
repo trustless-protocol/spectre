@@ -1054,7 +1054,7 @@ func TestAckWatchLoop(t *testing.T) {
 
 	newModule := func(due AckDueFunc, settled AckSettledFunc, overdue OverdueAcksFunc) *Module {
 		return NewModule("cosmos->eth", "client-0", &mockSource{}, &mockDest{}, &mockBuilder{},
-			WithAckWatch(0, 0, due, settled, overdue))
+			WithAckWatch(0, 0, due, settled, nil, overdue))
 	}
 
 	t.Run("a delivered receive makes the acknowledgement owed", func(t *testing.T) {
@@ -1335,7 +1335,7 @@ func TestSettleDelivered_NeverLeavesAPacketInNeitherLedger(t *testing.T) {
 			),
 			WithAckWatch(0, 0,
 				func([]byte) bool { *order = append(*order, "recorded"); return durable },
-				nil, nil),
+				nil, nil, nil),
 		)
 	}
 

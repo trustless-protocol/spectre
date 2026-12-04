@@ -161,17 +161,6 @@ type OverdueAcksFunc func(threshold time.Duration) []services.OverdueAck
 // far it got with it.
 type AckObservedFunc func(packet []byte, stage services.AckStage)
 
-// WithAckObserver tells the owed-acknowledgement ledger what this path does
-// with each acknowledgement it is handed, so the overdue report can say whether
-// an owed acknowledgement was never observed, is waiting for a source height
-// it can be proven at, or is failing to relay (#643).
-//
-// It goes on BOTH modules of a path, with WithAckWatch: the acknowledgement of
-// a receive one module delivered is relayed by the other.
-func WithAckObserver(observed AckObservedFunc) Option {
-	return func(m *Module) { m.ackObserved = observed }
-}
-
 // WithAckWatch names the acknowledgements that have not come back.
 //
 // waitTracker can only follow packets it OBSERVED. An acknowledgement written
@@ -184,9 +173,21 @@ func WithAckObserver(observed AckObservedFunc) Option {
 // The record must be DURABLE or it says nothing after the restart that is the
 // most likely reason the ack was missed in the first place.
 //
+// observed tells the same ledger what this path does with each acknowledgement
+// it is handed, so the report can say whether an owed acknowledgement was never
+// observed, is waiting for a source height it can be proven at, is held back,
+// or is failing to relay (#643). It is an argument here, and not an option of
+// its own, because it belongs on BOTH modules of a path exactly as due and
+// settled do: the acknowledgement of a receive one module delivered is relayed
+// by the other, and a path wired with the watch and without the observer
+// reports every owed acknowledgement as not observed.
+//
 // interval <= 0 falls back to defaultAckWatchInterval; threshold <= 0 to
 // defaultAckOverdueAfter.
-func WithAckWatch(interval, threshold time.Duration, due AckDueFunc, settled AckSettledFunc, overdue OverdueAcksFunc) Option {
+func WithAckWatch(
+	interval, threshold time.Duration,
+	due AckDueFunc, settled AckSettledFunc, observed AckObservedFunc, overdue OverdueAcksFunc,
+) Option {
 	return func(m *Module) {
 		if interval <= 0 {
 			interval = defaultAckWatchInterval
@@ -196,6 +197,7 @@ func WithAckWatch(interval, threshold time.Duration, due AckDueFunc, settled Ack
 		}
 		m.ackDue = due
 		m.ackSettled = settled
+		m.ackObserved = observed
 		m.overdueAcks = overdue
 		m.ackWatchInterval = interval
 		m.ackOverdueAfter = threshold

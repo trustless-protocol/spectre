@@ -438,6 +438,55 @@ func TestOverdueAckStage(t *testing.T) {
 	})
 }
 
+// A note must never outlive its debt, and a debt must not lose its note to a
+// write that is only waiting for storage (#643 review).
+func TestOverdueAckStage_QueuedWrites(t *testing.T) {
+	t.Run("an acknowledgement noted while its removal is queued leaves no note behind", func(t *testing.T) {
+		svc := ackDueServices(t)
+		svc.RecordAckDue(ackDuePacket(7))
+		svc.NoteAckObserved(ackDuePacket(7), AckAwaitingHeight)
+
+		restore := failWrites(t, svc)
+		svc.ClearAckDue(ackDuePacket(7)) // the removal is queued
+		// The same acknowledgement is still in some path's queue and is noted
+		// again before storage comes back.
+		svc.NoteAckObserved(ackDuePacket(7), AckRelayFailing)
+		if n := len(svc.ackDue.sightings); n != 0 {
+			t.Fatalf("%d note(s) taken for an acknowledgement that is home", n)
+		}
+
+		restore()
+		svc.RecordAckDue(ackDuePacket(8)) // any ack-due call retries the queued removal
+		if svc.BatchBuilder.AckDueTracker.Tracks(ackDuePacket(7)) {
+			t.Fatal("the queued removal did not land; the fixture is wrong")
+		}
+		if _, ok := svc.ackDue.sightings[ackDueSlot(ackDuePacket(7))]; ok {
+			t.Fatal("the note outlived the debt")
+		}
+	})
+
+	t.Run("a debt whose record is queued keeps its note for when the write lands", func(t *testing.T) {
+		svc := ackDueServices(t)
+		restore := failWrites(t, svc)
+		if svc.RecordAckDue(ackDuePacket(7)) {
+			t.Fatal("the record was written; the fixture is wrong")
+		}
+		svc.NoteAckObserved(ackDuePacket(7), AckAwaitingHeight)
+
+		restore()
+		svc.RecordAckDue(ackDuePacket(8)) // retries the queued record
+		for _, ack := range svc.OverdueAcks(0) {
+			if ack.Name == "seq=7 src="+ackDuePacket(7).SourceClient {
+				if ack.Stage != AckAwaitingHeight {
+					t.Fatalf("stage = %d, want the note taken while the record was queued", ack.Stage)
+				}
+				return
+			}
+		}
+		t.Fatal("seq=7 is not reported as owed")
+	})
+}
+
 func TestPendingPacketTracker_Tracks(t *testing.T) {
 	tracker := NewPendingPacketTracker()
 	packet := ackDuePacket(7)

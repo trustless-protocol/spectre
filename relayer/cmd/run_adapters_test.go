@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"relayer/chain"
 	"relayer/relay"
@@ -99,36 +102,54 @@ func TestRunAdapterEngine_EveryModuleObservesItsClientUpdates(t *testing.T) {
 
 // #643: the overdue report can only say what happened to an owed
 // acknowledgement if the module that is handed it says so, and that is the
-// module that did NOT record the debt. A path wired with the watch and without
-// the observer reports every acknowledgement as not observed -- the wording
-// the observer exists to retire. Checked structurally, like the one above.
+// module that did NOT record the debt. The observer is an argument of
+// relay.WithAckWatch, so no module can be wired with the watch and without it
+// by leaving a line out; what is left to pin is that no call passes nil. Read
+// from the syntax tree, so a comment or a string cannot satisfy it.
 func TestRunAdapterEngine_EveryAckWatchHasAnObserver(t *testing.T) {
 	t.Parallel()
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
+	fset := token.NewFileSet()
 	seen := 0
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		src, err := os.ReadFile(name)
+		file, err := parser.ParseFile(fset, name, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		watches := strings.Count(string(src), "relay.WithAckWatch(")
-		if watches == 0 {
-			continue
-		}
-		seen += watches
-		if observers := strings.Count(string(src), "relay.WithAckObserver("); observers != watches {
-			t.Errorf("%s wires %d acknowledgement watch(es) and %d observer(s); a module without the observer leaves its acknowledgements reported as not observed", name, watches, observers)
-		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "WithAckWatch" {
+				return true
+			}
+			if pkgName, ok := sel.X.(*ast.Ident); !ok || pkgName.Name != "relay" {
+				return true
+			}
+			seen++
+			const observerArg = 4 // interval, threshold, due, settled, observed, overdue
+			if len(call.Args) <= observerArg {
+				t.Errorf("%s: relay.WithAckWatch with %d argument(s)", fset.Position(call.Pos()), len(call.Args))
+				return true
+			}
+			if ident, ok := call.Args[observerArg].(*ast.Ident); ok && ident.Name == "nil" {
+				t.Errorf("%s: relay.WithAckWatch without an observer; this module's acknowledgements would all be reported as not observed",
+					fset.Position(call.Pos()))
+			}
+			return true
+		})
 	}
 	if seen < 4 {
-		t.Fatalf("found %d relay.WithAckWatch call(s) in cmd, expected the four relay paths", seen)
+		t.Fatalf("found %d relay.WithAckWatch call(s) in cmd, expected one on each module of the two paths that record debts", seen)
 	}
 }
 

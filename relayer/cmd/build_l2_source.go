@@ -368,8 +368,7 @@ func buildL2ToCosmosModule(logger *zap.Logger, cfg l2ToCosmosConfig, txHandler s
 		// the outbound leg because this module exists exactly when the pair is
 		// complete -- a forward-only deployment has no return leg and must not
 		// alarm about acknowledgements it was never going to relay.
-		relay.WithAckWatch(0, 0, ackDue, ackSettled, timeoutReturn.svc.OverdueAcks),
-		relay.WithAckObserver(ackObserved),
+		relay.WithAckWatch(0, 0, ackDue, ackSettled, ackObserved, timeoutReturn.svc.OverdueAcks),
 		// The enumeration backstop: L2 sends the L2 router still holds a
 		// commitment for, and acknowledgements it wrote for Cosmos sends that
 		// Cosmos still holds a commitment for. The L2 scan window is the

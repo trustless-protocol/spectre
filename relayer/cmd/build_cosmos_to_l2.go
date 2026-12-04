@@ -232,7 +232,7 @@ func runCosmosToL2Engine(ctx context.Context, svc *services.Services, deps servi
 		// This direction RECORDS the debt; the l2->cosmos leg settles it and owns
 		// the single overdue reporter. Both close over this svc, which is what lets
 		// the settlement from the other side find the entry.
-		options = append(options, relay.WithAckWatch(0, 0, ackDue, ackSettled, nil), relay.WithAckObserver(ackObserved))
+		options = append(options, relay.WithAckWatch(0, 0, ackDue, ackSettled, ackObserved, nil))
 	}
 	drops, err := svc.OpenDropLedger("cosmos-to-l2")
 	if err != nil {

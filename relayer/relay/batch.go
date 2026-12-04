@@ -85,6 +85,10 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 	// tombstone's 30 days (#575 L1). Only the terminal Cosmos event, which is
 	// final, writes it (SubscribeCosmos). A send skipped here is offered again by
 	// the flush backstop for as long as its Cosmos commitment is outstanding.
+	// What this pass comes to for each acknowledgement, noted as it ends
+	// (ack_stage.go).
+	acks := make(ackPass, len(events))
+	defer func() { m.noteAckPass(events, acks) }()
 	trackFailed := make([]bool, len(events))
 	// skippedSettled marks an event this pass neither relays nor re-queues: it
 	// is settled, the drop ledger holds it after a permanent failure, or the
@@ -125,6 +129,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		} else if settled {
 			log.Printf("[%s Relay] skipping settled packet %s seq=%d before proof", m.name, e.Type, e.Sequence)
 			m.clearDrop(e.Type, e.Raw)
+			m.noteAckSettled(e)
 			skippedSettled[i] = true
 			continue
 		}
@@ -143,21 +148,24 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 				skippedSettled[i] = true
 			}
 		}
-		// An acknowledgement that reaches this point was handed to this relayer
-		// and is not settled. Noted before the holds and the gates below, so one
-		// that gets no further this pass is still on record as observed (#643).
-		if !skippedSettled[i] {
-			m.noteAck(e.Type, e.Raw, services.AckSeen)
+		if skippedSettled[i] {
+			continue
 		}
+		// An acknowledgement that reaches this point was handed to this relayer
+		// and is not settled. Noted now, so it is on record as observed while the
+		// pass runs; what the pass comes to is noted as it ends (#643).
+		m.noteAck(e.Type, e.Raw, services.AckSeen)
 		// A packet dropped after a permanent failure is held until its backoff
 		// expires. Checked after tracking, so a held send still gets its timeout
 		// refund, and before the client update below, so a batch of held packets
 		// costs no update and no proof. It is not re-queued: the flush backstop
 		// offers it again, and a held packet left in a source's pending buffer
 		// would pin that source's recovery cursor.
-		if !skippedSettled[i] && m.heldAfterDrop(e.Type, e.Raw) {
+		if m.heldAfterDrop(e.Type, e.Raw) { // which notes it as failing
 			skippedSettled[i] = true
+			continue
 		}
+		acks.take(i, e)
 	}
 	if allRefused(refused) {
 		return requeue, false // nothing to relay: not even the source frontier query below
@@ -195,6 +203,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 	}
 	relayable, err := m.src.RelayableHeight(ctx)
 	if err != nil {
+		acks.setAll(services.AckRelayFailing)
 		m.noteSourceFailure(err, "relayable height")
 		// Forget the last wait: this flush learned nothing about the frontier, so a
 		// wait that resumes identically afterwards is news again rather than a
@@ -236,7 +245,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if e.Height > relayable {
 			requeue = append(requeue, i) // not yet provable — wait, no expensive work
 			stalled = append(stalled, waiting{event: e, age: m.waits.observe(e)})
-			m.noteAck(e.Type, e.Raw, services.AckAwaitingHeight)
+			acks.set(services.AckAwaitingHeight, i)
 			continue
 		}
 		// Deliberately NOT cleared here. Clearing at this gate would reset the age of
@@ -290,6 +299,8 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 	// tx completes, preventing a refresh update from racing the planned height.
 	foldPlan, proofHeight, err := m.prepareBatchUpdate(ctx, relayable)
 	if err != nil {
+		// Failing, unless one of the holds below explains it (noteAckPass).
+		acks.set(services.AckRelayFailing, provableIdx...)
 		if m.holdIfSpendCapped(err, fmt.Sprintf("update client to height %d", relayable)) {
 			return append(requeue, provableIdx...), true
 		}
@@ -327,7 +338,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if e.Height > proofHeight {
 			log.Printf("[%s Relay] waiting: %s seq=%d at height %d not yet covered by the destination client (trusts %d, waiting %s); re-queued",
 				m.name, e.Type, e.Sequence, e.Height, proofHeight, m.waits.observe(e).Round(time.Second))
-			m.noteAck(e.Type, e.Raw, services.AckAwaitingHeight)
+			acks.set(services.AckAwaitingHeight, i)
 			requeue = append(requeue, i)
 			continue
 		}
@@ -354,7 +365,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 			proof, err = m.src.MembershipProof(ctx, e.Raw, proofHeight, e.Type)
 		}
 		if err != nil {
-			m.noteAck(e.Type, e.Raw, services.AckRelayFailing)
+			acks.set(services.AckRelayFailing, i)
 			// A permanent proof failure means the packet is dead (timed out — its
 			// commitment can never be proven for a receive). DROP it rather than
 			// re-queueing: retrying re-runs a full client update each flush and
@@ -473,6 +484,10 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		}
 	}
 
+	// From here every ending but a delivery is a failed attempt, or a hold that
+	// refused it (noteAckPass).
+	acks.set(services.AckRelayFailing, relayedIdx...)
+
 	// Submit the whole batch. A folded plan prepends the not-yet-on-chain client
 	// update in the same atomic tx; otherwise the client is already current and the
 	// destination submits packets only.
@@ -501,13 +516,8 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		m.noteClientActive("")
 		m.noteSpendAllowed()
 		m.settleDelivered(packets)
+		acks.delivered(relayedIdx...)
 		return requeue, false
-	}
-	// Nothing below relays these on this pass without settling them, and a
-	// settlement clears the note: the committed prefix just under, and whatever
-	// relayIsolated lands.
-	for _, p := range packets {
-		m.noteAck(p.Type, p.Packet, services.AckRelayFailing)
 	}
 	// A destination that stopped part way has delivered packets[:committed]. Both
 	// endings below are wrong for those: re-queueing submits them a second time,
@@ -524,6 +534,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		log.Printf("WARN [%s Relay] %d of %d packet(s) were committed before the failure at height %d; settling those and retrying the rest",
 			m.name, committed, len(packets), proofHeight)
 		m.settleDelivered(packets[:committed])
+		acks.delivered(relayedIdx[:committed]...)
 		packets = packets[committed:]
 		relayedIdx = relayedIdx[committed:]
 		if len(packets) == 0 {
@@ -554,6 +565,9 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if foldPlan != nil {
 			foldPlan.release()
 		}
+		// The pause refused the receives. The acknowledgements were never
+		// judged, and go out on the next pass: no answer for them this one.
+		acks.set(services.AckSeen, relayedIdx...)
 		return append(requeue, relayedIdx...), false
 	}
 	// The client refused, not the packets: hold the direction and keep them all.
@@ -640,6 +654,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if foldPlan != nil {
 			foldPlan.release()
 		}
+		acks.set(services.AckSeen, relayedIdx...) // as for the pause above
 		return append(requeue, relayedIdx...), false
 	}
 	// A folded transaction carried the client update AND the packets, so a
@@ -706,7 +721,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		m.noteUpdateAccepted()
 		log.Printf("WARN [%s Relay] folded transaction at height %d failed (%v) but its client update landed alone; relaying %d packet(s) on their own",
 			m.name, proofHeight, err, len(packets))
-		return append(requeue, m.relayIsolated(ctx, packets, relayedIdx)...), false
+		return append(requeue, m.relayIsolated(ctx, packets, relayedIdx, acks)...), false
 	}
 	// Permanent (deterministic on-chain revert) of a transaction that carried
 	// packets and nothing else. A single packet is the poison — DROP it (the
@@ -724,7 +739,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		return requeue, false
 	}
 	log.Printf("WARN [%s Relay] permanent batch failure at height %d (%v); isolating %d packet(s) individually", m.name, proofHeight, err, len(packets))
-	return append(requeue, m.relayIsolated(ctx, packets, relayedIdx)...), false
+	return append(requeue, m.relayIsolated(ctx, packets, relayedIdx, acks)...), false
 }
 
 // dropToken is the level of a DROP line. A dropped SendPacket still has an exit:
@@ -920,7 +935,7 @@ func (m *Module) climbToFoldableLocked(ctx context.Context, height uint64) (chai
 // classified independently: a permanent failure drops that packet alone (the
 // timeout scanner refunds it), a transient failure re-queues its index, and a
 // success untracks a delivered send. It returns the indices to re-queue.
-func (m *Module) relayIsolated(ctx context.Context, packets []chain.RelayPacket, relayedIdx []int) []int {
+func (m *Module) relayIsolated(ctx context.Context, packets []chain.RelayPacket, relayedIdx []int, acks ackPass) []int {
 	var requeue []int
 	for j, p := range packets {
 		if ctx.Err() != nil { // shutting down — re-queue the rest untouched
@@ -939,6 +954,7 @@ func (m *Module) relayIsolated(ctx context.Context, packets []chain.RelayPacket,
 			var pauseHeld bool
 			pauseHeld, err = m.attributeRouterPause(ctx, err, single)
 			if pauseHeld {
+				acks.set(services.AckSeen, relayedIdx[j])
 				requeue = append(requeue, relayedIdx[j])
 				continue
 			}
@@ -965,6 +981,7 @@ func (m *Module) relayIsolated(ctx context.Context, packets []chain.RelayPacket,
 					break
 				}
 				if m.heldOnPausedRouter(ctx, single, err) {
+					acks.set(services.AckSeen, relayedIdx[j])
 					requeue = append(requeue, relayedIdx[j])
 					continue
 				}
@@ -984,6 +1001,7 @@ func (m *Module) relayIsolated(ctx context.Context, packets []chain.RelayPacket,
 		m.noteClientActive("")
 		m.noteSpendAllowed()
 		m.settleDelivered(single)
+		acks.delivered(relayedIdx[j])
 	}
 	return requeue
 }

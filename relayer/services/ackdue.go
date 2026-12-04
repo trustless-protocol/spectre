@@ -34,9 +34,12 @@ type ackDueIntent struct {
 // ackDueLedger holds the ack-due writes that did not reach disk.
 //
 // Its mutex is the single serialization point for ALL ack-due bookkeeping: every
-// exported method below takes it and holds it across the tracker calls too. That
-// costs nothing (these run once per delivered packet) and removes the whole
-// class of races between the two module goroutines that share this ledger.
+// exported method below takes it and holds it across the tracker calls too. The
+// record and the settlement run once per delivered packet. NoteAckObserved runs
+// on every pass, once or twice per acknowledgement in the batch, and does no
+// I/O of its own -- but it waits here behind a record or a settlement that is
+// writing. One lock removes the whole class of races between the two module
+// goroutines that share this ledger.
 //
 // Lock order is ledger -> tracker, and nothing takes the tracker first, so there
 // is no cycle. The zero value is usable; the map is created on first write.
@@ -64,22 +67,32 @@ type AckStage int
 
 const (
 	// AckNotObserved: no relay path of this process has been handed the
-	// acknowledgement since it started. The event was missed, or was never
-	// written.
+	// acknowledgement since it started. The event was missed or never written,
+	// or it lies behind a flush pass that has not reached it yet.
 	AckNotObserved AckStage = iota
-	// AckSeen: a relay path was handed it and has not attempted it -- it is
-	// queued, or the path is held (inactive client, source or spending hold).
+	// AckSeen: a relay path was handed it, and no pass has finished with it
+	// yet. It is the one stage that never replaces another: a path notes it as
+	// a pass starts, before it knows what the pass will do, and what the last
+	// pass found stays true until this one ends.
 	AckSeen
 	// AckAwaitingHeight: it is parked until the source height it was written at
 	// can be proven and the destination client covers it. On an Ethereum or L2
 	// source that is finality, and it outlasts the overdue threshold on an
 	// ordinary transfer.
 	AckAwaitingHeight
-	// AckRelayFailing: its proof or its submission failed, or it is held after a
+	// AckHeld: this relayer is holding it back. A hold is armed on its path --
+	// an inactive destination client, a source in permanent failure, the
+	// spending cap, a client update the chain keeps refusing -- or the packet
+	// filter refuses it.
+	AckHeld
+	// AckRelayFailing: the last pass tried and failed: the source frontier, the
+	// client update, its proof or its submission. Or it is held after a
 	// permanent failure.
 	AckRelayFailing
-	// AckSettledNotCleared: the acknowledgement is home, and the removal of its
-	// record did not reach disk. It is retried on every ack-due call.
+	// AckSettledNotCleared: the acknowledgement is home and its record is still
+	// open. Either the removal did not reach disk, and is retried on every
+	// ack-due call; or the destination reports the packet settled and the
+	// settlement event, which is what closes the record, has not been seen.
 	AckSettledNotCleared
 )
 
@@ -143,6 +156,11 @@ func (s *Services) RecordAckDue(packet channeltypesv2.Packet) bool {
 	// happening now; see forgetSlotLocked.
 	s.ackDue.forgetSlotLocked(packet)
 	s.retryAckDueLocked()
+	// What was seen of another packet in this slot -- one a client migration
+	// superseded -- says nothing about this one.
+	if seen, ok := s.ackDue.sightings[ackDueSlot(packet)]; ok && seen.identity != identifyPacket(packet) {
+		delete(s.ackDue.sightings, ackDueSlot(packet))
+	}
 
 	if s.BatchBuilder.AckDueTracker.Add(packet, 0) {
 		return true
@@ -181,23 +199,32 @@ func (s *Services) ClearAckDue(packet channeltypesv2.Packet) {
 // was handed. Both modules of a path call it, like the two hooks above: the
 // acknowledgement of a debt is relayed by the module that did NOT record it.
 //
-// Only an acknowledgement this process is owed is noted. Every path is handed
-// acknowledgements for receives another relayer delivered, and a note for one
-// of those would have nothing to clear it.
+// A path notes AckSeen as a pass starts and what the pass came to as it ends,
+// so the stage on record is the last finished pass's answer. AckSeen never
+// replaces another stage, for that reason: an acknowledgement whose last
+// attempt failed has not stopped failing because it was looked at again.
 //
-// AckSeen never replaces a later stage. A path notes it on every pass, before
-// it knows what the pass will do, and an acknowledgement whose last attempt
-// failed has not stopped failing because it was looked at again.
+// Only an open debt of this process is noted. Every path is handed
+// acknowledgements for receives another relayer delivered, and a note for one
+// of those would have nothing to clear it. A debt whose settlement is queued is
+// closed too: a note taken then would outlive it.
 func (s *Services) NoteAckObserved(packet channeltypesv2.Packet, stage AckStage) {
 	if stage == AckNotObserved {
 		return
 	}
 	s.ackDue.mu.Lock()
 	defer s.ackDue.mu.Unlock()
-	if !s.BatchBuilder.AckDueTracker.Tracks(packet) {
+	slot, identity := ackDueSlot(packet), identifyPacket(packet)
+	intent, queued := s.ackDue.pending[slot]
+	switch {
+	case queued && intent.settle:
+		return // home; only its removal is waiting for storage
+	case queued && identifyPacket(intent.packet) == identity:
+		// Its record is waiting for storage. It is owed all the same, and the
+		// note is what the report says once the write lands.
+	case !s.BatchBuilder.AckDueTracker.Tracks(packet):
 		return
 	}
-	slot, identity := ackDueSlot(packet), identifyPacket(packet)
 	if seen, ok := s.ackDue.sightings[slot]; ok && seen.identity == identity && stage == AckSeen {
 		return
 	}
@@ -252,6 +279,9 @@ func (s *Services) retryAckDueLocked() {
 		var done bool
 		if intent.settle {
 			done = s.removeAckDueLocked(intent.packet)
+			if done {
+				delete(s.ackDue.sightings, key) // ClearAckDue dropped it already; NoteAckObserved re-adds none while the removal is queued
+			}
 		} else {
 			done = s.BatchBuilder.AckDueTracker.Add(intent.packet, 0)
 		}

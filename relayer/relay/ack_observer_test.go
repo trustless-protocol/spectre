@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
 	"relayer/chain"
 	"relayer/services"
 	"slices"
@@ -30,12 +31,16 @@ func (n *ackNotes) note(raw []byte, stage services.AckStage) {
 // overdue report falls back to "not observed" for one that was.
 func TestAckObserver_NotesHowFarAnAcknowledgementGot(t *testing.T) {
 	ack := chain.Event{Type: chain.AckPacket, Sequence: 7, Height: 21, Raw: []byte("pkt-7")}
-	seen, waiting, failing := services.AckSeen, services.AckAwaitingHeight, services.AckRelayFailing
+	seen, waiting, failing, held := services.AckSeen, services.AckAwaitingHeight, services.AckRelayFailing, services.AckHeld
 
+	// settled is what the module handed the settlement hook.
+	var settled []string
 	run := func(t *testing.T, src *mockSource, dst chain.Destination, builder chain.Builder, opts ...Option) (*Module, *ackNotes) {
 		t.Helper()
+		settled = nil
 		notes := &ackNotes{}
-		m := NewModule("eth->cosmos", "client-0", src, dst, builder, append(opts, WithAckObserver(notes.note))...)
+		watch := WithAckWatch(0, 0, nil, func(raw []byte) { settled = append(settled, string(raw)) }, notes.note, nil)
+		m := NewModule("eth->cosmos", "client-0", src, dst, builder, append(opts, watch)...)
 		return m, notes
 	}
 
@@ -96,9 +101,7 @@ func TestAckObserver_NotesHowFarAnAcknowledgementGot(t *testing.T) {
 	// Nothing after "seen": the settlement is what closes the record, and a note
 	// written after it would describe an acknowledgement that is home.
 	t.Run("a relayed acknowledgement is noted as seen and then settled", func(t *testing.T) {
-		var settled []string
-		m, notes := run(t, &mockSource{latest: 100}, &mockDest{}, &mockBuilder{},
-			WithAckWatch(0, 0, nil, func(raw []byte) { settled = append(settled, string(raw)) }, nil))
+		m, notes := run(t, &mockSource{latest: 100}, &mockDest{}, &mockBuilder{})
 
 		m.handleBatch(context.Background(), []chain.Event{ack})
 
@@ -110,15 +113,72 @@ func TestAckObserver_NotesHowFarAnAcknowledgementGot(t *testing.T) {
 		}
 	})
 
-	// A hold stops the pass before anything is tried. The acknowledgement was
-	// still handed to this relayer, which is what the report must not deny.
-	t.Run("while the source is failing it is seen", func(t *testing.T) {
+	// The source frontier is part of relaying it: a pass that cannot read it
+	// failed to relay the acknowledgement.
+	t.Run("while the source frontier is failing it is failing", func(t *testing.T) {
 		m, notes := run(t, &mockSource{latest: 100, relayableErr: errors.New("rpc down")}, &mockDest{}, &mockBuilder{})
 
 		m.handleBatch(context.Background(), []chain.Event{ack})
 
-		if !slices.Equal(notes.stages, []services.AckStage{seen}) {
-			t.Fatalf("notes = %v, want seen alone", notes.stages)
+		if !slices.Equal(notes.stages, []services.AckStage{seen, failing}) {
+			t.Fatalf("notes = %v, want seen then failing", notes.stages)
+		}
+	})
+
+	t.Run("a client update that fails is failing", func(t *testing.T) {
+		m, notes := run(t, &mockSource{latest: 100}, &mockDest{updateErr: errors.New("prover unavailable")}, &mockBuilder{})
+
+		m.handleBatch(context.Background(), []chain.Event{ack})
+
+		if !slices.Equal(notes.stages, []services.AckStage{seen, failing}) {
+			t.Fatalf("notes = %v, want seen then failing", notes.stages)
+		}
+	})
+
+	// A hold on the path outranks the stage the pass reached: it is what every
+	// later pass meets first.
+	t.Run("on a held path it is held", func(t *testing.T) {
+		dst := &statusDest{mockDest: mockDest{updateErr: errFrozenRevert}, status: "Frozen"}
+		m, notes := run(t, &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		m.handleBatch(context.Background(), []chain.Event{ack}) // arms the hold
+		if !slices.Equal(notes.stages, []services.AckStage{seen, held}) {
+			t.Fatalf("pass that armed the hold: notes = %v, want seen then held", notes.stages)
+		}
+
+		notes.stages = nil
+		m.handleBatch(context.Background(), []chain.Event{ack}) // stopped at the hold
+		if !slices.Equal(notes.stages, []services.AckStage{seen, held}) {
+			t.Fatalf("pass stopped by the hold: notes = %v, want seen then held", notes.stages)
+		}
+	})
+
+	// A partial commit: the delivered head is settled and gets no note after it,
+	// the tail failed.
+	t.Run("a partial commit settles the head and fails the tail", func(t *testing.T) {
+		second := chain.Event{Type: chain.AckPacket, Sequence: 8, Height: 21, Raw: []byte("pkt-8")}
+		dst := &mockDest{relayErr: errors.New("rpc blip"), relayCommit: 1}
+		m, notes := run(t, &mockSource{latest: 100}, dst, &mockBuilder{})
+
+		m.handleBatch(context.Background(), []chain.Event{ack, second})
+
+		if !slices.Equal(settled, []string{"pkt-7"}) {
+			t.Fatalf("settled = %v, want the committed head", settled)
+		}
+		var head, tail []services.AckStage
+		for i, packet := range notes.packets {
+			switch packet {
+			case "pkt-7":
+				head = append(head, notes.stages[i])
+			case "pkt-8":
+				tail = append(tail, notes.stages[i])
+			}
+		}
+		if !slices.Equal(head, []services.AckStage{seen}) {
+			t.Fatalf("head notes = %v, want seen alone: nothing may follow its settlement", head)
+		}
+		if !slices.Equal(tail, []services.AckStage{seen, failing}) {
+			t.Fatalf("tail notes = %v, want seen then failing", tail)
 		}
 	})
 
@@ -163,16 +223,92 @@ func TestAckObserver_NotesHowFarAnAcknowledgementGot(t *testing.T) {
 		}
 	})
 
-	// A settled acknowledgement is skipped before anything else: it is not owed.
-	t.Run("a settled acknowledgement is not noted", func(t *testing.T) {
+	// The destination already holds it. Its debt stays open until the
+	// settlement event closes it, so the report must say settled, not "not
+	// observed" -- on the live path and on a flush pass alike.
+	t.Run("a settled acknowledgement is noted as settled", func(t *testing.T) {
 		m, notes := run(t, &mockSource{latest: 100}, &settledDest{}, &mockBuilder{})
 
 		m.handleBatch(context.Background(), []chain.Event{ack})
+		if !slices.Equal(notes.stages, []services.AckStage{services.AckSettledNotCleared}) {
+			t.Fatalf("live notes = %v, want settled alone", notes.stages)
+		}
 
-		if len(notes.stages) != 0 {
-			t.Fatalf("noted %v for an acknowledgement the destination already holds", notes.stages)
+		notes.stages = nil
+		if kept := m.dropSettled(context.Background(), []chain.Event{ack}); len(kept) != 0 {
+			t.Fatalf("dropSettled kept %d; the fixture is wrong", len(kept))
+		}
+		if !slices.Equal(notes.stages, []services.AckStage{services.AckSettledNotCleared}) {
+			t.Fatalf("flush notes = %v, want settled", notes.stages)
 		}
 	})
+
+	t.Run("an acknowledgement the packet filter refuses is held", func(t *testing.T) {
+		m, notes := run(t, &mockSource{latest: 100}, &mockDest{}, &mockBuilder{},
+			WithPacketFilter(func(chain.EventType, []byte) error { return errors.New("port not allowed") }))
+
+		m.handleBatch(context.Background(), []chain.Event{ack})
+
+		if !slices.Equal(notes.stages, []services.AckStage{held}) {
+			t.Fatalf("notes = %v, want held alone", notes.stages)
+		}
+	})
+}
+
+// The blocker of the first review of #643: a stage is what the LAST pass
+// found, so "waiting for a relayable source height" ends with the wait, and
+// the report then names what the acknowledgement is stuck on now. Through the
+// real ledger, as the report reads it.
+func TestAckObserver_TheStageFollowsTheLatestPass(t *testing.T) {
+	svc := services.New(nil, nil, services.DefaultConfig())
+	packet := channeltypesv2.Packet{Sequence: 7, SourceClient: "08-wasm-0", DestinationClient: "client-0"}
+	raw, err := packet.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !svc.RecordAckDue(packet) {
+		t.Fatal("recording the debt failed")
+	}
+	observe := func(raw []byte, stage services.AckStage) {
+		var pkt channeltypesv2.Packet
+		if err := pkt.Unmarshal(raw); err != nil {
+			t.Fatalf("decode packet: %v", err)
+		}
+		svc.NoteAckObserved(pkt, stage)
+	}
+	src := &mockSource{latest: 100, relayable: 10} // the block the ack is in is not final yet
+	dst := &statusDest{active: true, status: "Active"}
+	m := NewModule("eth->cosmos", "08-wasm-0", src, dst, &mockBuilder{}, WithAckWatch(0, 0, nil, nil, observe, nil))
+	ack := chain.Event{Type: chain.AckPacket, Sequence: 7, Height: 21, Raw: raw, AckBytes: [][]byte{[]byte("ack")}}
+	stage := func() services.AckStage {
+		t.Helper()
+		overdue := svc.OverdueAcks(0)
+		if len(overdue) != 1 {
+			t.Fatalf("overdue = %v, want the one debt", overdue)
+		}
+		return overdue[0].Stage
+	}
+
+	m.handleBatch(context.Background(), []chain.Event{ack})
+	if got := stage(); got != services.AckAwaitingHeight {
+		t.Fatalf("stage = %d, want waiting for its height", got)
+	}
+
+	// Final now, but the client update fails: what holds it up is the relay.
+	src.relayable = 100
+	dst.updateErr = errors.New("prover unavailable")
+	m.handleBatch(context.Background(), []chain.Event{ack})
+	if got := stage(); got != services.AckRelayFailing {
+		t.Fatalf("stage = %d after the height was reached and the update failed, want failing", got)
+	}
+
+	// Then the client freezes: every later pass stops at the hold.
+	dst.updateErr, dst.active, dst.status = errFrozenRevert, false, "Frozen"
+	m.handleBatch(context.Background(), []chain.Event{ack})
+	m.handleBatch(context.Background(), []chain.Event{ack})
+	if got := stage(); got != services.AckHeld {
+		t.Fatalf("stage = %d on a frozen client, want held", got)
+	}
 }
 
 // settledDest answers every settlement question with "already settled".
@@ -182,7 +318,7 @@ func (d *settledDest) PacketSettled(context.Context, chain.Event) (bool, error) 
 
 func TestReportOverdueAcks(t *testing.T) {
 	m := NewModule("cosmos->eth", "client-0", &mockSource{}, &mockDest{}, &mockBuilder{},
-		WithAckWatch(0, 0, nil, nil, func(time.Duration) []services.OverdueAck { return nil }))
+		WithAckWatch(0, 0, nil, nil, nil, func(time.Duration) []services.OverdueAck { return nil }))
 
 	t.Run("each stage gets its own line and its own words", func(t *testing.T) {
 		out := captureLog(func() {
@@ -193,15 +329,17 @@ func TestReportOverdueAcks(t *testing.T) {
 				{Name: "seq=4 src=a", Stage: services.AckSeen},
 				{Name: "seq=5 src=a", Stage: services.AckSettledNotCleared},
 				{Name: "seq=6 src=a", Stage: services.AckNotObserved},
+				{Name: "seq=7 src=a", Stage: services.AckHeld},
 			})
 		})
 		lines := strings.Split(strings.TrimSpace(out), "\n")
 		want := []string{
 			"WARN [cosmos->eth Relay] 2 acknowledgement(s) owed for more than 15m0s, not observed by this relayer since it started: seq=2 src=a, seq=6 src=a",
 			"WARN [cosmos->eth Relay] 1 acknowledgement(s) owed for more than 15m0s, observed but failing to relay: seq=3 src=a",
+			"WARN [cosmos->eth Relay] 1 acknowledgement(s) owed for more than 15m0s, observed and held back by this relayer (a hold on the path, or its packet filter): seq=7 src=a",
 			"WARN [cosmos->eth Relay] 1 acknowledgement(s) owed for more than 15m0s, observed and waiting for a relayable source height: seq=1 src=a",
 			"WARN [cosmos->eth Relay] 1 acknowledgement(s) owed for more than 15m0s, observed and not relayed yet: seq=4 src=a",
-			"WARN [cosmos->eth Relay] 1 acknowledgement(s) owed for more than 15m0s on record but already settled (the record could not be removed): seq=5 src=a",
+			"WARN [cosmos->eth Relay] 1 acknowledgement(s) owed for more than 15m0s on record but already settled on chain (the record is still open): seq=5 src=a",
 		}
 		if !slices.Equal(lines, want) {
 			t.Fatalf("report =\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
@@ -248,8 +386,8 @@ func TestAckWatch_ObservedMissingAndSettled(t *testing.T) {
 			WithAckWatch(0, 0,
 				func(raw []byte) bool { return svc.RecordAckDue(decode(t, raw)) },
 				func(raw []byte) { svc.ClearAckDue(decode(t, raw)) },
+				func(raw []byte, stage services.AckStage) { svc.NoteAckObserved(decode(t, raw), stage) },
 				svc.OverdueAcks),
-			WithAckObserver(func(raw []byte, stage services.AckStage) { svc.NoteAckObserved(decode(t, raw), stage) }),
 		}
 	}
 	marshal := func(seq uint64) []byte {
@@ -301,4 +439,67 @@ func TestAckWatch_ObservedMissingAndSettled(t *testing.T) {
 	if !strings.Contains(after, "not observed by this relayer since it started: seq=8 src=08-wasm-0") {
 		t.Errorf("the missing acknowledgement must stay reported:\n%s", after)
 	}
+}
+
+// A flush pass that stalls on its first batch leaves the rest for the next
+// pass. Those acknowledgements were listed all the same, and unnoted they read
+// as not observed -- after a restart with a backlog behind a hold, that was
+// every acknowledgement but the first batch's (#643 review).
+func TestAckObserver_AFlushPassThatStallsNotesWhatItDidNotReach(t *testing.T) {
+	acks := func(n int) []chain.Event {
+		events := make([]chain.Event, n)
+		for i := range events {
+			seq := uint64(i + 1)
+			events[i] = chain.Event{Type: chain.AckPacket, Sequence: seq, Height: 10,
+				Raw: fmt.Appendf(nil, "ack-%d", seq), AckBytes: [][]byte{[]byte("ok")}}
+		}
+		return events
+	}
+	lastNotes := func(notes *ackNotes) map[string]services.AckStage {
+		last := map[string]services.AckStage{}
+		for i, packet := range notes.packets {
+			last[packet] = notes.stages[i]
+		}
+		return last
+	}
+
+	t.Run("behind a hold, every acknowledgement it listed is held", func(t *testing.T) {
+		src := &listerSource{mockSource: mockSource{latest: 100}, candidate: acks(6)}
+		notes := &ackNotes{}
+		m := NewModule("eth->cosmos", "client-0", src, &batchRecordingDest{}, &mockBuilder{},
+			WithPacketFlush(0, 2), WithAckWatch(0, 0, nil, nil, notes.note, nil))
+		m.clientInactive = true
+		m.clientProbeAt = time.Now().Add(time.Hour)
+
+		captureLog(func() { m.flushOnce(context.Background(), src) })
+
+		last := lastNotes(notes)
+		for _, e := range acks(6) {
+			if got, ok := last[string(e.Raw)]; !ok || got != services.AckHeld {
+				t.Errorf("%s: last note %d (noted: %v), want held", e.Raw, got, ok)
+			}
+		}
+	})
+
+	t.Run("behind a failed submission, the rest are observed and not relayed yet", func(t *testing.T) {
+		src := &listerSource{mockSource: mockSource{latest: 100}, candidate: acks(6)}
+		dst := &batchRecordingDest{}
+		dst.relayErr = errors.New("rpc down")
+		notes := &ackNotes{}
+		m := NewModule("eth->cosmos", "client-0", src, dst, &mockBuilder{},
+			WithPacketFlush(0, 2), WithAckWatch(0, 0, nil, nil, notes.note, nil))
+
+		captureLog(func() { m.flushOnce(context.Background(), src) })
+
+		last := lastNotes(notes)
+		want := map[string]services.AckStage{
+			"ack-1": services.AckRelayFailing, "ack-2": services.AckRelayFailing,
+			"ack-3": services.AckSeen, "ack-4": services.AckSeen, "ack-5": services.AckSeen, "ack-6": services.AckSeen,
+		}
+		for packet, stage := range want {
+			if got, ok := last[packet]; !ok || got != stage {
+				t.Errorf("%s: last note %d (noted: %v), want %d", packet, got, ok, stage)
+			}
+		}
+	})
 }
