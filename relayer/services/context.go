@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"log"
 	"time"
 
@@ -54,6 +55,18 @@ type ClientIDs struct {
 }
 
 func (e CosmosEndpoint) CosmosClient() *rpchttp.HTTP { return e.Client }
+
+// FetchCtx bounds one short read against this chain at the endpoint's
+// FetchTimeout, or the default when it is unset. The chain adapters use it for
+// the reads they make themselves; inside this package it is fetchCtx.
+func (e CosmosEndpoint) FetchCtx(parent context.Context) (context.Context, context.CancelFunc) {
+	return fetchCtx(parent, e.FetchTimeout)
+}
+
+// FetchCtx is CosmosEndpoint.FetchCtx for the EVM chain.
+func (e EVMEndpoint) FetchCtx(parent context.Context) (context.Context, context.CancelFunc) {
+	return fetchCtx(parent, e.FetchTimeout)
+}
 
 func (e EVMEndpoint) EthClient() *ethclient.Client { return e.Client }
 func (e EVMEndpoint) EthWsURL() string             { return e.WSURL }

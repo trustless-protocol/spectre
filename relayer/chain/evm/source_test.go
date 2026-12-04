@@ -416,6 +416,42 @@ func livePacket(t *testing.T) []byte {
 // the folded update installs. Proving at the client's current height there builds
 // a proof against one state root and declares another, and the light client
 // rejects it with "get trie node failed: Invalid state root".
+// #598 item 7, the ETH->Cosmos half: the membership proof was bounded by a
+// literal 15s, while the Cosmos source's proof already used the configured fetch
+// timeout. Against a node that never answers it must fail at the endpoint's
+// timeout, not the default.
+func TestMembershipProof_HonoursTheEndpointFetchTimeout(t *testing.T) {
+	const fetchTimeout = 150 * time.Millisecond
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	client, err := ethclient.Dial(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	s := &Source{evm: services.EVMEndpoint{Client: client, FetchTimeout: fetchTimeout}}
+
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.MembershipProof(context.Background(), livePacket(t), 10, chain.SendPacket)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a proof read against a node that never answers succeeded")
+		}
+		if took := time.Since(start); took < fetchTimeout {
+			t.Fatalf("returned after %s, before the configured timeout %s: %v", took, fetchTimeout, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("still waiting after 5s: the proof read ignored the configured timeout %s", fetchTimeout)
+	}
+}
+
 func TestMembershipProof(t *testing.T) {
 	cases := []struct {
 		name      string

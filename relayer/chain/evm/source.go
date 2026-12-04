@@ -336,7 +336,7 @@ func (s *Source) MembershipProof(ctx context.Context, packet []byte, height uint
 		return nil, fmt.Errorf("eth source: MembershipProof: unsupported event type %d", eventType)
 	}
 	path := services.EthPath(clientID, pkt.Sequence, pathType)
-	proofCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	proofCtx, cancel := s.evm.FetchCtx(ctx)
 	defer cancel()
 	return relayerclient.GetEthMembershipProof(
 		proofCtx, s.evm.EthClient(), s.evm.Contracts.Router, path,

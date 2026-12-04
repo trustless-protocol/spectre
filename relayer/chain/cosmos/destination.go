@@ -77,7 +77,7 @@ func (d *Destination) UpdateClient(ctx context.Context, clientID string, update 
 	if err != nil {
 		return err
 	}
-	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	readCtx, cancel := d.cosmos.FetchCtx(ctx)
 	defer cancel()
 	ethClientState, err := relayerclient.GetEthereumClientState(readCtx, d.cosmos.CosmosClient(), d.clientID)
 	if err != nil {
@@ -194,7 +194,7 @@ func (d *Destination) RelayPackets(ctx context.Context, packets []chain.RelayPac
 	if err != nil {
 		return 0, fmt.Errorf("cosmos dest: signer address: %w", err)
 	}
-	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	readCtx, cancel := d.cosmos.FetchCtx(ctx)
 	defer cancel()
 	ethClientState, err := relayerclient.GetEthereumClientState(readCtx, d.cosmos.CosmosClient(), d.clientID)
 	if err != nil {
@@ -257,7 +257,7 @@ func (d *Destination) RelayWithUpdate(ctx context.Context, clientID string, upda
 	if err != nil {
 		return err
 	}
-	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	readCtx, cancel := d.cosmos.FetchCtx(ctx)
 	defer cancel()
 	ethClientState, err := relayerclient.GetEthereumClientState(readCtx, d.cosmos.CosmosClient(), d.clientID)
 	if err != nil {
@@ -378,7 +378,7 @@ func (d *Destination) HasPacketReceipt(ctx context.Context, packet []byte) (bool
 // refresh routine never lets it lapse (a wrong-too-late value would expire the
 // client, the failure class we care about most).
 func (d *Destination) ClientExpiresAt(ctx context.Context, _ string) (time.Time, time.Duration, error) {
-	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	readCtx, cancel := d.cosmos.FetchCtx(ctx)
 	defer cancel()
 	cs, err := relayerclient.GetEthereumClientState(readCtx, d.cosmos.CosmosClient(), d.clientID)
 	if err != nil {
@@ -451,7 +451,7 @@ func (d *Destination) ClientActive(ctx context.Context) (bool, string, error) {
 	if d.cosmos.CosmosClient() == nil {
 		return false, "", fmt.Errorf("cosmos dest: no Cosmos client to query client status on")
 	}
-	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	readCtx, cancel := d.cosmos.FetchCtx(ctx)
 	defer cancel()
 	status, err := relayerclient.GetClientStatus(readCtx, d.cosmos.CosmosClient(), d.clientID)
 	if err != nil {
