@@ -805,6 +805,12 @@ func recoverCosmosEventsForQuery(
 	page := 1
 	perPage := cosmosTxSearchPerPage
 	query := cosmosTxSearchQuery(baseQuery, startHeight, endHeight)
+	// read is how many transactions the pages returned so far; total is the
+	// highest result count any page reported. The query is done when read reaches
+	// total, and not before: returning nil lets the caller move the recovery
+	// cursor past this range, so every result the node says exists must have been
+	// read first (#617 L-8).
+	read, total := 0, 0
 
 	for {
 		if page > maxCosmosTxSearchPages {
@@ -818,9 +824,11 @@ func recoverCosmosEventsForQuery(
 		if err != nil {
 			return stats, fmt.Errorf("TxSearch query %q page %d failed: %w", query, page, err)
 		}
-		if result == nil || len(result.Txs) == 0 {
-			return stats, nil
+		if result == nil {
+			return stats, fmt.Errorf("TxSearch query %q page %d returned no result", query, page)
 		}
+		read += len(result.Txs)
+		total = max(total, result.TotalCount)
 
 		for _, tx := range result.Txs {
 			if tx.TxResult.Code != 0 {
@@ -836,8 +844,19 @@ func recoverCosmosEventsForQuery(
 			}
 		}
 
-		if page*perPage >= result.TotalCount {
+		// Counting what was read, rather than page*perPage, also holds on a node
+		// that caps per_page below the size asked for.
+		if read >= total {
 			return stats, nil
+		}
+		if len(result.Txs) == 0 {
+			// The node reported more results than it returned: its tx index is
+			// behind, or a load balancer answered this page from a node that is. An
+			// empty page used to end the query as if the range had been read, and the
+			// cursor then moved past packets nobody had seen. An error keeps the
+			// cursor where it is, so the next pass reads the range again.
+			return stats, fmt.Errorf("TxSearch query %q page %d came back empty after %d of %d results; "+
+				"the range is not fully read and will be scanned again", query, page, read, total)
 		}
 		page++
 	}
