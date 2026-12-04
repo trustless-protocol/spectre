@@ -70,7 +70,7 @@ func ShouldRelayCosmosTimeoutToEth(packet *channeltypesv2.Packet, cosmosRouterCl
 // stops timeout recovery entirely rather than just delaying one packet.
 func (s *Services) buildCosmosTimeoutMsg(stdCtx context.Context, evm EVMEndpoint, packet channeltypesv2.Packet, ethClientState *client.EthereumClientState) (*channeltypesv2.MsgTimeout, error) {
 	receiptPath := EthPath(packet.DestinationClient, packet.Sequence, 2)
-	proofCtx, cancel := fetchCtx(stdCtx, defaultFetchTimeout)
+	proofCtx, cancel := fetchCtx(stdCtx, s.cosmosConfig.FetchTimeout)
 	defer cancel()
 	proofBytes, err := client.GetEthNonMembershipProof(
 		proofCtx, evm.EthClient(), evm.Contracts.Router, receiptPath, ethcommon.HexToHash(ICS26_IBC_STORAGE_SLOT), new(big.Int).SetUint64(ethClientState.LatestExecutionBlockNumber))
@@ -207,7 +207,7 @@ func (s *Services) scanForCosmosTimeouts(stdCtx context.Context, cosmos CosmosEn
 		return
 	}
 
-	headerCtx, cancelHeader := fetchCtx(stdCtx, defaultFetchTimeout)
+	headerCtx, cancelHeader := fetchCtx(stdCtx, s.cosmosConfig.FetchTimeout)
 	ethHeader, err := evm.EthClient().HeaderByNumber(headerCtx, nil)
 	cancelHeader()
 	if err != nil {
@@ -252,7 +252,7 @@ func (s *Services) scanForCosmosTimeouts(stdCtx context.Context, cosmos CosmosEn
 			return s.worker.BuildEthClientUpdateHeaders(stdCtx, cosmos, evm, ethClientID)
 		},
 		func() (*client.EthereumClientState, error) {
-			readCtx, cancel := fetchCtx(stdCtx, defaultFetchTimeout)
+			readCtx, cancel := fetchCtx(stdCtx, s.cosmosConfig.FetchTimeout)
 			defer cancel()
 			return client.GetEthereumClientState(readCtx, cosmos.CosmosClient(), ethClientID)
 		},

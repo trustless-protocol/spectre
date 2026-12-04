@@ -388,9 +388,11 @@ func buildCosmosToEthSource(
 	}
 
 	deps := services.RelayDeps{
-		Cosmos: services.CosmosEndpoint{Client: cosmosClient, RPCURL: c2e.TmRpcUrl},
+		// Both endpoints carry the configured fetch timeout: the status, expiry,
+		// receipt and catch-up reads are handed an endpoint and nothing else.
+		Cosmos: services.CosmosEndpoint{Client: cosmosClient, RPCURL: c2e.TmRpcUrl, FetchTimeout: cosmosConfig.FetchTimeout},
 		EVM: services.EVMEndpoint{
-			Client: ethClient, WSURL: c2e.EthWsUrl, BeaconAPIURL: e2c.BeaconUrl,
+			Client: ethClient, WSURL: c2e.EthWsUrl, BeaconAPIURL: e2c.BeaconUrl, FetchTimeout: cosmosConfig.FetchTimeout,
 			Contracts: services.EVMContracts{
 				Router: common.HexToAddress(c2e.ICS26Address), SignatureVerifier: common.HexToAddress(c2e.SignatureVerifier),
 				Membership: common.HexToAddress(c2e.Membership), Misbehaviour: common.HexToAddress(c2e.Misbehaviour),
