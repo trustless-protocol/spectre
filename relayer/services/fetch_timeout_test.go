@@ -2,6 +2,10 @@ package services
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -263,5 +267,96 @@ func TestDefaultFetchTimeoutIsOnlyTheFallback(t *testing.T) {
 	}
 	if src, err := os.ReadFile("rpcctx.go"); err != nil || !strings.Contains(string(src), "defaultFetchTimeout") {
 		t.Fatalf("rpcctx.go no longer defines defaultFetchTimeout (read error: %v); this guard is pinned to that name", err)
+	}
+}
+
+// The same guard for the other shape. The adapters fixed in #598 item 7 did not
+// name the default; they wrote context.WithTimeout(ctx, 15*time.Second). A
+// literal 15s bound is allowed only on the reads below, which are not reads
+// against a chain's RPC node, with the exact number of them per function, so a
+// new one fails here and has to say why it is not a fetch_timeout read.
+var literalFifteenSecondReads = map[string]int{
+	// Beacon API reads: not in #598 item 7, and fetch_timeout has never
+	// reached them.
+	"services/beacon.go buildEthClientUpdateHeadersWithPeriodCrossing": 1,
+	"services/beacon.go syncCommitteeForPeriod":                        3,
+	"services/beacon.go resolveBootstrapCheckpoint":                    2,
+	"services/client.go CreateEthClient":                               5,
+	"services/client.go BuildEthClientUpdateHeaders":                   1,
+	"chain/evm/source.go finalizedExecBlock":                           1,
+	// An attestor read, not a read against the L2 node.
+	"chain/l2rollup/source.go RelayableHeight": 1,
+}
+
+func TestShortReadsDoNotHardCodeFifteenSeconds(t *testing.T) {
+	isFifteenSeconds := func(e ast.Expr) bool {
+		b, ok := e.(*ast.BinaryExpr)
+		if !ok || b.Op != token.MUL {
+			return false
+		}
+		fifteen := func(x ast.Expr) bool { l, ok := x.(*ast.BasicLit); return ok && l.Value == "15" }
+		second := func(x ast.Expr) bool {
+			sel, ok := x.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Second" {
+				return false
+			}
+			pkg, ok := sel.X.(*ast.Ident)
+			return ok && pkg.Name == "time"
+		}
+		return (fifteen(b.X) && second(b.Y)) || (second(b.X) && fifteen(b.Y))
+	}
+
+	found := map[string]int{}
+	scanned := 0
+	for _, dir := range []string{"../services", "../chain", "../subscriber"} {
+		err := filepath.WalkDir(dir, func(file string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
+				return err
+			}
+			rel, err := filepath.Rel("..", file)
+			if err != nil {
+				return err
+			}
+			fset := token.NewFileSet()
+			parsed, err := parser.ParseFile(fset, file, nil, 0)
+			if err != nil {
+				return err
+			}
+			scanned++
+			for _, decl := range parsed.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok {
+					continue
+				}
+				key := filepath.ToSlash(rel) + " " + fn.Name.Name
+				ast.Inspect(fn, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok || len(call.Args) != 2 {
+						return true
+					}
+					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "WithTimeout" && isFifteenSeconds(call.Args[1]) {
+						found[key]++
+						if found[key] > literalFifteenSecondReads[key] {
+							t.Errorf("%s:%d bounds a read with a literal 15s; use the endpoint's FetchCtx, "+
+								"or list it in literalFifteenSecondReads with the reason it is not a fetch_timeout read",
+								rel, fset.Position(call.Pos()).Line)
+						}
+					}
+					return true
+				})
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scanned < 50 {
+		t.Fatalf("scanned %d Go files under services, chain and subscriber; this guard is not reading them", scanned)
+	}
+	for key, want := range literalFifteenSecondReads {
+		if found[key] < want {
+			t.Errorf("%s: %d literal 15s bounds listed, %d found; shrink literalFifteenSecondReads", key, want, found[key])
+		}
 	}
 }

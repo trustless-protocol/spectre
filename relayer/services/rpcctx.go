@@ -8,10 +8,9 @@ import (
 // defaultFetchTimeout is the fallback when the caller's fetch timeout is unset
 // (a zero-value Config in a test, an endpoint built without one, or a config
 // file that omits fetch_timeout). It matches the configured default in
-// NewConfig. Nothing but
-// fetchCtx may use it: a call site that passes it ignores the operator's
-// fetch_timeout (#598 item 7), and TestDefaultFetchTimeoutIsOnlyTheFallback
-// fails on one.
+// NewConfig. Nothing but fetchCtx may use it: a call site that passes it
+// ignores the operator's fetch_timeout (#598 item 7), and
+// TestDefaultFetchTimeoutIsOnlyTheFallback fails on one.
 const defaultFetchTimeout = 15 * time.Second
 
 // fetchCtx bounds one short RPC call — a header read, a storage read, a status
