@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"relayer/chain"
+	"relayer/services"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1058,7 +1059,7 @@ func TestAckWatchLoop(t *testing.T) {
 
 	t.Run("a delivered receive makes the acknowledgement owed", func(t *testing.T) {
 		var recorded [][]byte
-		m := newModule(func(raw []byte) bool { recorded = append(recorded, raw); return true }, nil, func(time.Duration) []string { return nil })
+		m := newModule(func(raw []byte) bool { recorded = append(recorded, raw); return true }, nil, func(time.Duration) []services.OverdueAck { return nil })
 
 		m.settleDelivered([]chain.RelayPacket{send})
 
@@ -1069,7 +1070,7 @@ func TestAckWatchLoop(t *testing.T) {
 
 	t.Run("a relayed acknowledgement closes the debt", func(t *testing.T) {
 		var cleared [][]byte
-		m := newModule(nil, func(raw []byte) { cleared = append(cleared, raw) }, func(time.Duration) []string { return nil })
+		m := newModule(nil, func(raw []byte) { cleared = append(cleared, raw) }, func(time.Duration) []services.OverdueAck { return nil })
 
 		m.settleDelivered([]chain.RelayPacket{ack})
 
@@ -1082,7 +1083,7 @@ func TestAckWatchLoop(t *testing.T) {
 	// memory -- and a restart is the most likely reason the ack was missed in the
 	// first place, so failing quietly here loses exactly the packet this watches.
 	t.Run("a failed record is reported", func(t *testing.T) {
-		m := newModule(func([]byte) bool { return false }, nil, func(time.Duration) []string { return nil })
+		m := newModule(func([]byte) bool { return false }, nil, func(time.Duration) []services.OverdueAck { return nil })
 
 		out := captureLog(func() { m.settleDelivered([]chain.RelayPacket{send}) })
 
@@ -1123,8 +1124,8 @@ func TestAckWatchLoop(t *testing.T) {
 
 	t.Run("the watch names overdue acknowledgements and stays quiet otherwise", func(t *testing.T) {
 		var threshold time.Duration
-		overdue := []string{"seq=7 src=08-wasm-0"}
-		m := newModule(nil, nil, func(d time.Duration) []string { threshold = d; return overdue })
+		overdue := []services.OverdueAck{{Name: "seq=7 src=08-wasm-0"}}
+		m := newModule(nil, nil, func(d time.Duration) []services.OverdueAck { threshold = d; return overdue })
 		m.ackWatchInterval = time.Millisecond
 
 		ctx, cancel := context.WithCancel(context.Background())

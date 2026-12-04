@@ -346,7 +346,7 @@ func buildL2ToCosmosModule(logger *zap.Logger, cfg l2ToCosmosConfig, txHandler s
 	dest := l2rollup.NewDestination(worker, svcCtx, cfg.L2WasmClientID)
 	builder := l2rollup.NewAttestedBuilder(headerBuilder)
 
-	ackDue, ackSettled := ackWatchHooks(timeoutReturn.svc)
+	ackDue, ackSettled, ackObserved := ackWatchHooks(timeoutReturn.svc)
 	module := relay.NewModule(
 		fmt.Sprintf("%s->cosmos", cfg.kind),
 		cfg.L2ICS26ClientID,
@@ -369,6 +369,7 @@ func buildL2ToCosmosModule(logger *zap.Logger, cfg l2ToCosmosConfig, txHandler s
 		// complete -- a forward-only deployment has no return leg and must not
 		// alarm about acknowledgements it was never going to relay.
 		relay.WithAckWatch(0, 0, ackDue, ackSettled, timeoutReturn.svc.OverdueAcks),
+		relay.WithAckObserver(ackObserved),
 		// The enumeration backstop: L2 sends the L2 router still holds a
 		// commitment for, and acknowledgements it wrote for Cosmos sends that
 		// Cosmos still holds a commitment for. The L2 scan window is the

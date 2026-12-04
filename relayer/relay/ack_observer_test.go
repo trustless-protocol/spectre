@@ -1,0 +1,304 @@
+package relay
+
+import (
+	"context"
+	"errors"
+	"relayer/chain"
+	"relayer/services"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	channeltypesv2 "github.com/cosmos/ibc-go/v10/modules/core/04-channel/v2/types"
+)
+
+// ackNotes records what a module told the owed-acknowledgement ledger, in
+// order.
+type ackNotes struct {
+	packets []string
+	stages  []services.AckStage
+}
+
+func (n *ackNotes) note(raw []byte, stage services.AckStage) {
+	n.packets = append(n.packets, string(raw))
+	n.stages = append(n.stages, stage)
+}
+
+// #643: the module is the only thing that knows what happened to an
+// acknowledgement it was handed. Each exit of a pass has to say so, or the
+// overdue report falls back to "not observed" for one that was.
+func TestAckObserver_NotesHowFarAnAcknowledgementGot(t *testing.T) {
+	ack := chain.Event{Type: chain.AckPacket, Sequence: 7, Height: 21, Raw: []byte("pkt-7")}
+	seen, waiting, failing := services.AckSeen, services.AckAwaitingHeight, services.AckRelayFailing
+
+	run := func(t *testing.T, src *mockSource, dst chain.Destination, builder chain.Builder, opts ...Option) (*Module, *ackNotes) {
+		t.Helper()
+		notes := &ackNotes{}
+		m := NewModule("eth->cosmos", "client-0", src, dst, builder, append(opts, WithAckObserver(notes.note))...)
+		return m, notes
+	}
+
+	// The case the old report called "never seen": observed, and parked until
+	// the source height it was written at can be proven.
+	t.Run("above the relayable height it is waiting", func(t *testing.T) {
+		m, notes := run(t, &mockSource{latest: 100, relayable: 10}, &mockDest{}, &mockBuilder{})
+
+		if requeue := m.handleBatch(context.Background(), []chain.Event{ack}); len(requeue) != 1 {
+			t.Fatalf("requeue = %v, want the acknowledgement kept", requeue)
+		}
+		if !slices.Equal(notes.stages, []services.AckStage{seen, waiting}) {
+			t.Fatalf("notes = %v, want seen then waiting", notes.stages)
+		}
+	})
+
+	// Provable on the source, but the destination client stopped short of it.
+	t.Run("above what the destination client covers it is waiting", func(t *testing.T) {
+		m, notes := run(t, &mockSource{latest: 100}, &mockDest{}, &mockBuilder{forceHeight: 15})
+
+		m.handleBatch(context.Background(), []chain.Event{ack})
+
+		if !slices.Equal(notes.stages, []services.AckStage{seen, waiting}) {
+			t.Fatalf("notes = %v, want seen then waiting", notes.stages)
+		}
+	})
+
+	t.Run("a proof that fails is failing", func(t *testing.T) {
+		for name, src := range map[string]*mockSource{
+			"transient": {latest: 100, failMembershipOn: map[string]bool{"pkt-7": true}},
+			"permanent": {latest: 100, permanentMembershipOn: map[string]bool{"pkt-7": true}},
+		} {
+			m, notes := run(t, src, &mockDest{}, &mockBuilder{})
+
+			m.handleBatch(context.Background(), []chain.Event{ack})
+
+			if !slices.Equal(notes.stages, []services.AckStage{seen, failing}) {
+				t.Fatalf("%s: notes = %v, want seen then failing", name, notes.stages)
+			}
+		}
+	})
+
+	t.Run("a submission that fails is failing", func(t *testing.T) {
+		for name, relayErr := range map[string]error{
+			"transient": errors.New("rpc blip"),
+			"permanent": chain.Permanent(errors.New("reverted")),
+		} {
+			m, notes := run(t, &mockSource{latest: 100}, &mockDest{relayErr: relayErr}, &mockBuilder{})
+
+			m.handleBatch(context.Background(), []chain.Event{ack})
+
+			if len(notes.stages) < 2 || notes.stages[len(notes.stages)-1] != failing {
+				t.Fatalf("%s: notes = %v, want the last one failing", name, notes.stages)
+			}
+		}
+	})
+
+	// Nothing after "seen": the settlement is what closes the record, and a note
+	// written after it would describe an acknowledgement that is home.
+	t.Run("a relayed acknowledgement is noted as seen and then settled", func(t *testing.T) {
+		var settled []string
+		m, notes := run(t, &mockSource{latest: 100}, &mockDest{}, &mockBuilder{},
+			WithAckWatch(0, 0, nil, func(raw []byte) { settled = append(settled, string(raw)) }, nil))
+
+		m.handleBatch(context.Background(), []chain.Event{ack})
+
+		if !slices.Equal(notes.stages, []services.AckStage{seen}) {
+			t.Fatalf("notes = %v, want seen alone", notes.stages)
+		}
+		if !slices.Equal(settled, []string{"pkt-7"}) {
+			t.Fatalf("settled = %v, want the relayed acknowledgement", settled)
+		}
+	})
+
+	// A hold stops the pass before anything is tried. The acknowledgement was
+	// still handed to this relayer, which is what the report must not deny.
+	t.Run("while the source is failing it is seen", func(t *testing.T) {
+		m, notes := run(t, &mockSource{latest: 100, relayableErr: errors.New("rpc down")}, &mockDest{}, &mockBuilder{})
+
+		m.handleBatch(context.Background(), []chain.Event{ack})
+
+		if !slices.Equal(notes.stages, []services.AckStage{seen}) {
+			t.Fatalf("notes = %v, want seen alone", notes.stages)
+		}
+	})
+
+	// A dropped acknowledgement is filtered out of a flush pass before the batch
+	// sees it, so the drop ledger's own check has to say it.
+	t.Run("held after a permanent failure it is failing, on a flush pass too", func(t *testing.T) {
+		ledger, err := services.NewDropLedger("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, notes := run(t, &mockSource{latest: 100}, &mockDest{}, &mockBuilder{}, WithDropLedger(ledger))
+		if _, err := ledger.Record(chain.AckPacket, ack.Sequence, ack.Raw, "reverted", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+
+		if kept, held := m.dropHeld([]chain.Event{ack}); len(kept) != 0 || held != 1 {
+			t.Fatalf("dropHeld kept %d and held %d; the fixture is wrong", len(kept), held)
+		}
+		if !slices.Equal(notes.stages, []services.AckStage{failing}) {
+			t.Fatalf("flush pass notes = %v, want failing", notes.stages)
+		}
+
+		notes.stages = nil
+		m.handleBatch(context.Background(), []chain.Event{ack})
+		if !slices.Equal(notes.stages, []services.AckStage{seen, failing}) {
+			t.Fatalf("batch notes = %v, want seen then failing", notes.stages)
+		}
+	})
+
+	// The ledger holds acknowledgements. A send has its own record (the pending
+	// tracker) and a timeout owes nothing.
+	t.Run("only acknowledgements are noted", func(t *testing.T) {
+		m, notes := run(t, &mockSource{latest: 100, relayable: 10}, &mockDest{}, &mockBuilder{})
+
+		m.handleBatch(context.Background(), []chain.Event{
+			{Type: chain.SendPacket, Sequence: 8, Height: 21, Raw: []byte("pkt-8")},
+			{Type: chain.TimeoutPacket, Sequence: 9, Height: 21, Raw: []byte("pkt-9")},
+		})
+
+		if len(notes.stages) != 0 {
+			t.Fatalf("noted %v for %v; only an acknowledgement is owed", notes.stages, notes.packets)
+		}
+	})
+
+	// A settled acknowledgement is skipped before anything else: it is not owed.
+	t.Run("a settled acknowledgement is not noted", func(t *testing.T) {
+		m, notes := run(t, &mockSource{latest: 100}, &settledDest{}, &mockBuilder{})
+
+		m.handleBatch(context.Background(), []chain.Event{ack})
+
+		if len(notes.stages) != 0 {
+			t.Fatalf("noted %v for an acknowledgement the destination already holds", notes.stages)
+		}
+	})
+}
+
+// settledDest answers every settlement question with "already settled".
+type settledDest struct{ mockDest }
+
+func (d *settledDest) PacketSettled(context.Context, chain.Event) (bool, error) { return true, nil }
+
+func TestReportOverdueAcks(t *testing.T) {
+	m := NewModule("cosmos->eth", "client-0", &mockSource{}, &mockDest{}, &mockBuilder{},
+		WithAckWatch(0, 0, nil, nil, func(time.Duration) []services.OverdueAck { return nil }))
+
+	t.Run("each stage gets its own line and its own words", func(t *testing.T) {
+		out := captureLog(func() {
+			m.reportOverdueAcks([]services.OverdueAck{
+				{Name: "seq=1 src=a", Stage: services.AckAwaitingHeight},
+				{Name: "seq=2 src=a", Stage: services.AckNotObserved},
+				{Name: "seq=3 src=a", Stage: services.AckRelayFailing},
+				{Name: "seq=4 src=a", Stage: services.AckSeen},
+				{Name: "seq=5 src=a", Stage: services.AckSettledNotCleared},
+				{Name: "seq=6 src=a", Stage: services.AckNotObserved},
+			})
+		})
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		want := []string{
+			"WARN [cosmos->eth Relay] 2 acknowledgement(s) owed for more than 15m0s, not observed by this relayer since it started: seq=2 src=a, seq=6 src=a",
+			"WARN [cosmos->eth Relay] 1 acknowledgement(s) owed for more than 15m0s, observed but failing to relay: seq=3 src=a",
+			"WARN [cosmos->eth Relay] 1 acknowledgement(s) owed for more than 15m0s, observed and waiting for a relayable source height: seq=1 src=a",
+			"WARN [cosmos->eth Relay] 1 acknowledgement(s) owed for more than 15m0s, observed and not relayed yet: seq=4 src=a",
+			"WARN [cosmos->eth Relay] 1 acknowledgement(s) owed for more than 15m0s on record but already settled (the record could not be removed): seq=5 src=a",
+		}
+		if !slices.Equal(lines, want) {
+			t.Fatalf("report =\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+		}
+	})
+
+	t.Run("a long list is capped per stage", func(t *testing.T) {
+		var overdue []services.OverdueAck
+		for i := 0; i < waitListLimit+3; i++ {
+			overdue = append(overdue, services.OverdueAck{Name: "seq=x"})
+		}
+		out := captureLog(func() { m.reportOverdueAcks(overdue) })
+		if !strings.Contains(out, "8 acknowledgement(s) owed") || !strings.Contains(out, ", +3 more") {
+			t.Fatalf("want the count of all 8 and the tail summarised:\n%s", out)
+		}
+	})
+
+	t.Run("nothing overdue writes nothing", func(t *testing.T) {
+		if out := captureLog(func() { m.reportOverdueAcks(nil) }); out != "" {
+			t.Fatalf("report = %q, want silence", out)
+		}
+	})
+}
+
+// The acceptance case of #643, through the real ledger: one send whose
+// acknowledgement is observed but not yet relayable, one whose acknowledgement
+// never arrives, and the report after the first is settled.
+//
+// The two modules are the two directions of one path, sharing one Services, as
+// cmd wires them: cosmos->eth delivers the receives (and runs the watch),
+// eth->cosmos is handed the acknowledgements.
+func TestAckWatch_ObservedMissingAndSettled(t *testing.T) {
+	svc := services.New(nil, nil, services.DefaultConfig())
+	decode := func(t *testing.T, raw []byte) channeltypesv2.Packet {
+		t.Helper()
+		var pkt channeltypesv2.Packet
+		if err := pkt.Unmarshal(raw); err != nil {
+			t.Fatalf("decode packet: %v", err)
+		}
+		return pkt
+	}
+	hooks := func(t *testing.T) []Option {
+		return []Option{
+			WithAckWatch(0, 0,
+				func(raw []byte) bool { return svc.RecordAckDue(decode(t, raw)) },
+				func(raw []byte) { svc.ClearAckDue(decode(t, raw)) },
+				svc.OverdueAcks),
+			WithAckObserver(func(raw []byte, stage services.AckStage) { svc.NoteAckObserved(decode(t, raw), stage) }),
+		}
+	}
+	marshal := func(seq uint64) []byte {
+		raw, err := (&channeltypesv2.Packet{Sequence: seq, SourceClient: "08-wasm-0", DestinationClient: "client-0"}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	observed, missing := marshal(7), marshal(8)
+
+	cosmosToEth := NewModule("cosmos->eth", "client-0", &mockSource{latest: 100}, &mockDest{}, &mockBuilder{}, hooks(t)...)
+	// ETH has not finalized the block the acknowledgement was written in.
+	ethSource := &mockSource{latest: 100, relayable: 10}
+	ethToCosmos := NewModule("eth->cosmos", "08-wasm-0", ethSource, &mockDest{}, &mockBuilder{}, hooks(t)...)
+
+	// Both receives are delivered: both acknowledgements are now owed.
+	cosmosToEth.handleBatch(context.Background(), []chain.Event{
+		{Type: chain.SendPacket, Sequence: 7, Height: 5, Raw: observed},
+		{Type: chain.SendPacket, Sequence: 8, Height: 5, Raw: missing},
+	})
+	// Only the first acknowledgement ever reaches the return leg.
+	ackEvent := chain.Event{Type: chain.AckPacket, Sequence: 7, Height: 21, Raw: observed, AckBytes: [][]byte{[]byte("ack")}}
+	ethToCosmos.handleBatch(context.Background(), []chain.Event{ackEvent})
+
+	report := func() string {
+		return captureLog(func() { cosmosToEth.reportOverdueAcks(svc.OverdueAcks(0)) })
+	}
+
+	before := report()
+	if !strings.Contains(before, "observed and waiting for a relayable source height: seq=7 src=08-wasm-0") {
+		t.Errorf("the observed acknowledgement must be reported as waiting, still owed:\n%s", before)
+	}
+	if !strings.Contains(before, "not observed by this relayer since it started: seq=8 src=08-wasm-0") {
+		t.Errorf("the missing acknowledgement must be reported as not observed:\n%s", before)
+	}
+	if strings.Contains(before, "never seen") {
+		t.Errorf("no acknowledgement may be called never seen:\n%s", before)
+	}
+
+	// ETH finalizes, the return leg relays the acknowledgement, the debt closes.
+	ethSource.relayable = 100
+	ethToCosmos.handleBatch(context.Background(), []chain.Event{ackEvent})
+
+	after := report()
+	if strings.Contains(after, "seq=7") {
+		t.Errorf("the settled acknowledgement is still reported:\n%s", after)
+	}
+	if !strings.Contains(after, "not observed by this relayer since it started: seq=8 src=08-wasm-0") {
+		t.Errorf("the missing acknowledgement must stay reported:\n%s", after)
+	}
+}

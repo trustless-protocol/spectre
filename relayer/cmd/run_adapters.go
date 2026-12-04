@@ -170,7 +170,7 @@ func runAdapterEngine(ctx context.Context, svc *services.Services, deps services
 	// ever cleared and every returned acknowledgement stayed overdue forever.
 	// The tracker behind these hooks is shared (svc.BatchBuilder.AckDueTracker),
 	// which is what lets the settlement land from the other side.
-	ackDue, ackSettled := ackWatchHooks(svc)
+	ackDue, ackSettled, ackObserved := ackWatchHooks(svc)
 
 	cosmosToEth := relay.NewModule(
 		"cosmos->eth",
@@ -190,6 +190,7 @@ func runAdapterEngine(ctx context.Context, svc *services.Services, deps services
 		// follows packets it OBSERVED, so an ack written while this process was
 		// down leaves the packet silently unfinished and its escrow locked.
 		relay.WithAckWatch(0, 0, ackDue, ackSettled, svc.OverdueAcks),
+		relay.WithAckObserver(ackObserved),
 		// The enumeration backstop. The block scan only ever sees its own window,
 		// so a lost cursor, an outage longer than the window, or a second relayer
 		// joining this path all leave older packets invisible to it. The Cosmos
@@ -225,6 +226,11 @@ func runAdapterEngine(ctx context.Context, svc *services.Services, deps services
 		// twice. nil leaves the loop unstarted (see Module.Run) while the debt
 		// recording and settlement still happen on this side.
 		relay.WithAckWatch(0, 0, ackDue, ackSettled, nil),
+		// This module is the one handed the acknowledgements ETH wrote for
+		// Cosmos sends, which wait for ETH finality: without its notes the
+		// watch on the other module could not tell one of them from one that
+		// never arrived.
+		relay.WithAckObserver(ackObserved),
 		// The enumeration backstop for this direction: ETH sends the router still
 		// holds a commitment for, and acknowledgements it wrote for Cosmos sends
 		// that Cosmos still holds a commitment for.
@@ -324,16 +330,16 @@ func cosmosPendingSettlementGuard(svc *services.Services, label string) relay.Pe
 	}
 }
 
-// ackWatchHooks builds the record/settle pair for one ledger.
+// ackWatchHooks builds the record/settle/observe hooks for one ledger.
 //
-// It is a function rather than two closures written at each call site because
-// the pair only works when BOTH sides of a relay path close over the SAME
-// Services: one direction records the debt a delivered receive owes, the other
-// settles it when the acknowledgement comes back. Written out per site, the
-// easiest mistake is to hand one direction a different instance, and the symptom
-// is silence -- every debt recorded, none ever cleared, every returned ack
-// reported overdue forever.
-func ackWatchHooks(svc *services.Services) (func([]byte) bool, func([]byte)) {
+// It is a function rather than closures written at each call site because the
+// hooks only work when BOTH sides of a relay path close over the SAME Services:
+// one direction records the debt a delivered receive owes, the other settles it
+// when the acknowledgement comes back -- and notes, until then, how far it got
+// with it. Written out per site, the easiest mistake is to hand one direction a
+// different instance, and the symptom is silence -- every debt recorded, none
+// ever cleared, every returned ack reported overdue forever.
+func ackWatchHooks(svc *services.Services) (relay.AckDueFunc, relay.AckSettledFunc, relay.AckObservedFunc) {
 	due := func(raw []byte) bool {
 		var pkt channeltypesv2.Packet
 		if err := pkt.Unmarshal(raw); err != nil {
@@ -350,5 +356,14 @@ func ackWatchHooks(svc *services.Services) (func([]byte) bool, func([]byte)) {
 		}
 		svc.ClearAckDue(pkt)
 	}
-	return due, settled
+	// Quiet on a packet that does not decode: this runs on every pass for every
+	// acknowledgement in the batch, and the relay path reports the packet itself.
+	observed := func(raw []byte, stage services.AckStage) {
+		var pkt channeltypesv2.Packet
+		if err := pkt.Unmarshal(raw); err != nil {
+			return
+		}
+		svc.NoteAckObserved(pkt, stage)
+	}
+	return due, settled, observed
 }

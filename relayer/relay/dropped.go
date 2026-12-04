@@ -9,6 +9,7 @@ import (
 	"attestor/types/redact"
 
 	"relayer/chain"
+	"relayer/services"
 )
 
 // The module's side of the drop ledger (services.DropLedger, #575 M2).
@@ -36,6 +37,11 @@ func (m *Module) heldAfterDrop(typ chain.EventType, raw []byte) bool {
 		return false
 	}
 	_, held := m.dropped.Held(typ, raw, m.now())
+	if held {
+		// Held here is the only thing that happens to it this pass, and a flush
+		// pass filters it out before the batch ever sees it.
+		m.noteAck(typ, raw, services.AckRelayFailing)
+	}
 	return held
 }
 

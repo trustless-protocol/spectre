@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -83,8 +84,8 @@ func TestAckDueLedger(t *testing.T) {
 		restore()
 		svc.RecordAckDue(ackDuePacket(8))
 
-		for _, name := range svc.OverdueAcks(0) {
-			if name == "seq=7 src=source" {
+		for _, ack := range svc.OverdueAcks(0) {
+			if ack.Name == "seq=7 src=source" {
 				t.Fatal("the settled acknowledgement was recreated by the retry; it can never be cleared again")
 			}
 		}
@@ -115,8 +116,8 @@ func TestAckDueLedger(t *testing.T) {
 		restore()
 		svc.RecordAckDue(ackDuePacket(8)) // any ack-due call drains the ledger
 
-		for _, name := range svc.OverdueAcks(0) {
-			if name == "seq=7 src=source" {
+		for _, ack := range svc.OverdueAcks(0) {
+			if ack.Name == "seq=7 src=source" {
 				t.Fatal("the rolled-back removal was never retried; seq=7 alerts forever")
 			}
 		}
@@ -142,7 +143,7 @@ func TestAckDueLedger(t *testing.T) {
 		if got := svc.OverdueAcks(time.Hour); len(got) != 0 {
 			t.Fatalf("overdue = %v, want none below the threshold", got)
 		}
-		if got := svc.OverdueAcks(0); len(got) != 1 || got[0] != "seq=7 src=source" {
+		if got := svc.OverdueAcks(0); len(got) != 1 || got[0].Name != "seq=7 src=source" {
 			t.Fatalf("overdue = %v, want the owed packet named", got)
 		}
 	})
@@ -169,7 +170,7 @@ func TestRecordAckDue(t *testing.T) {
 		if got := svc.PendingAckDueWrites(); got != 0 {
 			t.Fatalf("ledger still holds %d after the watch tick; an idle relayer never writes it and a restart loses it", got)
 		}
-		if got := svc.OverdueAcks(0); len(got) != 1 || got[0] != "seq=7 src=source" {
+		if got := svc.OverdueAcks(0); len(got) != 1 || got[0].Name != "seq=7 src=source" {
 			t.Fatalf("overdue = %v, want the debt now recorded durably", got)
 		}
 	})
@@ -291,4 +292,170 @@ func TestServices_ConstructorsInstallTheOwedAckSettler(t *testing.T) {
 			t.Fatal("NewWithPendingState left the settler nil, which is the durable path")
 		}
 	})
+}
+
+// #643: the overdue report named every acknowledgement it listed "never seen",
+// including one sitting in this relayer's own waiting queue until its source
+// height finalized. The age of a debt cannot tell those apart, so the ledger
+// now carries how far a relay path got with each acknowledgement it is owed.
+func TestOverdueAckStage(t *testing.T) {
+	stageOf := func(t *testing.T, svc *Services, seq uint64) AckStage {
+		t.Helper()
+		want := ackDuePacket(seq)
+		for _, ack := range svc.OverdueAcks(0) {
+			if ack.Name == "seq="+strconv.FormatUint(seq, 10)+" src="+want.SourceClient {
+				return ack.Stage
+			}
+		}
+		t.Fatalf("seq=%d is not reported as owed at all", seq)
+		return AckNotObserved
+	}
+
+	t.Run("an acknowledgement no relay path was handed is not observed", func(t *testing.T) {
+		svc := ackDueServices(t)
+		svc.RecordAckDue(ackDuePacket(7))
+
+		if got := stageOf(t, svc, 7); got != AckNotObserved {
+			t.Fatalf("stage = %d, want not observed", got)
+		}
+	})
+
+	// The case the old wording got wrong. It is still owed and still reported.
+	t.Run("an observed acknowledgement waiting for its height is reported as waiting", func(t *testing.T) {
+		svc := ackDueServices(t)
+		svc.RecordAckDue(ackDuePacket(7))
+		svc.RecordAckDue(ackDuePacket(8)) // never handed to anything
+
+		svc.NoteAckObserved(ackDuePacket(7), AckSeen)
+		svc.NoteAckObserved(ackDuePacket(7), AckAwaitingHeight)
+
+		if got := stageOf(t, svc, 7); got != AckAwaitingHeight {
+			t.Fatalf("stage = %d, want waiting for its height", got)
+		}
+		if got := stageOf(t, svc, 8); got != AckNotObserved {
+			t.Fatalf("the other debt reads %d; one acknowledgement's note must not describe another", got)
+		}
+	})
+
+	t.Run("a failed relay is reported as failing", func(t *testing.T) {
+		svc := ackDueServices(t)
+		svc.RecordAckDue(ackDuePacket(7))
+
+		svc.NoteAckObserved(ackDuePacket(7), AckRelayFailing)
+
+		if got := stageOf(t, svc, 7); got != AckRelayFailing {
+			t.Fatalf("stage = %d, want failing", got)
+		}
+	})
+
+	// A path notes "seen" at the top of every pass, before it knows what the
+	// pass will do. That must not erase the failure of the pass before.
+	t.Run("being looked at again does not undo a later stage", func(t *testing.T) {
+		svc := ackDueServices(t)
+		svc.RecordAckDue(ackDuePacket(7))
+
+		svc.NoteAckObserved(ackDuePacket(7), AckRelayFailing)
+		svc.NoteAckObserved(ackDuePacket(7), AckSeen)
+		if got := stageOf(t, svc, 7); got != AckRelayFailing {
+			t.Fatalf("stage = %d after it was seen again, want it still failing", got)
+		}
+
+		// A stage the pass did reach replaces it.
+		svc.NoteAckObserved(ackDuePacket(7), AckAwaitingHeight)
+		if got := stageOf(t, svc, 7); got != AckAwaitingHeight {
+			t.Fatalf("stage = %d, want the stage of the latest pass", got)
+		}
+	})
+
+	t.Run("settlement ends the report and forgets the note", func(t *testing.T) {
+		svc := ackDueServices(t)
+		svc.RecordAckDue(ackDuePacket(7))
+		svc.NoteAckObserved(ackDuePacket(7), AckAwaitingHeight)
+
+		svc.ClearAckDue(ackDuePacket(7))
+
+		if got := svc.OverdueAcks(0); len(got) != 0 {
+			t.Fatalf("overdue = %v, want none after settlement", got)
+		}
+		if n := len(svc.ackDue.sightings); n != 0 {
+			t.Fatalf("%d note(s) outlived the settlement", n)
+		}
+	})
+
+	// A client migration restarts sequences under the same client id.
+	t.Run("what was seen of a superseded packet says nothing about its replacement", func(t *testing.T) {
+		svc := ackDueServices(t)
+		oldPacket := ackDuePacket(7)
+		oldPacket.TimeoutTimestamp = 1000
+		newPacket := ackDuePacket(7)
+		newPacket.TimeoutTimestamp = 2000
+
+		svc.RecordAckDue(oldPacket)
+		svc.NoteAckObserved(oldPacket, AckRelayFailing)
+		svc.RecordAckDue(newPacket) // the slot now holds the replacement's debt
+
+		if got := stageOf(t, svc, 7); got != AckNotObserved {
+			t.Fatalf("stage = %d; the replacement inherited what was seen of the packet it replaced", got)
+		}
+
+		// And an acknowledgement for the OLD packet, still in some queue, must not
+		// be noted against the new debt.
+		svc.NoteAckObserved(oldPacket, AckAwaitingHeight)
+		if got := stageOf(t, svc, 7); got != AckNotObserved {
+			t.Fatalf("stage = %d; a note for the superseded packet landed on its replacement", got)
+		}
+	})
+
+	// Every path is handed acknowledgements for receives another relayer
+	// delivered. Nothing is owed for those here, and nothing would clear a note.
+	t.Run("an acknowledgement nothing is owed for is not noted", func(t *testing.T) {
+		svc := ackDueServices(t)
+
+		svc.NoteAckObserved(ackDuePacket(7), AckAwaitingHeight)
+
+		if n := len(svc.ackDue.sightings); n != 0 {
+			t.Fatalf("%d note(s) kept for an acknowledgement no debt is recorded for", n)
+		}
+	})
+
+	// The acknowledgement is home and only the bookkeeping failed. Calling that
+	// "not observed" would be the old mistake again.
+	t.Run("a settlement that could not be recorded is not called unobserved", func(t *testing.T) {
+		svc := ackDueServices(t)
+		svc.RecordAckDue(ackDuePacket(7))
+		svc.NoteAckObserved(ackDuePacket(7), AckAwaitingHeight)
+
+		restore := failWrites(t, svc)
+		svc.ClearAckDue(ackDuePacket(7))
+		if got := stageOf(t, svc, 7); got != AckSettledNotCleared {
+			t.Fatalf("stage = %d, want settled with the record not removed", got)
+		}
+
+		restore()
+		if got := svc.OverdueAcks(0); len(got) != 0 {
+			t.Fatalf("overdue = %v, want the record removed once storage is back", got)
+		}
+	})
+}
+
+func TestPendingPacketTracker_Tracks(t *testing.T) {
+	tracker := NewPendingPacketTracker()
+	packet := ackDuePacket(7)
+	packet.TimeoutTimestamp = 1000
+	other := ackDuePacket(7) // same slot, another packet
+	other.TimeoutTimestamp = 2000
+
+	if tracker.Tracks(packet) {
+		t.Fatal("an empty tracker tracks nothing")
+	}
+	tracker.Add(packet, 0)
+	if !tracker.Tracks(packet) {
+		t.Fatal("the added packet must be tracked")
+	}
+	if tracker.Tracks(other) {
+		t.Fatal("a different packet in the same slot is not the tracked one")
+	}
+	if tracker.Tracks(ackDuePacket(8)) {
+		t.Fatal("another slot is not tracked")
+	}
 }

@@ -170,10 +170,26 @@ type AckDueFunc func(packet []byte) bool
 type AckSettledFunc func(packet []byte)
 
 // OverdueAcksFunc lists packets whose acknowledgement has been owed longer than
-// the configured threshold, oldest first.
-type OverdueAcksFunc func(threshold time.Duration) []string
+// the configured threshold, oldest first, each with how far the relayer got
+// with it.
+type OverdueAcksFunc func(threshold time.Duration) []services.OverdueAck
 
-// WithAckWatch names the acknowledgements that never came back.
+// AckObservedFunc notes that this path was handed an acknowledgement, and how
+// far it got with it.
+type AckObservedFunc func(packet []byte, stage services.AckStage)
+
+// WithAckObserver tells the owed-acknowledgement ledger what this path does
+// with each acknowledgement it is handed, so the overdue report can say whether
+// an owed acknowledgement was never observed, is waiting for a source height
+// it can be proven at, or is failing to relay (#643).
+//
+// It goes on BOTH modules of a path, with WithAckWatch: the acknowledgement of
+// a receive one module delivered is relayed by the other.
+func WithAckObserver(observed AckObservedFunc) Option {
+	return func(m *Module) { m.ackObserved = observed }
+}
+
+// WithAckWatch names the acknowledgements that have not come back.
 //
 // waitTracker can only follow packets it OBSERVED. An acknowledgement written
 // while the relayer was down, or outside the scan window, produces no event to

@@ -49,6 +49,54 @@ type ackDueLedger struct {
 	// apart. What actually prevents a stale write is the ORDER below, not a
 	// finer key.
 	pending map[packetKey]ackDueIntent
+	// sightings is how far this process has got with the acknowledgement of a
+	// recorded debt, by slot. In memory only: after a restart a debt reads as
+	// not observed until a relay path is handed its acknowledgement again, which
+	// the subscriber's recovery and the enumeration backstop both do. See
+	// NoteAckObserved.
+	sightings map[packetKey]ackSighting
+}
+
+// AckStage is how far this process has got with an acknowledgement it is owed.
+// The overdue report says it, because the age of a debt alone cannot tell an
+// acknowledgement nobody saw from one that is sitting in the relay queue (#643).
+type AckStage int
+
+const (
+	// AckNotObserved: no relay path of this process has been handed the
+	// acknowledgement since it started. The event was missed, or was never
+	// written.
+	AckNotObserved AckStage = iota
+	// AckSeen: a relay path was handed it and has not attempted it -- it is
+	// queued, or the path is held (inactive client, source or spending hold).
+	AckSeen
+	// AckAwaitingHeight: it is parked until the source height it was written at
+	// can be proven and the destination client covers it. On an Ethereum or L2
+	// source that is finality, and it outlasts the overdue threshold on an
+	// ordinary transfer.
+	AckAwaitingHeight
+	// AckRelayFailing: its proof or its submission failed, or it is held after a
+	// permanent failure.
+	AckRelayFailing
+	// AckSettledNotCleared: the acknowledgement is home, and the removal of its
+	// record did not reach disk. It is retried on every ack-due call.
+	AckSettledNotCleared
+)
+
+// ackSighting is the last stage noted for one acknowledgement. The identity is
+// kept because a slot names two packets over its life when a client migration
+// restarts sequences, and what was seen of the first says nothing about the
+// second.
+type ackSighting struct {
+	identity packetIdentity
+	stage    AckStage
+}
+
+// OverdueAck is one acknowledgement owed past the threshold. Name is rendered
+// for the report (see OverdueAcks); Stage is what this process knows of it.
+type OverdueAck struct {
+	Name  string
+	Stage AckStage
 }
 
 func ackDueSlot(packet channeltypesv2.Packet) packetKey {
@@ -119,10 +167,57 @@ func (s *Services) ClearAckDue(packet channeltypesv2.Packet) {
 	// longer remove.
 	s.ackDue.forgetSlotLocked(packet)
 	s.retryAckDueLocked()
+	// The acknowledgement is home: what was seen of it on the way is history. A
+	// removal that fails below is reported as AckSettledNotCleared from the
+	// queued intent, not from a sighting.
+	delete(s.ackDue.sightings, ackDueSlot(packet))
 
 	if !s.removeAckDueLocked(packet) {
 		s.ackDue.wantLocked(packet, true)
 	}
+}
+
+// NoteAckObserved records how far a relay path got with an acknowledgement it
+// was handed. Both modules of a path call it, like the two hooks above: the
+// acknowledgement of a debt is relayed by the module that did NOT record it.
+//
+// Only an acknowledgement this process is owed is noted. Every path is handed
+// acknowledgements for receives another relayer delivered, and a note for one
+// of those would have nothing to clear it.
+//
+// AckSeen never replaces a later stage. A path notes it on every pass, before
+// it knows what the pass will do, and an acknowledgement whose last attempt
+// failed has not stopped failing because it was looked at again.
+func (s *Services) NoteAckObserved(packet channeltypesv2.Packet, stage AckStage) {
+	if stage == AckNotObserved {
+		return
+	}
+	s.ackDue.mu.Lock()
+	defer s.ackDue.mu.Unlock()
+	if !s.BatchBuilder.AckDueTracker.Tracks(packet) {
+		return
+	}
+	slot, identity := ackDueSlot(packet), identifyPacket(packet)
+	if seen, ok := s.ackDue.sightings[slot]; ok && seen.identity == identity && stage == AckSeen {
+		return
+	}
+	if s.ackDue.sightings == nil {
+		s.ackDue.sightings = make(map[packetKey]ackSighting)
+	}
+	s.ackDue.sightings[slot] = ackSighting{identity: identity, stage: stage}
+}
+
+// stageLocked is what this process knows of the acknowledgement of one
+// recorded debt.
+func (l *ackDueLedger) stageLocked(packet channeltypesv2.Packet) AckStage {
+	slot := ackDueSlot(packet)
+	if intent, ok := l.pending[slot]; ok && intent.settle {
+		return AckSettledNotCleared
+	}
+	if seen, ok := l.sightings[slot]; ok && seen.identity == identifyPacket(packet) {
+		return seen.stage
+	}
+	return AckNotObserved
 }
 
 // removeAckDueLocked removes the record and reports whether the removal reached
@@ -177,24 +272,30 @@ func (s *Services) PendingAckDueWrites() int {
 }
 
 // OverdueAcks names the packets whose acknowledgement has been owed longer than
-// threshold, oldest first. It returns rendered identities rather than packets
-// because the caller reports them: the sequence and the client are what an
-// operator needs, and handing back packets would invite the report to grow into
-// a second decision point.
-func (s *Services) OverdueAcks(threshold time.Duration) []string {
+// threshold, oldest first, each with how far this process got with it. It
+// returns rendered identities rather than packets because the caller reports
+// them: the sequence and the client are what an operator needs, and handing
+// back packets would invite the report to grow into a second decision point.
+//
+// The selection is by age alone and the stage only describes it: an
+// acknowledgement that was observed is still owed, and still listed.
+func (s *Services) OverdueAcks(threshold time.Duration) []OverdueAck {
 	// Flush before reporting. This runs on the ack-watch tick, which is the only
 	// clock this bookkeeping has: without it a debt whose write failed is retried
 	// only when the next packet moves, so an idle relayer whose storage came back
 	// keeps the record in RAM and loses it at the next restart. Reporting what is
 	// overdue is also exactly the moment to make sure what we know is on disk.
 	s.ackDue.mu.Lock()
+	defer s.ackDue.mu.Unlock()
 	s.retryAckDueLocked()
-	s.ackDue.mu.Unlock()
 
 	due := s.BatchBuilder.AckDueTracker.OlderThan(threshold)
-	names := make([]string, 0, len(due))
+	overdue := make([]OverdueAck, 0, len(due))
 	for _, packet := range due {
-		names = append(names, fmt.Sprintf("seq=%d src=%s", packet.Sequence, packet.SourceClient))
+		overdue = append(overdue, OverdueAck{
+			Name:  fmt.Sprintf("seq=%d src=%s", packet.Sequence, packet.SourceClient),
+			Stage: s.ackDue.stageLocked(packet),
+		})
 	}
-	return names
+	return overdue
 }

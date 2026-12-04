@@ -13,7 +13,6 @@ import (
 	"relayer/services"
 	workergroup "relayer/workers"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -57,6 +56,11 @@ const defaultScanInterval = 30 * time.Second
 // finalized L2 frontier is the slowest and sits tens of minutes behind the head,
 // so the threshold has to clear that or a perfectly healthy packet would be
 // reported as overdue.
+//
+// It does not always clear it: an acknowledgement written on an Ethereum or L2
+// source waits for finality, and that can outlast the threshold on an ordinary
+// transfer. Such a packet is still reported -- the age is the alert -- but as
+// observed and waiting for its height, not as missing (reportOverdueAcks).
 const (
 	defaultAckWatchInterval = 5 * time.Minute
 	defaultAckOverdueAfter  = 15 * time.Minute
@@ -96,6 +100,7 @@ type Module struct {
 	ackDue              AckDueFunc
 	ackSettled          AckSettledFunc
 	overdueAcks         OverdueAcksFunc
+	ackObserved         AckObservedFunc
 	ackWatchInterval    time.Duration
 	ackOverdueAfter     time.Duration
 	flushInterval       time.Duration
@@ -798,10 +803,10 @@ func (m *Module) handOverDeliveredSend(p chain.RelayPacket) {
 	}
 }
 
-// ackWatchLoop names acknowledgements that never came back. It reports rather
-// than acts: an overdue ack is not automatically recoverable -- the packet has a
-// receipt on the destination, so it can never be timed out either -- and the
-// operator needs the sequence before anything else can be decided.
+// ackWatchLoop names acknowledgements still owed past the threshold. It reports
+// rather than acts: an overdue ack is not automatically recoverable -- the
+// packet has a receipt on the destination, so it can never be timed out either
+// -- and the operator needs the sequence before anything else can be decided.
 func (m *Module) ackWatchLoop(ctx context.Context) {
 	ticker := time.NewTicker(m.ackWatchInterval)
 	defer ticker.Stop()
@@ -813,22 +818,59 @@ func (m *Module) ackWatchLoop(ctx context.Context) {
 			if ctx.Err() != nil { // select may pick the tick even when ctx is done
 				return
 			}
-			overdue := m.overdueAcks(m.ackOverdueAfter)
-			if len(overdue) == 0 {
-				continue
-			}
-			shown := overdue
-			if len(shown) > waitListLimit {
-				shown = shown[:waitListLimit]
-			}
-			line := strings.Join(shown, ", ")
-			if len(overdue) > len(shown) {
-				line += fmt.Sprintf(", +%d more", len(overdue)-len(shown))
-			}
-			log.Printf("WARN [%s Relay] %d acknowledgement(s) owed for more than %s and never seen: %s",
-				m.name, len(overdue), m.ackOverdueAfter, line)
+			m.reportOverdueAcks(m.overdueAcks(m.ackOverdueAfter))
 		}
 	}
+}
+
+// overdueAckStages is the order the overdue report is written in and what it
+// says of each stage. The acknowledgement nobody observed comes first: it is
+// the one no other line in the log is about.
+var overdueAckStages = []struct {
+	stage services.AckStage
+	what  string
+}{
+	{services.AckNotObserved, ", not observed by this relayer since it started"},
+	{services.AckRelayFailing, ", observed but failing to relay"},
+	{services.AckAwaitingHeight, ", observed and waiting for a relayable source height"},
+	{services.AckSeen, ", observed and not relayed yet"},
+	{services.AckSettledNotCleared, " on record but already settled (the record could not be removed)"},
+}
+
+// reportOverdueAcks writes one line per stage that has an overdue
+// acknowledgement in it.
+//
+// Every overdue acknowledgement is still reported, whatever its stage: the age
+// is the alert. What changed is that the line no longer claims one cause for
+// all of them. It said "never seen" of an acknowledgement that was sitting in
+// this relayer's own waiting queue until its source height finalized -- which
+// outlasts the threshold on an ordinary transfer from an Ethereum source -- and
+// that sent an operator looking for a lost event that was not lost (#643).
+func (m *Module) reportOverdueAcks(overdue []services.OverdueAck) {
+	for _, group := range overdueAckStages {
+		var names []string
+		for _, ack := range overdue {
+			if ack.Stage == group.stage {
+				names = append(names, ack.Name)
+			}
+		}
+		if len(names) == 0 {
+			continue
+		}
+		log.Printf("WARN [%s Relay] %d acknowledgement(s) owed for more than %s%s: %s",
+			m.name, len(names), m.ackOverdueAfter, group.what,
+			joinCapped(len(names), func(i int) string { return names[i] }))
+	}
+}
+
+// noteAck tells the owed-acknowledgement ledger how far this path got with an
+// acknowledgement. A no-op for any other packet type and when no ledger is
+// wired.
+func (m *Module) noteAck(typ chain.EventType, raw []byte, stage services.AckStage) {
+	if typ != chain.AckPacket || m.ackObserved == nil {
+		return
+	}
+	m.ackObserved(raw, stage)
 }
 
 // allIndices returns [0, n) — every position in a batch (whole-batch re-queue).

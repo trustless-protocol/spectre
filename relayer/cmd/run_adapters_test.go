@@ -97,6 +97,77 @@ func TestRunAdapterEngine_EveryModuleObservesItsClientUpdates(t *testing.T) {
 	}
 }
 
+// #643: the overdue report can only say what happened to an owed
+// acknowledgement if the module that is handed it says so, and that is the
+// module that did NOT record the debt. A path wired with the watch and without
+// the observer reports every acknowledgement as not observed -- the wording
+// the observer exists to retire. Checked structurally, like the one above.
+func TestRunAdapterEngine_EveryAckWatchHasAnObserver(t *testing.T) {
+	t.Parallel()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		watches := strings.Count(string(src), "relay.WithAckWatch(")
+		if watches == 0 {
+			continue
+		}
+		seen += watches
+		if observers := strings.Count(string(src), "relay.WithAckObserver("); observers != watches {
+			t.Errorf("%s wires %d acknowledgement watch(es) and %d observer(s); a module without the observer leaves its acknowledgements reported as not observed", name, watches, observers)
+		}
+	}
+	if seen < 4 {
+		t.Fatalf("found %d relay.WithAckWatch call(s) in cmd, expected the four relay paths", seen)
+	}
+}
+
+// The observe hook is the decode half: the module hands it proto bytes and a
+// stage, and the ledger must end up describing that packet's debt.
+func TestAckWatchHooks_ObservedReachesTheLedger(t *testing.T) {
+	svc := services.New(nil, nil, services.DefaultConfig())
+	due, settled, observed := ackWatchHooks(svc)
+
+	packet := ackTestPacket(7)
+	raw, err := packet.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !due(raw) {
+		t.Fatal("recording the owed acknowledgement failed")
+	}
+	if got := svc.OverdueAcks(0); len(got) != 1 || got[0].Stage != services.AckNotObserved {
+		t.Fatalf("overdue = %+v, want one debt not yet observed", got)
+	}
+
+	observed(raw, services.AckAwaitingHeight)
+	if got := svc.OverdueAcks(0); len(got) != 1 || got[0].Stage != services.AckAwaitingHeight {
+		t.Fatalf("overdue = %+v, want the debt reported as waiting for its height", got)
+	}
+
+	// Bytes that do not decode are the relay path's to report; the hook must
+	// neither panic nor disturb the ledger.
+	observed([]byte{0xff, 0xff}, services.AckRelayFailing)
+	if got := svc.OverdueAcks(0); len(got) != 1 || got[0].Stage != services.AckAwaitingHeight {
+		t.Fatalf("overdue = %+v after an undecodable note, want it unchanged", got)
+	}
+
+	settled(raw)
+	if got := svc.OverdueAcks(0); len(got) != 0 {
+		t.Fatalf("overdue = %+v after settlement, want none", got)
+	}
+}
+
 // The reporter names stuck packets, so it must not die unnoticed (#575). Its
 // panic cancels the engine and comes back as the engine's error.
 func TestStartQueueReporter_APanicCancelsTheEngineAndIsReported(t *testing.T) {

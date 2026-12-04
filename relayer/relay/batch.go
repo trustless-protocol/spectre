@@ -143,6 +143,12 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 				skippedSettled[i] = true
 			}
 		}
+		// An acknowledgement that reaches this point was handed to this relayer
+		// and is not settled. Noted before the holds and the gates below, so one
+		// that gets no further this pass is still on record as observed (#643).
+		if !skippedSettled[i] {
+			m.noteAck(e.Type, e.Raw, services.AckSeen)
+		}
 		// A packet dropped after a permanent failure is held until its backoff
 		// expires. Checked after tracking, so a held send still gets its timeout
 		// refund, and before the client update below, so a batch of held packets
@@ -230,6 +236,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if e.Height > relayable {
 			requeue = append(requeue, i) // not yet provable — wait, no expensive work
 			stalled = append(stalled, waiting{event: e, age: m.waits.observe(e)})
+			m.noteAck(e.Type, e.Raw, services.AckAwaitingHeight)
 			continue
 		}
 		// Deliberately NOT cleared here. Clearing at this gate would reset the age of
@@ -320,6 +327,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if e.Height > proofHeight {
 			log.Printf("[%s Relay] waiting: %s seq=%d at height %d not yet covered by the destination client (trusts %d, waiting %s); re-queued",
 				m.name, e.Type, e.Sequence, e.Height, proofHeight, m.waits.observe(e).Round(time.Second))
+			m.noteAck(e.Type, e.Raw, services.AckAwaitingHeight)
 			requeue = append(requeue, i)
 			continue
 		}
@@ -346,6 +354,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 			proof, err = m.src.MembershipProof(ctx, e.Raw, proofHeight, e.Type)
 		}
 		if err != nil {
+			m.noteAck(e.Type, e.Raw, services.AckRelayFailing)
 			// A permanent proof failure means the packet is dead (timed out — its
 			// commitment can never be proven for a receive). DROP it rather than
 			// re-queueing: retrying re-runs a full client update each flush and
@@ -493,6 +502,12 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		m.noteSpendAllowed()
 		m.settleDelivered(packets)
 		return requeue, false
+	}
+	// Nothing below relays these on this pass without settling them, and a
+	// settlement clears the note: the committed prefix just under, and whatever
+	// relayIsolated lands.
+	for _, p := range packets {
+		m.noteAck(p.Type, p.Packet, services.AckRelayFailing)
 	}
 	// A destination that stopped part way has delivered packets[:committed]. Both
 	// endings below are wrong for those: re-queueing submits them a second time,

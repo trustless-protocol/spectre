@@ -653,6 +653,16 @@ func (t *PendingPacketTracker) RemovePacketIfCurrent(packet channeltypesv2.Packe
 	return t.commitLocked(func() { delete(t.packets, key) })
 }
 
+// Tracks reports whether packet is the one held for its (client, sequence)
+// slot. A different packet in the same slot -- a sequence reused after a client
+// migration -- is not this one.
+func (t *PendingPacketTracker) Tracks(packet channeltypesv2.Packet) bool {
+	t.mtx.Lock()
+	defer t.mtx.Unlock()
+	info, ok := t.packets[packetKey{sourceClient: packet.SourceClient, sequence: packet.Sequence}]
+	return ok && identityOf(info) == identifyPacket(packet)
+}
+
 // RemoveSlotIfPresent removes whatever entry occupies (sourceClient, sequence),
 // regardless of its identity, and reports whether there was one.
 //
