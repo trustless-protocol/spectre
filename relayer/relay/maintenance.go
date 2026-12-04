@@ -62,10 +62,13 @@ type maintenanceGate struct {
 	slot chan struct{}
 
 	mu sync.Mutex
-	// hold numbers the acquisitions, so a waiter can name the hold it waited for.
+	// hold numbers the holds: the one in force, or the next one while the gate
+	// is free. It moves on when a hold ends, in the same step that frees the
+	// gate, so a hold has its number from the moment it is taken and a waiter
+	// can name the hold it waited for.
 	hold uint64
-	// givenUp is the hold a waiter stopped waiting for; zero for none, and
-	// cleared when that hold ends. While it lasts, a scheduler that finds the gate
+	// givenUp is the hold a waiter stopped waiting for; zero for none (holds are
+	// numbered from 1). While that hold lasts, a scheduler that finds the gate
 	// taken goes ahead at once: waiting out its patience again on every retry
 	// would spend, retry after retry, the trust the wait was sized to leave.
 	givenUp uint64
@@ -81,13 +84,12 @@ type maintenanceGate struct {
 const maintenanceWaitMax = 30 * time.Minute
 
 func newMaintenanceGate() *maintenanceGate {
-	return &maintenanceGate{slot: make(chan struct{}, 1)}
+	return &maintenanceGate{slot: make(chan struct{}, 1), hold: 1}
 }
 
 func (g *maintenanceGate) tryAcquire() bool {
 	select {
 	case g.slot <- struct{}{}:
-		g.taken()
 		return true
 	default:
 		return false
@@ -103,10 +105,9 @@ func (g *maintenanceGate) acquire(ctx context.Context, patience time.Duration) b
 	case g.slot <- struct{}{}:
 		// Several cases can be ready at once, and select then picks any.
 		if ctx.Err() != nil {
-			<-g.slot
+			g.release()
 			return false
 		}
-		g.taken()
 		return true
 	case <-ctx.Done():
 		return false
@@ -115,41 +116,40 @@ func (g *maintenanceGate) acquire(ctx context.Context, patience time.Duration) b
 	}
 }
 
-// release frees the gate, and ends a give-up on the hold it frees in the same
-// step: giveUp then cannot land between the two and name a hold that is over.
-// The receive cannot block: the caller holds the slot.
+// release ends the hold in force: it numbers the next one and frees the gate,
+// in one step under mu, so no give-up can land between the two. Releasing a
+// gate that is not held is a bug in the caller, and is made loud: a receive
+// that blocked here would hold mu, and with it every gate method of both
+// schedulers.
 func (g *maintenanceGate) release() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.givenUp == g.hold {
-		g.givenUp = 0 // the hold a waiter gave up on is over
+	select {
+	case <-g.slot:
+		g.hold++
+	default:
+		panic("relay: maintenance gate released when it was not held")
 	}
-	<-g.slot
 }
 
-func (g *maintenanceGate) taken() {
+// giveUp marks the hold in force as one a waiter stopped waiting for, and
+// reports whether there was one. With the gate free there is none: the hold
+// the waiter gave up on ended a moment ago.
+func (g *maintenanceGate) giveUp() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.hold++
-}
-
-// giveUp marks the hold in force as one a waiter stopped waiting for. With the
-// gate free there is none, and nothing is marked. A hold just taken may not be
-// numbered yet: the mark then names the hold before, which is over, and never
-// matches again; the next wait errs towards waiting.
-func (g *maintenanceGate) giveUp() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if len(g.slot) == 1 {
-		g.givenUp = g.hold
+	if len(g.slot) == 0 {
+		return false
 	}
+	g.givenUp = g.hold
+	return true
 }
 
 // givenUpOn reports whether the hold in force is one a waiter gave up on.
 func (g *maintenanceGate) givenUpOn() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.givenUp != 0 && g.givenUp == g.hold
+	return len(g.slot) == 1 && g.givenUp == g.hold
 }
 
 // refreshed records that a scheduler finished refreshing the client just now.
@@ -237,16 +237,18 @@ func (m *Module) enterMaintenance(
 			return nil, false
 		}
 	}
-	if gate.tryAcquire() { // it ended as the wait did
-		return gate.release, true
+	for !gate.giveUp() { // the hold ended as the wait did: take the gate
+		if gate.tryAcquire() {
+			return gate.release, true
+		}
 	}
-	gate.giveUp()
 	if wait > 0 {
 		log.Printf("WARN [%s UpdateClient] %s: the client refresh in flight has not finished after %s; going ahead beside it",
 			m.name, what, wait.Round(time.Second))
 	} else {
-		// The expiry could not be read, or the client has no trust left to wait in.
-		log.Printf("WARN [%s UpdateClient] %s: another refresh of this client is in flight, and there is no time to wait for it; going ahead beside it",
+		// The expiry could not be read (said above), or there is no trust left to
+		// wait in.
+		log.Printf("WARN [%s UpdateClient] %s: another refresh of this client is in flight; going ahead beside it without waiting",
 			m.name, what)
 	}
 	m.beats.record(worker, what+" due; going ahead beside a client refresh that has not finished")

@@ -627,29 +627,43 @@ func TestMaintenance_AHolderThatEndsAsTheWaitDoesIsTaken(t *testing.T) {
 	}
 }
 
-// A hold that ends clears the give-up on it: until the next hold is numbered,
-// the gate must not read it as the one given up on.
-func TestMaintenanceGate_AGiveUpEndsWithItsHold(t *testing.T) {
+// A give-up names the hold in force, and no other: not the next one, which has
+// its number the moment it is taken, and nothing when the gate is free.
+func TestMaintenanceGate_AGiveUpNamesTheHoldInForce(t *testing.T) {
 	g := newMaintenanceGate()
 	if !g.tryAcquire() {
 		t.Fatal("a new gate is taken")
 	}
-	g.giveUp()
-	if !g.givenUpOn() {
-		t.Fatal("the hold in force was given up on")
+	if !g.giveUp() || !g.givenUpOn() {
+		t.Fatal("the hold in force was not given up on")
 	}
 	g.release()
+	g.slot <- struct{}{} // the next hold, taken and nothing else: its number must already be its own
 	if g.givenUpOn() {
-		t.Fatal("the give-up outlived its hold: the next hold would be gone ahead of before it is numbered")
+		t.Fatal("the give-up on the hold that ended matches the next one")
 	}
-	// With the gate free there is nothing to give up on.
-	g.giveUp()
-	if !g.tryAcquire() {
-		t.Fatal("the gate is taken; the fixture is wrong")
+	g.release()
+
+	if g.giveUp() {
+		t.Fatal("a give-up with the gate free reports a hold given up on")
 	}
+	g.slot <- struct{}{}
 	if g.givenUpOn() {
 		t.Fatal("a give-up made while the gate was free landed on the next hold")
 	}
+	g.release()
+}
+
+// Releasing a gate that is not held would block holding the gate's lock, and
+// with it both schedulers. It panics instead.
+func TestMaintenanceGate_ReleasingAFreeGatePanics(t *testing.T) {
+	g := newMaintenanceGate()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("releasing a free gate did not panic")
+		}
+	}()
+	g.release()
 }
 
 // A wait that cannot be sized is no wait, and the log says so once.
@@ -672,7 +686,7 @@ func TestMaintenance_AWaitThatCannotBeSized(t *testing.T) {
 		if strings.Contains(out, "waiting up to") || strings.Contains(out, "has not finished after") {
 			t.Fatalf("a wait that was never sized is reported as one:\n%s", out)
 		}
-		if !strings.Contains(out, "there is no time to wait for it; going ahead beside it") {
+		if !strings.Contains(out, "going ahead beside it without waiting") {
 			t.Fatalf("going ahead must be said:\n%s", out)
 		}
 		if m.maintenance.tryAcquire() {
