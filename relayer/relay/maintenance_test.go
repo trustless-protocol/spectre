@@ -7,6 +7,7 @@ import (
 	"relayer/chain"
 	"relayer/services"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -14,19 +15,25 @@ import (
 )
 
 // maintainedClient stands in for one SpectreClient: it holds the pinned
-// snapshot's time, which is what both schedulers read and what a rotation by
-// either of them moves.
+// snapshot's time, which is what the expiry refresh reads and what a rotation
+// by either scheduler moves.
 type maintainedClient struct {
 	mu         sync.Mutex
 	snapshotAt time.Time
 	period     time.Duration
 	rotatedBy  []string
+	// chainAhead is how far the chain's clock runs ahead of this host's: a
+	// snapshot is stamped with chain time.
+	chainAhead time.Duration
+	// updateErr fails every update the destination is sent; updates counts them.
+	updateErr error
+	updates   int
 }
 
 func (c *maintainedClient) rotate(by string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.snapshotAt = time.Now()
+	c.snapshotAt = time.Now().Add(c.chainAhead)
 	c.rotatedBy = append(c.rotatedBy, by)
 }
 
@@ -36,10 +43,10 @@ func (c *maintainedClient) rotations() []string {
 	return slices.Clone(c.rotatedBy)
 }
 
-func (c *maintainedClient) refreshedAt(context.Context) (time.Time, error) {
+func (c *maintainedClient) updateCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.snapshotAt, nil
+	return c.updates
 }
 
 // maintainedDest is the destination the expiry refresh works through: its
@@ -59,6 +66,13 @@ func (d *maintainedDest) ClientExpiresAt(context.Context, string) (time.Time, ti
 
 func (d *maintainedDest) UpdateClient(context.Context, string, chain.ClientUpdate) error {
 	time.Sleep(d.txTime)
+	d.client.mu.Lock()
+	d.client.updates++
+	err := d.client.updateErr
+	d.client.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	d.client.rotate("refresh")
 	return nil
 }
@@ -130,7 +144,6 @@ func newMaintenanceRig() *maintenanceRig {
 	dst := &maintainedDest{client: r.client, txTime: rigTxTime}
 	r.module = NewModule("cosmos->eth", "client-0", &mockSource{latest: 50}, dst, r.builder,
 		WithPeriodicUpdate(interval, interval, r.periodicUpdate),
-		WithPeriodicUpdateFreshness(r.client.refreshedAt),
 	)
 	return r
 }
@@ -266,7 +279,7 @@ func TestMaintenance_AFailedUpdateLeavesTheRotationToTheOtherScheduler(t *testin
 		"failed":                  errors.New("rpc down"),
 		"source has no new block": fmt.Errorf("refresh: %w", services.ErrForcedRotationNotReady),
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run("periodic update "+name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newMaintenanceRig()
 				r.periodicErrs = []error{failure}
@@ -281,6 +294,21 @@ func TestMaintenance_AFailedUpdateLeavesTheRotationToTheOtherScheduler(t *testin
 			})
 		})
 	}
+
+	t.Run("expiry refresh failed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newMaintenanceRig()
+			r.client.updateErr = errors.New("rpc down")
+			stop := r.run(20*time.Second, 0)
+			defer stop()
+			time.Sleep(r.interval + 10*time.Minute)
+			stop()
+
+			if got := r.client.rotations(); !slices.Equal(got, []string{"periodic"}) {
+				t.Fatalf("rotations = %v, want the periodic update to do the rotation the refresh did not land, once", got)
+			}
+		})
+	})
 }
 
 // A scheduler waiting at the gate must leave on shutdown without waiting for
@@ -299,7 +327,6 @@ func TestMaintenance_ShutdownDoesNotWaitAtTheGate(t *testing.T) {
 				<-release // an update that does not notice the shutdown
 				return nil
 			}),
-			WithPeriodicUpdateFreshness(client.refreshedAt),
 		)
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -333,86 +360,127 @@ func TestMaintenance_ShutdownDoesNotWaitAtTheGate(t *testing.T) {
 	})
 }
 
-// The freshness read is an optimisation and must never be the reason a
-// rotation is missed.
-func TestPeriodicUpdateLoop_FreshnessRead(t *testing.T) {
-	const interval = 3 * time.Hour
-	run := func(t *testing.T, freshness PeriodicFreshnessFunc, elapse time.Duration) []time.Duration {
-		t.Helper()
-		start := time.Now()
-		var calls []time.Duration
-		opts := []Option{WithPeriodicUpdate(interval, interval, func(context.Context) error {
-			calls = append(calls, time.Since(start))
+// The periodic update decides by its own timer and by the refreshes this
+// module finished, never by the chain's clock against this host's (#643
+// review): the timer's spacing never depended on the two clocks agreeing.
+func TestPeriodicUpdateLoop_SkipsOnlyForTheExpiryRefresh(t *testing.T) {
+	// A chain clock an hour ahead of the host makes every snapshot look an hour
+	// younger than it is. A check that compared the two would push each rotation
+	// an hour late, past the expiry of a four-hour client.
+	t.Run("a chain clock ahead of the host does not move it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newMaintenanceRig()
+			r.client.chainAhead = 65 * time.Minute
+			r.client.snapshotAt = time.Now().Add(r.client.chainAhead)
+			start := time.Now()
+			stop := r.run(0, 20*time.Second)
+			defer stop()
+			time.Sleep(3*r.interval + 10*time.Minute)
+			stop()
+
+			r.mu.Lock()
+			calls := slices.Clone(r.periodicCalls)
+			r.mu.Unlock()
+			period := rigProofTime + rigTxTime
+			want := []time.Time{
+				start.Add(r.interval),
+				start.Add(2*r.interval + period),
+				start.Add(3*r.interval + 2*period),
+			}
+			if !slices.EqualFunc(calls, want, time.Time.Equal) {
+				t.Fatalf("periodic update ran at %v, want every interval after its own run: %v", calls, want)
+			}
+		})
+	})
+
+	// A climb whose first hop landed and whose second failed moved the snapshot
+	// by itself. That is not a refresh: the retry comes on the failure backoff.
+	t.Run("its own climb that failed half way is retried on the backoff", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newMaintenanceRig()
+			var calls []time.Duration
+			start := time.Now()
+			r.module.periodicUpdate = func(context.Context) error {
+				calls = append(calls, time.Since(start))
+				time.Sleep(rigProofTime + rigTxTime)
+				r.client.rotate("periodic")
+				if len(calls) == 1 {
+					return errors.New("hop 2: rpc down")
+				}
+				return nil
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { defer close(done); r.module.periodicUpdateLoop(ctx) }()
+			time.Sleep(r.interval + 10*time.Minute)
+			cancel()
+			<-done
+
+			failedAt := r.interval + rigProofTime + rigTxTime
+			want := []time.Duration{r.interval, failedAt + periodicUpdateBackoffMin}
+			if !slices.Equal(calls, want) {
+				t.Fatalf("periodic update ran at %v, want %v: the retry after a failed climb must not be skipped", calls, want)
+			}
+		})
+	})
+}
+
+// A scheduler that already gave up on a stuck update does not wait for it
+// again: each wait is half of what trust is left, and a retry after every
+// failure would spend it all on waiting (#643 review).
+func TestMaintenance_AStuckUpdateIsWaitedForOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newMaintenanceRig()
+		stuck := make(chan struct{})
+		r.module.periodicUpdate = func(context.Context) error {
+			<-stuck
 			return nil
-		})}
-		if freshness != nil {
-			opts = append(opts, WithPeriodicUpdateFreshness(freshness))
 		}
-		m := NewModule("cosmos->eth", "client-0", &mockSource{}, &mockDest{}, &mockBuilder{}, opts...)
+		r.client.updateErr = errors.New("rpc down") // every refresh fails too
+		stop := r.run(0, 20*time.Second)
+		defer stop()
+		defer close(stuck)
+
+		// Found due at interval+20s with 59m40s left: it waits 29m50s, then tries
+		// (a minute's proof, half a minute's transaction), fails, and backs off a
+		// minute. The next try must not wait again.
+		firstTry := r.interval + 20*time.Second + 29*time.Minute + 50*time.Second
+		time.Sleep(firstTry + rigProofTime + rigTxTime + time.Second)
+		if n := r.client.updateCount(); n != 1 {
+			t.Fatalf("%d refresh attempt(s) by the first try, want 1", n)
+		}
+		time.Sleep(2*time.Minute + rigProofTime + rigTxTime + time.Minute)
+		if n := r.client.updateCount(); n < 2 {
+			t.Fatalf("%d refresh attempt(s) a backoff after the first, want a second: it waited for the stuck update again", n)
+		}
+	})
+}
+
+// A scheduler that is asked to stop while it reads how long to wait leaves
+// without waiting and without saying it waits.
+func TestMaintenance_ShutdownWhileSizingTheWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() { defer close(done); m.periodicUpdateLoop(ctx) }()
-		time.Sleep(elapse)
-		cancel()
-		<-done
-		return calls
-	}
+		defer cancel()
+		m := NewModule("cosmos->eth", "client-0", &mockSource{}, &mockDest{}, &mockBuilder{})
+		if !m.maintenance.tryAcquire() {
+			t.Fatal("the gate is taken; the fixture is wrong")
+		}
+		defer m.maintenance.release()
 
-	t.Run("a read that fails runs the update anyway", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			calls := run(t, func(context.Context) (time.Time, error) {
-				return time.Time{}, errors.New("rpc down")
-			}, interval+time.Minute)
-			if !slices.Equal(calls, []time.Duration{interval}) {
-				t.Fatalf("update ran at %v, want at the interval despite the failed read", calls)
-			}
+		var ok bool
+		out := captureLog(func() {
+			_, ok = m.enterMaintenance(ctx, workerPeriodicUpdate, "periodic update", func(context.Context) time.Duration {
+				cancel()
+				return time.Hour
+			})
 		})
-	})
-
-	// A client deployed before the snapshot getter existed reports no time at all.
-	t.Run("an unknown time runs the update anyway", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			calls := run(t, func(context.Context) (time.Time, error) { return time.Time{}, nil }, interval+time.Minute)
-			if !slices.Equal(calls, []time.Duration{interval}) {
-				t.Fatalf("update ran at %v, want at the interval", calls)
-			}
-		})
-	})
-
-	// Another relayer on the same client rotated two hours in: this one is owed
-	// one interval after that, not at its own timer and not a full interval after
-	// its own timer either.
-	t.Run("a rotation by someone else moves the next one", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			start := time.Now()
-			rotatedAt := start.Add(2 * time.Hour)
-			calls := run(t, func(context.Context) (time.Time, error) {
-				if time.Now().Before(rotatedAt) {
-					return start, nil
-				}
-				return rotatedAt, nil
-			}, 2*time.Hour+interval+time.Minute)
-			if !slices.Equal(calls, []time.Duration{2*time.Hour + interval}) {
-				t.Fatalf("update ran at %v, want once, one interval after the other relayer's rotation", calls)
-			}
-		})
-	})
-
-	// A snapshot timestamped ahead of this host's clock must not push the next
-	// rotation further away than one interval.
-	t.Run("a time in the future waits one interval at most", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			start := time.Now()
-			calls := run(t, func(context.Context) (time.Time, error) {
-				if time.Since(start) < 2*interval {
-					return time.Now().Add(24 * time.Hour), nil
-				}
-				return start, nil
-			}, 2*interval+time.Minute)
-			if !slices.Equal(calls, []time.Duration{2 * interval}) {
-				t.Fatalf("update ran at %v, want it re-checked one interval later and run then", calls)
-			}
-		})
+		if ok {
+			t.Fatal("enterMaintenance went on after shutdown")
+		}
+		if strings.Contains(out, "waiting up to") {
+			t.Fatalf("a scheduler that is shutting down said it waits:\n%s", out)
+		}
 	})
 }
 
@@ -474,7 +542,8 @@ func TestMaintenance_AStuckUpdateDoesNotStarveTheOtherScheduler(t *testing.T) {
 }
 
 // How long a scheduler waits at the gate is half of the trust the client has
-// left, and a fixed bound when there is no expiry to take half of.
+// left, capped. The periodic update reads the expiry to know it, and does not
+// wait when it cannot.
 func TestMaintenancePatience(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -482,10 +551,11 @@ func TestMaintenancePatience(t *testing.T) {
 		readErr   error
 		want      time.Duration
 	}{
-		{name: "half of the trust left", expiresIn: time.Hour, want: 30 * time.Minute},
+		{name: "half of the trust left", expiresIn: 40 * time.Minute, want: 20 * time.Minute},
+		{name: "never more than the cap", expiresIn: 10 * time.Hour, want: maintenanceWaitMax},
 		{name: "an expired client is not waited for", expiresIn: -time.Minute, want: 0},
-		{name: "no expiry reported", want: maintenanceWaitFallback},
-		{name: "the expiry read fails", expiresIn: time.Hour, readErr: errors.New("rpc down"), want: maintenanceWaitFallback},
+		{name: "a client that never expires waits the cap", want: maintenanceWaitMax},
+		{name: "an expiry that cannot be read is not waited for", expiresIn: time.Hour, readErr: errors.New("rpc down"), want: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -494,7 +564,9 @@ func TestMaintenancePatience(t *testing.T) {
 					dst.expiresAt = time.Now().Add(tc.expiresIn)
 				}
 				m := NewModule("cosmos->eth", "client-0", &mockSource{}, dst, &mockBuilder{})
-				if got := m.maintenancePatience(t.Context()); got != tc.want {
+				var got time.Duration
+				captureLog(func() { got = m.periodicPatience(t.Context()) })
+				if got != tc.want {
 					t.Fatalf("patience = %s, want %s", got, tc.want)
 				}
 			})

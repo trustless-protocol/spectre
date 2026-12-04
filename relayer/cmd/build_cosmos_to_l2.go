@@ -7,7 +7,6 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -214,12 +213,6 @@ func runCosmosToL2Engine(ctx context.Context, svc *services.Services, deps servi
 		relay.WithPendingSettlementGuard(isCosmosPendingSettled),
 		relay.WithPeriodicUpdate(periodicUpdateInterval, initialRotationDelay, func(c context.Context) error {
 			return svc.RotatePinnedSet(c, deps.Cosmos, deps.EVM, deps.IDs.CosmosOnEVM)
-		}),
-		// The expiry refresh rotates the same snapshot, and so may another
-		// relayer: ask the client before each rotation and skip one already
-		// landed (#643).
-		relay.WithPeriodicUpdateFreshness(func(c context.Context) (time.Time, error) {
-			return svc.PinnedSnapshotTime(c, deps.EVM)
 		}),
 		// The enumeration backstop. The Cosmos source lists its own outstanding
 		// sends and the acknowledgements it wrote for L2 sends; it was wired on

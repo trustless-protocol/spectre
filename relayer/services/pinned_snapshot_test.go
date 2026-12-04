@@ -54,41 +54,6 @@ func pinnedSnapshotNode(t *testing.T, snapshotHeight uint64, snapshotTime time.T
 	return node, EVMEndpoint{Client: node.Client(t), Contracts: EVMContracts{SpectreClient: pinnedSnapshotTestClient}}
 }
 
-// The periodic rotation re-reads the snapshot before each run (#643). A client
-// with no snapshot getter must read as "no time", never as an error and never
-// as a time: either would change what the caller does with a client it cannot
-// see into.
-func TestPinnedSnapshotTime(t *testing.T) {
-	ctx := context.Background()
-	snapshotTime := time.Date(2026, 8, 20, 12, 43, 56, 0, time.UTC)
-	svc := &Services{cosmosConfig: DefaultConfig()}
-
-	t.Run("reads the snapshot timestamp", func(t *testing.T) {
-		_, evm := pinnedSnapshotNode(t, 6593231, snapshotTime, 57600)
-		got, err := svc.PinnedSnapshotTime(ctx, evm)
-		if err != nil || !got.Equal(snapshotTime) {
-			t.Fatalf("got %v err=%v; want %v", got, err, snapshotTime)
-		}
-	})
-
-	t.Run("a pre-#541 client reports no time", func(t *testing.T) {
-		node, evm := pinnedSnapshotNode(t, 6593231, snapshotTime, 57600)
-		node.FailCall(errors.New("execution reverted"))
-		got, err := svc.PinnedSnapshotTime(ctx, evm)
-		if err != nil || !got.IsZero() {
-			t.Fatalf("got %v err=%v; want the zero time and no error", got, err)
-		}
-	})
-
-	t.Run("a failed read is an error", func(t *testing.T) {
-		node, evm := pinnedSnapshotNode(t, 6593231, snapshotTime, 57600)
-		node.FailCall(errors.New("header not found"))
-		if got, err := svc.PinnedSnapshotTime(ctx, evm); err == nil || !got.IsZero() {
-			t.Fatalf("got %v err=%v; want an error", got, err)
-		}
-	})
-}
-
 func TestFetchPinnedSnapshotTime(t *testing.T) {
 	ctx := context.Background()
 	snapshotTime := time.Date(2026, 8, 20, 12, 43, 56, 0, time.UTC)

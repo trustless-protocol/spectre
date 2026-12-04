@@ -120,6 +120,11 @@ func WithClientUpdateObserver(observer ClientUpdateObserver) Option {
 // A restart near the rotation deadline therefore fires promptly instead of
 // waiting a whole fresh interval — the guarantee that keeps the pinned set above
 // quorum. A negative initialDelay is treated as 0 (due now).
+//
+// The update must refresh what the expiry refresh refreshes: a rotation the
+// expiry refresh finishes counts as one, and the next periodic update is owed
+// one interval after it (#643, maintenance.go). Both rotate the SpectreClient's
+// pinned set wherever this is wired.
 func WithPeriodicUpdate(interval, initialDelay time.Duration, periodicUpdate PeriodicUpdateFunc) Option {
 	return func(m *Module) {
 		if interval <= 0 {
@@ -137,28 +142,6 @@ func WithPeriodicUpdate(interval, initialDelay time.Duration, periodicUpdate Per
 		m.periodicUpdateInterval = interval
 		m.periodicUpdateInitialDelay = initialDelay
 	}
-}
-
-// PeriodicFreshnessFunc reports when the destination client was last refreshed
-// in the way the periodic update refreshes it -- for the SpectreClient, the
-// consensus time of its pinned snapshot. A zero time means the destination
-// cannot say (a client deployed before the snapshot getter existed).
-type PeriodicFreshnessFunc func(ctx context.Context) (refreshedAt time.Time, err error)
-
-// WithPeriodicUpdateFreshness lets the periodic update re-read the client
-// before it runs, and skip a run the client no longer needs (#643).
-//
-// The periodic update keeps its own timer, armed from its own last run, and the
-// expiry refresh rotates the same snapshot on a different trigger. So does a
-// second relayer serving the same client. Without this read the timer fires on
-// a client that was rotated a minute ago and pays for a proof and a transaction
-// that change nothing; with it, the update is skipped and the timer is re-armed
-// for one interval after the rotation that did land.
-//
-// The read only ever removes a run. When it fails, or reports no time, the
-// update runs as if it had not been asked.
-func WithPeriodicUpdateFreshness(freshness PeriodicFreshnessFunc) Option {
-	return func(m *Module) { m.periodicFreshness = freshness }
 }
 
 // AckDueFunc records that a receive relay succeeded and its acknowledgement is

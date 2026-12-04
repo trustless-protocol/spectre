@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"time"
 
 	"relayer/chain"
 	"relayer/chain/cosmos"
@@ -202,12 +201,6 @@ func runAdapterEngine(ctx context.Context, svc *services.Services, deps services
 		// equivalent — the beacon client has no pinned set.
 		relay.WithPeriodicUpdate(periodicUpdateInterval, initialRotationDelay, func(c context.Context) error {
 			return svc.RotatePinnedSet(c, deps.Cosmos, deps.EVM, deps.IDs.CosmosOnEVM)
-		}),
-		// The expiry refresh rotates the same snapshot, and so may another
-		// relayer: ask the client before each rotation and skip one already
-		// landed (#643).
-		relay.WithPeriodicUpdateFreshness(func(c context.Context) (time.Time, error) {
-			return svc.PinnedSnapshotTime(c, deps.EVM)
 		}),
 	)
 

@@ -117,8 +117,11 @@ func (m *Module) refreshLoop(ctx context.Context) {
 			// (maintenance.go) -- and starts by reading the expiry AGAIN. If the
 			// periodic update was in flight, the read above saw the client it was
 			// about to refresh; and it can land between that read and the gate
-			// even when there was no wait at all.
-			leave, ok := m.enterMaintenance(ctx, workerRefresh, "refresh")
+			// even when there was no wait at all. The wait is sized by the expiry
+			// just read.
+			dueExpiry := expiresAt
+			leave, ok := m.enterMaintenance(ctx, workerRefresh, "refresh",
+				func(context.Context) time.Duration { return maintenancePatience(dueExpiry) })
 			if !ok {
 				return // shutting down
 			}
@@ -184,6 +187,7 @@ func (m *Module) refreshLoop(ctx context.Context) {
 					return
 				}
 				backoff, retryAt = 0, time.Time{}
+				m.expiryRefreshLanded()
 				log.Printf("[%s UpdateClient] refresh: advanced the client to height %d, with %s of trust left when it started",
 					m.name, latest, trustLeft)
 				m.beats.record(workerRefresh, "refreshed to "+strconv.FormatUint(latest, 10))
