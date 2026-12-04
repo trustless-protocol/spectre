@@ -76,10 +76,13 @@ const (
 	// pass found stays true until this one ends.
 	AckSeen
 	// AckAwaitingHeight: it is parked until the source height it was written at
-	// can be proven and the destination client covers it. On an Ethereum or L2
-	// source that is finality, and it outlasts the overdue threshold on an
-	// ordinary transfer.
+	// can be proven. On an Ethereum or L2 source that is finality, and it
+	// outlasts the overdue threshold on an ordinary transfer.
 	AckAwaitingHeight
+	// AckAwaitingClient: the source can prove it, and the destination client
+	// does not cover its height yet: the update the pass built stopped short,
+	// which is the shape of a stuck L2 acknowledgement.
+	AckAwaitingClient
 	// AckHeld: this relayer is holding it back. A hold is armed on its path --
 	// an inactive destination client, a source in permanent failure, the
 	// spending cap, a client update the chain keeps refusing -- or the packet

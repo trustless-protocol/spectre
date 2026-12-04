@@ -101,13 +101,20 @@ func (m *Module) noteAckPass(events []chain.Event, pass ackPass) {
 // all the same, and unnoted they would read as not observed -- after a restart,
 // with a backlog larger than one batch behind a hold, that is every
 // acknowledgement but the first batch's.
+//
+// What stalled the batch is not about its packets (relayLocked): a hold, or the
+// source frontier, the client update or the submission failing. The next batch
+// meets the same thing, so these are held or failing like the first batch's,
+// and a stage left from an earlier pass -- waiting for a height that has since
+// come -- would no longer be true. A shutdown stalls too; the flush does not
+// come here then.
 func (m *Module) noteAcksNotReached(events []chain.Event) {
 	if m.ackObserved == nil {
 		return
 	}
 	m.batchMu.Lock()
 	defer m.batchMu.Unlock()
-	stage := services.AckSeen
+	stage := services.AckRelayFailing
 	if m.pathHeld() {
 		stage = services.AckHeld
 	}

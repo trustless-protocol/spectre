@@ -338,7 +338,7 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		if e.Height > proofHeight {
 			log.Printf("[%s Relay] waiting: %s seq=%d at height %d not yet covered by the destination client (trusts %d, waiting %s); re-queued",
 				m.name, e.Type, e.Sequence, e.Height, proofHeight, m.waits.observe(e).Round(time.Second))
-			acks.set(services.AckAwaitingHeight, i)
+			acks.set(services.AckAwaitingClient, i)
 			requeue = append(requeue, i)
 			continue
 		}
@@ -484,8 +484,9 @@ func (m *Module) relayLocked(ctx context.Context, events []chain.Event, filter b
 		}
 	}
 
-	// From here every ending but a delivery is a failed attempt, or a hold that
-	// refused it (noteAckPass).
+	// From here every ending is a failed attempt, a hold that refused it
+	// (noteAckPass), a delivery, or a router pause, which leaves the stage as it
+	// was; the last two say so where they happen.
 	acks.set(services.AckRelayFailing, relayedIdx...)
 
 	// Submit the whole batch. A folded plan prepends the not-yet-on-chain client

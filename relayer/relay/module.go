@@ -825,14 +825,16 @@ func (m *Module) ackWatchLoop(ctx context.Context) {
 // the one no other line in the log is about.
 var overdueAckStages = []struct {
 	stage services.AckStage
-	what  string
+	owed  string // what the record is
+	what  string // what this relayer knows of the acknowledgement
 }{
-	{services.AckNotObserved, ", not observed by this relayer since it started"},
-	{services.AckRelayFailing, ", observed but failing to relay"},
-	{services.AckHeld, ", observed and held back by this relayer (a hold on the path, or its packet filter)"},
-	{services.AckAwaitingHeight, ", observed and waiting for a relayable source height"},
-	{services.AckSeen, ", observed and not relayed yet"},
-	{services.AckSettledNotCleared, " on record but already settled on chain (the record is still open)"},
+	{services.AckNotObserved, "owed", ", not observed by this relayer since it started"},
+	{services.AckRelayFailing, "owed", ", observed but failing to relay"},
+	{services.AckHeld, "owed", ", observed and held back by this relayer (a hold on the path, or its packet filter)"},
+	{services.AckAwaitingHeight, "owed", ", observed and waiting for a relayable source height"},
+	{services.AckAwaitingClient, "owed", ", observed and waiting for the destination client to cover its height"},
+	{services.AckSeen, "owed", ", observed and not relayed yet"},
+	{services.AckSettledNotCleared, "recorded as owed", ", already settled on chain (the record is still open)"},
 }
 
 // reportOverdueAcks writes one line per stage that has an overdue
@@ -844,21 +846,37 @@ var overdueAckStages = []struct {
 // this relayer's own waiting queue until its source height finalized -- which
 // outlasts the threshold on an ordinary transfer from an Ethereum source -- and
 // that sent an operator looking for a lost event that was not lost (#643).
+//
+// A stage with no row above is still reported, on a line that claims nothing
+// about it: a stage added later must not drop debts out of the alert.
 func (m *Module) reportOverdueAcks(overdue []services.OverdueAck) {
+	described := make([]bool, len(overdue))
 	for _, group := range overdueAckStages {
 		var names []string
-		for _, ack := range overdue {
+		for i, ack := range overdue {
 			if ack.Stage == group.stage {
 				names = append(names, ack.Name)
+				described[i] = true
 			}
 		}
-		if len(names) == 0 {
-			continue
-		}
-		log.Printf("WARN [%s Relay] %d acknowledgement(s) owed for more than %s%s: %s",
-			m.name, len(names), m.ackOverdueAfter, group.what,
-			joinCapped(len(names), func(i int) string { return names[i] }))
+		m.logOverdueAcks(names, group.owed, group.what)
 	}
+	var rest []string
+	for i, ack := range overdue {
+		if !described[i] {
+			rest = append(rest, ack.Name)
+		}
+	}
+	m.logOverdueAcks(rest, "owed", "")
+}
+
+func (m *Module) logOverdueAcks(names []string, owed, what string) {
+	if len(names) == 0 {
+		return
+	}
+	log.Printf("WARN [%s Relay] %d acknowledgement(s) %s for more than %s%s: %s",
+		m.name, len(names), owed, m.ackOverdueAfter, what,
+		joinCapped(len(names), func(i int) string { return names[i] }))
 }
 
 // allIndices returns [0, n) — every position in a batch (whole-batch re-queue).
