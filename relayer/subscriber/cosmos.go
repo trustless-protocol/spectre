@@ -477,18 +477,28 @@ func (s *Subscriber) processLiveCosmosEvent(
 			// event are still processed below.
 			ctx.Logger.Printf("WARN [SubscribeCosmos] live event at height %d is above the chain head %d; "+
 				"the recovery cursor stays at %d", height, head, *nextRecoveryStartHeight)
-		} else if from, to, ok := cosmosLiveGapRange(*nextRecoveryStartHeight, height, head); ok {
-			// When the range is empty, nothing below the event is certain to be
-			// indexed yet: the cursor stays, and the periodic pass reads those
-			// heights once they are.
+		} else if from, to, ok := cosmosScanRange(*nextRecoveryStartHeight, height); ok {
+			// The gap scan follows the periodic pass's rule, with the event's own
+			// height standing in for the chain head: it stops
+			// cosmosIndexerLagBlocks short of it. The node that answers TxSearch
+			// may not have indexed the heights above that yet, and it answers
+			// "nothing" for them.
+			//
+			// The event's height and not a head read: observedHead is the highest
+			// head any read has returned and it never goes down, so it can be above
+			// the node answering now (another node behind the same endpoint, or the
+			// one that took over after a failover).
+			//
+			// When the range is empty the cursor stays, and the periodic pass reads
+			// those heights once they are indexed.
 			if stats, err := recoverCosmosEvents(stdCtx, ctx, batchBuilder, from, to, seenEvents); err != nil {
 				ctx.Logger.Printf("WARN [SubscribeCosmos] gap recovery before live height %d failed: %v", height, err)
 			} else {
 				ctx.Logger.Printf("[SubscribeCosmos] gap recovery complete before live height %d: scanned [%d,%d] recovered=%d skipped=%d",
 					height, from, to, stats.recovered, stats.skipped)
-				// Only as far as the scan read. Moving it to the event's own
-				// height skipped the heights in between for good when the tx
-				// indexer had not written them yet (#598 item 3).
+				// Only as far as the scan read. With the cursor at the event's own
+				// height, gap recovery never read the heights in between again, and
+				// a packet there waited for the packet flush (#598 item 3).
 				*nextRecoveryStartHeight = to + 1
 				s.persistCosmosCursor(ctx, batchBuilder, *nextRecoveryStartHeight)
 			}
@@ -744,6 +754,9 @@ func (s *Subscriber) recoverCosmosGapToLatest(
 // matters is not "the arithmetic is right" but "the scan never reads up to the
 // head" -- and a helper the caller could stop calling would let that property be
 // removed without a test noticing.
+//
+// Both scans use it: the periodic pass with the head it has just read, and the
+// live path with the height of the event it is handling.
 func cosmosScanRange(cursor, latestHeight uint64) (from, to uint64, ok bool) {
 	if cursor == 0 {
 		return 0, 0, false
@@ -753,28 +766,6 @@ func cosmosScanRange(cursor, latestHeight uint64) (from, to uint64, ok bool) {
 		return 0, 0, false
 	}
 	return cursor, to, true
-}
-
-// cosmosLiveGapRange is the range the live path scans before it handles an event
-// at liveHeight: from the cursor up to the block before the event, and never
-// past the height cosmosScanRange allows for this head. ok is false when that
-// leaves nothing to scan.
-//
-// The event tells us its block is committed, not that the blocks before it are
-// indexed: the tx indexer runs after commit (see cosmosIndexerLagBlocks), and
-// TxSearch answers "nothing" for a height it has not written. The live path used
-// to scan up to liveHeight-1 and then set the cursor to liveHeight, so a packet
-// it had missed in one of those newest blocks was never read by anyone.
-func cosmosLiveGapRange(cursor, liveHeight, head uint64) (from, to uint64, ok bool) {
-	from, to, ok = cosmosScanRange(cursor, head)
-	if !ok || liveHeight == 0 {
-		return 0, 0, false
-	}
-	to = min(to, liveHeight-1)
-	if to < from {
-		return 0, 0, false
-	}
-	return from, to, true
 }
 
 // cosmosIndexedHeight is the newest height gap recovery may scan: far enough

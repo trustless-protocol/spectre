@@ -1316,7 +1316,7 @@ func TestProcessLiveCosmosEvent(t *testing.T) {
 	// every later event re-scans the same range and the relayer spends its time
 	// re-reading history instead of relaying.
 	//
-	// The gap here is real -- heights 100 to 149 are scanned against a node that
+	// The gap here is real -- heights 100 to 148 are scanned against a node that
 	// answers -- so this exercises the success branch rather than the guard that
 	// skips an empty range.
 	t.Run("cursor advances on a successful gap recovery", func(t *testing.T) {
@@ -1324,6 +1324,8 @@ func TestProcessLiveCosmosEvent(t *testing.T) {
 			cursorBefore = uint64(100)
 			liveHeight   = int64(150)
 		)
+		// The scan stops cosmosIndexerLagBlocks short of the event (#598 item 3).
+		scanEnd := cosmosIndexedHeight(uint64(liveHeight))
 		deps, queries := emptyTxSearchCosmosDeps(t, "08-wasm-0", "eth-router-0")
 		s := NewSubscriber()
 		cursor := cursorBefore
@@ -1331,20 +1333,19 @@ func TestProcessLiveCosmosEvent(t *testing.T) {
 		s.processLiveCosmosEvent(context.Background(), deps, services.NewBatchBuilder(), &cursor,
 			map[cosmosEventKey]struct{}{}, &cosmosLiveHealth{}, liveEventAtHeight(liveHeight))
 
-		if cursor != uint64(liveHeight) {
+		if cursor != scanEnd+1 {
 			t.Fatalf("cursor = %d after a successful scan of %d-%d, want %d; a cursor that "+
 				"does not move makes every later event re-scan the same range",
-				cursor, cursorBefore, liveHeight-1, liveHeight)
+				cursor, cursorBefore, scanEnd, scanEnd+1)
 		}
 
-		// The gap ENDS one below the live height. Including the live height would
-		// re-scan the very event being processed here, enqueuing it twice -- once from
-		// the live path and once from the recovery beside it.
+		// The gap ENDS below the live height. Including the live height would
+		// re-scan the very event being processed here.
 		asked := queries.all()
 		if len(asked) == 0 {
 			t.Fatal("no tx_search was issued, so no gap was scanned")
 		}
-		wantRange := fmt.Sprintf("tx.height >= %d AND tx.height <= %d", cursorBefore, liveHeight-1)
+		wantRange := fmt.Sprintf("tx.height >= %d AND tx.height <= %d", cursorBefore, scanEnd)
 		for _, q := range asked {
 			if !strings.Contains(q, wantRange) {
 				t.Fatalf("scanned %q, want the range %q", q, wantRange)
@@ -1396,11 +1397,11 @@ func TestProcessLiveCosmosEvent(t *testing.T) {
 		}
 
 		// The same subscription still moves the cursor for an event the chain has
-		// reached.
+		// reached: to just above the height its gap scan stopped at.
 		s.processLiveCosmosEvent(context.Background(), deps, services.NewBatchBuilder(), &cursor,
 			map[cosmosEventKey]struct{}{}, health, liveEventAtHeight(150))
-		if cursor != 150 {
-			t.Fatalf("cursor = %d after an event at 150 under the head %d, want 150", cursor, emptyTxSearchHead)
+		if want := cosmosIndexedHeight(150) + 1; cursor != want {
+			t.Fatalf("cursor = %d after an event at 150 under the head %d, want %d", cursor, emptyTxSearchHead, want)
 		}
 	})
 
