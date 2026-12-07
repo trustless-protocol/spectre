@@ -355,14 +355,13 @@ contract Membership is IMembership {
             revert ProofPathTooLong(proof.path.length, MAX_PROOF_DEPTH);
         }
 
-        // ensure min/max depths (when the spec sets them)
-        if (spec.minDepth != 0) {
-            if (proof.path.length < uint256(spec.minDepth)) {
-                revert TooFewInnerOps();
-            }
-            if (proof.path.length > uint256(spec.maxDepth)) {
-                revert TooManyInnerOps();
-            }
+        // ensure min/max depths: each bound applies on its own when the spec sets it (0 = unset),
+        // as in ics23 `ExistenceProof.CheckAgainstSpec`
+        if (spec.minDepth != 0 && proof.path.length < uint256(spec.minDepth)) {
+            revert TooFewInnerOps();
+        }
+        if (spec.maxDepth != 0 && proof.path.length > uint256(spec.maxDepth)) {
+            revert TooManyInnerOps();
         }
 
         uint256 stepLength = proof.path.length;

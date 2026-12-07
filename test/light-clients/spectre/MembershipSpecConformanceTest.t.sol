@@ -141,4 +141,71 @@ contract MembershipSpecConformanceTest is Test {
         assertEq(m.exposedKeyForComparison(key, false, IMembershipMsgs.HashOp.SHA256), key);
         assertEq(m.exposedKeyForComparison(key, true, IMembershipMsgs.HashOp.SHA256), abi.encodePacked(sha256(key)));
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // MB-04: each depth bound applies on its own
+
+    function _tendermintProof(uint256 depth) internal view returns (IMembershipMsgs.ExistenceProof memory) {
+        IMembershipMsgs.ProofSpec memory spec = m.tendermintSpec();
+        IMembershipMsgs.InnerOp[] memory path = new IMembershipMsgs.InnerOp[](depth);
+        for (uint256 i = 0; i < depth; i++) {
+            path[i] = IMembershipMsgs.InnerOp({ hashOp: IMembershipMsgs.HashOp.SHA256, prefix: hex"01", suffix: "" });
+        }
+        return
+            IMembershipMsgs.ExistenceProof({ key: bytes("key"), value: bytes("value"), leaf: spec.leafOp, path: path });
+    }
+
+    function _tendermintSpec(
+        uint32 minDepth,
+        uint32 maxDepth
+    )
+        internal
+        view
+        returns (IMembershipMsgs.ProofSpec memory spec)
+    {
+        spec = m.tendermintSpec();
+        spec.minDepth = minDepth;
+        spec.maxDepth = maxDepth;
+    }
+
+    function test_depth_maxDepthAppliesWhenMinDepthIsUnset() public {
+        IMembershipMsgs.ProofSpec memory spec = _tendermintSpec(0, 2);
+        m.exposedCheckExistenceProof(_tendermintProof(0), spec);
+        m.exposedCheckExistenceProof(_tendermintProof(2), spec);
+
+        IMembershipMsgs.ExistenceProof memory tooDeep = _tendermintProof(3);
+        vm.expectRevert(Membership.TooManyInnerOps.selector);
+        m.exposedCheckExistenceProof(tooDeep, spec);
+    }
+
+    function test_depth_minDepthAppliesWhenMaxDepthIsUnset() public {
+        IMembershipMsgs.ProofSpec memory spec = _tendermintSpec(2, 0);
+        // An unset maximum is no maximum, not a maximum of zero.
+        m.exposedCheckExistenceProof(_tendermintProof(2), spec);
+        m.exposedCheckExistenceProof(_tendermintProof(5), spec);
+
+        IMembershipMsgs.ExistenceProof memory tooShallow = _tendermintProof(1);
+        vm.expectRevert(Membership.TooFewInnerOps.selector);
+        m.exposedCheckExistenceProof(tooShallow, spec);
+    }
+
+    function test_depth_bothBoundsApplyTogether() public {
+        IMembershipMsgs.ProofSpec memory spec = _tendermintSpec(2, 3);
+        m.exposedCheckExistenceProof(_tendermintProof(2), spec);
+        m.exposedCheckExistenceProof(_tendermintProof(3), spec);
+
+        IMembershipMsgs.ExistenceProof memory tooShallow = _tendermintProof(1);
+        vm.expectRevert(Membership.TooFewInnerOps.selector);
+        m.exposedCheckExistenceProof(tooShallow, spec);
+
+        IMembershipMsgs.ExistenceProof memory tooDeep = _tendermintProof(4);
+        vm.expectRevert(Membership.TooManyInnerOps.selector);
+        m.exposedCheckExistenceProof(tooDeep, spec);
+    }
+
+    function test_depth_unsetBoundsAcceptAnyDepthUnderTheHardCap() public view {
+        IMembershipMsgs.ProofSpec memory spec = _tendermintSpec(0, 0);
+        m.exposedCheckExistenceProof(_tendermintProof(0), spec);
+        m.exposedCheckExistenceProof(_tendermintProof(64), spec);
+    }
 }
