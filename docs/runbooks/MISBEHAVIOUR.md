@@ -82,7 +82,9 @@ voting powers, validator order, or trusted heights. The relayer rejects
 malformed commits, unequal heights, equal hashes, client or chain mismatches,
 trusted-validator hash mismatches, frozen clients, and headers without more
 than two-thirds pinned-set quorum. Cross-height time-monotonicity evidence is
-outside this standalone submission path.
+outside this standalone submission path: the update path covers it, and freezes
+the client on a header above the latest height that is not dated after the
+latest consensus state.
 
 ## 3. Verify permissions
 

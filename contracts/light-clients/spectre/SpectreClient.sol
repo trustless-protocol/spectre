@@ -101,6 +101,7 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
         // (see `updateApplicationState`/`updateConsensusState` below, and
         // `UpdateClient._verifyHeader` / `Misbehaviour._requireTrustedConsensus`).
         $.consensusStateHashes[cs.latestHeight.revisionHeight] = keccak256(abi.encode(consensusState_));
+        $.latestTimestamp = consensusState_.timestamp;
 
         UPDATE_CLIENT_MODULE = updateClientModule;
         MEMBERSHIP_MODULE = membershipModule;
@@ -202,6 +203,7 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
             );
             $.clientState.latestHeight = output.newHeight;
             $.consensusStateHashes[output.newHeight.revisionHeight] = keccak256(abi.encode(output.newConsensusState));
+            $.latestTimestamp = output.newConsensusState.timestamp;
             emit ClientUpdated(output.newHeight.revisionHeight);
         } else if (updateResult == ILightClientMsgs.UpdateResult.Misbehaviour) {
             $.clientState.isFrozen = true;
@@ -259,6 +261,7 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
             _setPinnedValidatorSet(msg_.newValidatorSet);
             $.clientState.latestHeight = output.newHeight;
             $.consensusStateHashes[output.newHeight.revisionHeight] = keccak256(abi.encode(output.newConsensusState));
+            $.latestTimestamp = output.newConsensusState.timestamp;
             _storePinnedValidatorSetSnapshot(output.newHeight.revisionHeight, output.newConsensusState.timestamp);
             emit ClientUpdated(output.newHeight.revisionHeight);
             emit ConsensusStateUpdated(output.newHeight.revisionHeight, newValidatorsHash);
@@ -278,8 +281,16 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
     // solhint-enable function-max-lines
 
     /// @notice Checks whether a verified header advances, no-ops, or reveals misbehaviour.
-    /// @dev Misbehaviour if the consensus state at the new height differs from the mapping,
-    ///      or the timestamp is not increasing.
+    /// @dev Misbehaviour if the consensus state at the new height differs from the stored one, or if
+    ///      a new height above the latest does not carry a later time than the latest.
+    ///
+    ///      BFT time strictly increases with height, so a header above `latestHeight` whose time is
+    ///      not after the latest consensus state's is evidence against the validators that signed it,
+    ///      as in ibc-go's 07-tendermint. The module only compares the header with the consensus
+    ///      state it was verified against, which may be older than the latest, so that comparison
+    ///      alone let such a header in. The callers accept a new height only above `latestHeight`,
+    ///      so the latest consensus state is its one stored neighbour: there is none above it.
+    ///      A new height at or below `latestHeight` is left to the callers, which revert.
     function _checkUpdateResult(
         SpectreStore.Store storage $,
         ISpectreClientMsgs.VerifyHeaderOutput memory output
@@ -290,11 +301,14 @@ contract SpectreClient is ISpectreClientErrors, ISpectreClient, ILightClient, Ac
     {
         bytes32 consensusStateHash = $.consensusStateHashes[output.newHeight.revisionHeight];
         if (consensusStateHash == bytes32(0)) {
+            if (
+                output.newHeight.revisionHeight > $.clientState.latestHeight.revisionHeight
+                    && output.newConsensusState.timestamp <= $.latestTimestamp
+            ) {
+                return ILightClientMsgs.UpdateResult.Misbehaviour;
+            }
             return ILightClientMsgs.UpdateResult.Update;
-        } else if (
-            consensusStateHash != keccak256(abi.encode(output.newConsensusState))
-                || output.trustedConsensusState.timestamp >= output.newConsensusState.timestamp
-        ) {
+        } else if (consensusStateHash != keccak256(abi.encode(output.newConsensusState))) {
             return ILightClientMsgs.UpdateResult.Misbehaviour;
         } else {
             return ILightClientMsgs.UpdateResult.NoOp;
