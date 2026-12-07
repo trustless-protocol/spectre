@@ -1,6 +1,8 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
-set -euxo pipefail
+# bash, not sh: pipefail is not POSIX, and dash (/bin/sh on Debian and Ubuntu) rejects it.
+# No -x: a trace prints the deployer key twice, where it is assigned and where forge takes it.
+set -euo pipefail
 
 # Deploys the L2-side receive infrastructure (E2ETestDeployL2) to a running local
 # rollup's exec layer and patches the relayer's cosmos_to_l2 module with the
