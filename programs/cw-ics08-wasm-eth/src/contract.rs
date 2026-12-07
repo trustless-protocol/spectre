@@ -131,7 +131,7 @@ pub fn query(
         QueryMsg::TimestampAtHeight(timestamp_at_height_msg) => {
             query::timestamp_at_height(deps, timestamp_at_height_msg)
         }
-        QueryMsg::Status(_) => query::status(deps),
+        QueryMsg::Status(_) => query::status(deps, &env),
     }
 }
 
@@ -334,7 +334,7 @@ mod tests {
         use cosmwasm_std::{
             coins,
             testing::{message_info, mock_env},
-            Binary, Storage, Timestamp,
+            Binary, Storage,
         };
         use ethereum_light_client::{
             client_state::ClientState as EthClientState,
@@ -362,7 +362,7 @@ mod tests {
                 UpdateStateMsg, UpdateStateResult, VerifyClientMessageMsg, VerifyMembershipMsg,
             },
             state::HOST_CLIENT_STATE_KEY,
-            test::helpers::mk_deps,
+            test::helpers::{block_time_after_signing, mk_deps},
             ContractError,
         };
 
@@ -417,16 +417,7 @@ mod tests {
 
             for header_bz in client_msgs {
                 let header: Header = serde_json::from_slice(&header_bz).unwrap();
-                env.block.time = Timestamp::from_seconds(
-                    header
-                        .consensus_update
-                        .attested_header
-                        .execution
-                        .as_ref()
-                        .unwrap()
-                        .timestamp
-                        + 1000,
-                );
+                env.block.time = block_time_after_signing(&deps.storage, &header);
 
                 let query_verify_client_msg =
                     QueryMsg::VerifyClientMessage(VerifyClientMessageMsg {
@@ -568,16 +559,7 @@ mod tests {
 
                 let header_manipulated = serde_json::to_vec(&header).unwrap();
 
-                env.block.time = Timestamp::from_seconds(
-                    header
-                        .consensus_update
-                        .attested_header
-                        .execution
-                        .as_ref()
-                        .unwrap()
-                        .timestamp
-                        + 1000,
-                );
+                env.block.time = block_time_after_signing(&deps.storage, &header);
 
                 let query_verify_client_msg =
                     QueryMsg::VerifyClientMessage(VerifyClientMessageMsg {
@@ -682,16 +664,7 @@ mod tests {
 
                 let header_manipulated = serde_json::to_vec(&header).unwrap();
 
-                env.block.time = Timestamp::from_seconds(
-                    header
-                        .consensus_update
-                        .attested_header
-                        .execution
-                        .as_ref()
-                        .unwrap()
-                        .timestamp
-                        + 1000,
-                );
+                env.block.time = block_time_after_signing(&deps.storage, &header);
 
                 let query_verify_client_msg =
                     QueryMsg::VerifyClientMessage(VerifyClientMessageMsg {

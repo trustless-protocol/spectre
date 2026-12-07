@@ -77,6 +77,19 @@ pub fn verify_header<V: BlsVerify>(
             genesis_slot: client_state.genesis_slot,
         })?;
 
+    // An update is only as good as the committee that signed it, and the committees this consensus
+    // state knows are on duty for its own period and the next. Past that, their keys can sign any
+    // header for a slot in those periods and nothing stands behind the signature. The misbehaviour
+    // path already refuses a committee the client has left; updates did not (#617 L-2).
+    ensure!(
+        !client_state.sync_committees_expired_at(consensus_state.slot, current_slot),
+        EthereumIBCError::TrustedConsensusStateExpired {
+            trusted_period: client_state
+                .compute_sync_committee_period_at_slot(consensus_state.slot),
+            current_period: client_state.compute_sync_committee_period_at_slot(current_slot),
+        }
+    );
+
     validate_light_client_update::<V>(
         client_state,
         &trusted_consensus_state,
@@ -465,21 +478,58 @@ mod test {
 
         let header = headers[0].clone();
 
+        // The wall clock just after the update was signed.
+        let now = client_state.compute_timestamp_at_slot(header.consensus_update.signature_slot)
+            + client_state.seconds_per_slot;
+        verify_header(&consensus_state, &client_state, now, &header, bls_verifier).unwrap();
+    }
+
+    /// The same valid header, at two wall clocks one second apart: the last second in which a
+    /// committee the trusted consensus state knows is on duty, and the first second after.
+    #[test]
+    fn verify_header_refuses_a_trusted_state_whose_committees_are_off_duty() {
+        let fixture: fixtures::StepsFixture =
+            fixtures::load("Test_ICS20TransferERC20TokenfromEthereumToCosmosAndBack");
+        let initial_state: InitialState = fixture.get_data_at_step(0);
+        let client_state = initial_state.client_state;
+        let consensus_state = initial_state.consensus_state;
+        let relayer_messages: RelayerMessages = fixture.get_data_at_step(1);
+        let (update_client_msgs, _, _, _) = relayer_messages.get_sdk_msgs();
+        let client_msg = ClientMessage::decode(
+            update_client_msgs[0]
+                .client_message
+                .clone()
+                .unwrap()
+                .value
+                .as_slice(),
+        )
+        .unwrap();
+        let header: Header = serde_json::from_slice(client_msg.data.as_slice()).unwrap();
+
+        let slots_per_period =
+            client_state.slots_per_epoch * client_state.epochs_per_sync_committee_period;
+        let trusted_period =
+            client_state.compute_sync_committee_period_at_slot(consensus_state.slot);
+        // The first slot of the period after the next one.
+        let expiry =
+            client_state.compute_timestamp_at_slot((trusted_period + 2) * slots_per_period);
+
         verify_header(
             &consensus_state,
             &client_state,
-            header
-                .consensus_update
-                .attested_header
-                .execution
-                .as_ref()
-                .unwrap()
-                .timestamp
-                + 1000,
+            expiry - 1,
             &header,
-            bls_verifier,
+            TestBlsVerifier,
         )
         .unwrap();
+
+        assert!(matches!(
+            verify_header(&consensus_state, &client_state, expiry, &header, TestBlsVerifier),
+            Err(EthereumIBCError::TrustedConsensusStateExpired {
+                trusted_period: found_trusted,
+                current_period,
+            }) if found_trusted == trusted_period && current_period == trusted_period + 2
+        ));
     }
 
     #[test]
