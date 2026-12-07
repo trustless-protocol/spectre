@@ -10,6 +10,7 @@ import (
 	"log"
 
 	"relayer/chain"
+	"relayer/services"
 )
 
 // refusedEvent is an event the packet filter turned away, with its reason.
@@ -48,6 +49,9 @@ func (m *Module) refuseEvents(events []chain.Event, where string) (refused, trac
 		}
 		refused[i] = true
 		list = append(list, refusedEvent{event: e, reason: err})
+		// An owed acknowledgement the filter refuses was still handed to this
+		// relayer: held back, not unobserved (#643).
+		m.noteAck(e.Type, e.Raw, services.AckHeld)
 		if !m.trackRefusedSend(e, err) {
 			if trackFailed == nil {
 				trackFailed = make([]bool, len(events))
