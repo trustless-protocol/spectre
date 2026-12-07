@@ -928,7 +928,9 @@ error, so the packet is re-queued rather than dropped.
 **`start` and the signing one-shot commands enforce both rules**, with one advisory lock
 per contended resource, all under `/tmp/spectre-relayer-<uid>/`. That directory must be
 yours, a real directory, not writable by group or other; they refuse otherwise and name
-the fix.
+the fix. Where `/run/user/<uid>` exists, the same locks are also taken under
+`/run/user/<uid>/spectre-relayer/`, and an untrusted `/tmp` directory is then skipped
+with a warning instead of refused.
 
 The EVM half takes one lock per nonce domain it can write: a file per
 `{chain id, address}`, named `evm-signer-<chain id>-<address>.lock`
@@ -1104,7 +1106,7 @@ profile). See the `ProofVerificationFailed()` row in the L2 [Failure modes](#fai
 | `malformed proof: commitments has 2 elements, want 4` | The prover predates the two-commitment circuit. Update spectre-prover, regenerate the artifacts, and redeploy the verifier. |
 | `would revert ... not broadcast, no gas spent` | The pre-flight `eth_call` reverts. A packet is held after the drop; `relayer status` lists it. A client update holds the path; with `ProofVerificationFailed()` (Cosmos→EVM), the prover's keys do not match the deployed verifier, or the verifier ran out of gas (raise `ETH_GAS_LIMIT`). |
 | `endpoint reported chain id X but this process signs for Y` | The EVM RPC now answers another chain. Fix the RPC; nothing is signed meanwhile. |
-| `signer lock: ... is owned by uid N` / `has mode` / `is a symlink` | Someone else created or opened `/tmp/spectre-relayer-<uid>`. Remove it (as its owner or root). |
+| `signer lock: ... is owned by uid N` / `has mode` / `is a symlink` | Someone else created or opened `/tmp/spectre-relayer-<uid>`. Remove it (as its owner or root). A refusal on hosts without `/run/user/<uid>`; a warning where it exists. |
 | `beacon api unavailable at ...:59717` | The `eth-to-cosmos` module still has the example's beacon URL. Point `eth_beacon_api_url` at this run's `ETH_BEACON_API` (from `attestor.env`). |
 | `MsgStoreCode` fails: `reference-types not enabled` | The wasm was built with a plain `cargo build`. Build through `cosmwasm/optimizer` (`just build-cw-ics08-wasm-*`); a raw release build embeds features the CosmWasm VM rejects. |
 | Optimizer fails: `rustc 1.86.0 is not supported ... requires rustc 1.90` | A dependency raised its MSRV above the optimizer image's Rust. Pin the dependency down (e.g. `cargo update -p ruint --precise 1.17.0`) or bump the optimizer image. |
