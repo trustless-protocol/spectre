@@ -16,6 +16,22 @@ contract MembershipSpecConformanceHarness is Membership {
     {
         checkExistenceProof(proof, spec);
     }
+
+    function exposedHashData(bytes memory data, IMembershipMsgs.HashOp hashOp) external pure returns (bytes32) {
+        return hashData(data, hashOp);
+    }
+
+    function exposedKeyForComparison(
+        bytes memory key,
+        bool prehash,
+        IMembershipMsgs.HashOp prehashOp
+    )
+        external
+        pure
+        returns (bytes memory)
+    {
+        return keyForComparison(key, prehash, prehashOp);
+    }
 }
 
 /// @notice Places where Membership.sol accepted a proof shape, or read a spec, differently from the
@@ -91,5 +107,38 @@ contract MembershipSpecConformanceTest is Test {
 
         vm.expectRevert(Membership.InvalidIavlPrefixHeight.selector);
         m.exposedCheckExistenceProof(proof, spec);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // MB-03: NO_HASH is not a hash
+
+    function test_hashData_revertsOnNoHash() public {
+        // 40 bytes: returning the input meant returning its first 32.
+        bytes memory preimage = abi.encodePacked(bytes32(uint256(0xA11CE)), bytes8(0x0102030405060708));
+
+        vm.expectRevert(Membership.UnsupportedHashOp.selector);
+        m.exposedHashData(preimage, IMembershipMsgs.HashOp.NO_HASH);
+    }
+
+    function test_hashData_hashesWithSha256AndKeccak256() public view {
+        bytes memory preimage = bytes("preimage");
+        assertEq(m.exposedHashData(preimage, IMembershipMsgs.HashOp.SHA256), sha256(preimage));
+        assertEq(m.exposedHashData(preimage, IMembershipMsgs.HashOp.KECCAK256), keccak256(preimage));
+    }
+
+    function test_keyForComparison_leavesTheKeyUnchangedForNoHash() public view {
+        // Longer and shorter than 32 bytes: neither is cut or padded to a word.
+        bytes memory long = abi.encodePacked(bytes32(uint256(0xA11CE)), bytes8(0x0102030405060708));
+        bytes memory short = bytes("key");
+
+        assertEq(m.exposedKeyForComparison(long, true, IMembershipMsgs.HashOp.NO_HASH), long);
+        assertEq(m.exposedKeyForComparison(short, true, IMembershipMsgs.HashOp.NO_HASH), short);
+    }
+
+    function test_keyForComparison_hashesOnlyWhenTheSpecAsksForIt() public view {
+        bytes memory key = bytes("key");
+
+        assertEq(m.exposedKeyForComparison(key, false, IMembershipMsgs.HashOp.SHA256), key);
+        assertEq(m.exposedKeyForComparison(key, true, IMembershipMsgs.HashOp.SHA256), abi.encodePacked(sha256(key)));
     }
 }

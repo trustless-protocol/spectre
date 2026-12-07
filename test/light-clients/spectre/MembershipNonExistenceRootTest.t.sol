@@ -103,8 +103,13 @@ contract MembershipNonExistenceRootTest is Test {
             key: bytes("m"), hasLeft: true, left: left, hasRight: true, right: right
         });
 
+        // Two different leaves with no inner ops share a root only if their hashes collide, so the
+        // guard is reached by making SHA-256 answer every input with one value.
+        bytes32 root = bytes32(uint256(0xABCDEF));
+        vm.mockCall(address(0x02), bytes(""), abi.encode(root));
+
         vm.expectRevert(Membership.EmptyNeighborPath.selector);
-        m.exposedVerifyNonExistenceProof(ne, _prefixRootSpec(prefix), bytes32(uint256(0xABCDEF)), bytes("m"));
+        m.exposedVerifyNonExistenceProof(ne, _prefixRootSpec(prefix), root, bytes("m"));
     }
 
     function _oneSided(IMembershipMsgs.ExistenceProof memory e)
@@ -130,7 +135,7 @@ contract MembershipNonExistenceRootTest is Test {
             key: key,
             value: value,
             leaf: IMembershipMsgs.LeafOp({
-                hashOp: IMembershipMsgs.HashOp.NO_HASH,
+                hashOp: IMembershipMsgs.HashOp.SHA256,
                 prehashKey: IMembershipMsgs.HashOp.NO_HASH,
                 prehashValue: IMembershipMsgs.HashOp.NO_HASH,
                 prefix: prefix
@@ -148,7 +153,7 @@ contract MembershipNonExistenceRootTest is Test {
             specType: IMembershipMsgs.SpecType.TENDERMINT,
             hasLeafSpec: true,
             leafOp: IMembershipMsgs.LeafOp({
-                hashOp: IMembershipMsgs.HashOp.NO_HASH,
+                hashOp: IMembershipMsgs.HashOp.SHA256,
                 prehashKey: IMembershipMsgs.HashOp.NO_HASH,
                 prehashValue: IMembershipMsgs.HashOp.NO_HASH,
                 prefix: prefix
@@ -160,7 +165,7 @@ contract MembershipNonExistenceRootTest is Test {
                 minPrefixLength: 0,
                 maxPrefixLength: 32,
                 emptyChild: "",
-                hashOp: IMembershipMsgs.HashOp.NO_HASH
+                hashOp: IMembershipMsgs.HashOp.SHA256
             }),
             minDepth: 0,
             maxDepth: 0,

@@ -918,10 +918,12 @@ contract Membership is IMembership {
         return result;
     }
 
+    /// @dev NO_HASH is not a hash and reverts here, as in ics23 `doHash`. Returning the input would
+    ///      make the first 32 bytes of a preimage pass for a node hash under a spec that named
+    ///      NO_HASH as its leaf or inner hash. The callers for which NO_HASH means "leave the bytes
+    ///      as they are" (`prepareLeafData`, `keyForComparison`) handle it before calling this.
     function hashData(bytes memory data, IMembershipMsgs.HashOp hashOp) internal pure returns (bytes32) {
-        if (hashOp == IMembershipMsgs.HashOp.NO_HASH) {
-            return bytesToBytes32(data);
-        } else if (hashOp == IMembershipMsgs.HashOp.SHA256) {
+        if (hashOp == IMembershipMsgs.HashOp.SHA256) {
             return sha256(data);
         } else if (hashOp == IMembershipMsgs.HashOp.KECCAK256) {
             return keccak256(data);
@@ -939,7 +941,8 @@ contract Membership is IMembership {
         pure
         returns (bytes memory)
     {
-        if (prehash) {
+        // ics23 `doHashOrNoop`: with NO_HASH the key is compared as it is.
+        if (prehash && prehashOp != IMembershipMsgs.HashOp.NO_HASH) {
             return bytes32ToBytes(hashData(key, prehashOp));
         } else {
             return key;
