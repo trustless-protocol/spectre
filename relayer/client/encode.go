@@ -302,19 +302,14 @@ func ParseCommitmentProof(proof *ics23.CommitmentProof) (*spectreContract.IMembe
 		if p.Exist == nil {
 			return nil, fmt.Errorf("existence proof is empty")
 		}
-		parsedProof = &spectreContract.IMembershipMsgsCommitmentProof{
-			ProofType: ProofType_EXIST,
-			ExistenceProof: spectreContract.IMembershipMsgsExistenceProof{
-				Key:   p.Exist.Key,
-				Value: p.Exist.Value,
-				Leaf:  ParseLeafOp(p.Exist.Leaf),
-				Path:  []spectreContract.IMembershipMsgsInnerOp{},
-			},
-			NonExistenceProof: spectreContract.IMembershipMsgsNonExistenceProof{},
+		existence, err := parseExistenceProof(p.Exist)
+		if err != nil {
+			return nil, err
 		}
-
-		for _, innerOp := range p.Exist.Path {
-			parsedProof.ExistenceProof.Path = append(parsedProof.ExistenceProof.Path, ParseInnerOp(innerOp))
+		parsedProof = &spectreContract.IMembershipMsgsCommitmentProof{
+			ProofType:         ProofType_EXIST,
+			ExistenceProof:    existence,
+			NonExistenceProof: spectreContract.IMembershipMsgsNonExistenceProof{},
 		}
 	case *ics23.CommitmentProof_Nonexist:
 		if p.Nonexist == nil {
@@ -335,29 +330,20 @@ func ParseCommitmentProof(proof *ics23.CommitmentProof) (*spectreContract.IMembe
 			},
 		}
 
+		var err error
 		if p.Nonexist.Left != nil {
 			parsedProof.NonExistenceProof.HasLeft = true
-			parsedProof.NonExistenceProof.Left = spectreContract.IMembershipMsgsExistenceProof{
-				Key:   p.Nonexist.Left.Key,
-				Value: p.Nonexist.Left.Value,
-				Leaf:  ParseLeafOp(p.Nonexist.Left.Leaf),
-				Path:  []spectreContract.IMembershipMsgsInnerOp{},
-			}
-			for _, innerOp := range p.Nonexist.Left.Path {
-				parsedProof.NonExistenceProof.Left.Path = append(parsedProof.NonExistenceProof.Left.Path, ParseInnerOp(innerOp))
+			parsedProof.NonExistenceProof.Left, err = parseExistenceProof(p.Nonexist.Left)
+			if err != nil {
+				return nil, err
 			}
 		}
 
 		if p.Nonexist.Right != nil {
 			parsedProof.NonExistenceProof.HasRight = true
-			parsedProof.NonExistenceProof.Right = spectreContract.IMembershipMsgsExistenceProof{
-				Key:   p.Nonexist.Right.Key,
-				Value: p.Nonexist.Right.Value,
-				Leaf:  ParseLeafOp(p.Nonexist.Right.Leaf),
-				Path:  []spectreContract.IMembershipMsgsInnerOp{},
-			}
-			for _, innerOp := range p.Nonexist.Right.Path {
-				parsedProof.NonExistenceProof.Right.Path = append(parsedProof.NonExistenceProof.Right.Path, ParseInnerOp(innerOp))
+			parsedProof.NonExistenceProof.Right, err = parseExistenceProof(p.Nonexist.Right)
+			if err != nil {
+				return nil, err
 			}
 		}
 
@@ -367,19 +353,14 @@ func ParseCommitmentProof(proof *ics23.CommitmentProof) (*spectreContract.IMembe
 		}
 
 		if e := p.Batch.GetEntries()[0].GetExist(); e != nil {
-			parsedProof = &spectreContract.IMembershipMsgsCommitmentProof{
-				ProofType: ProofType_EXIST,
-				ExistenceProof: spectreContract.IMembershipMsgsExistenceProof{
-					Key:   e.Key,
-					Value: e.Value,
-					Leaf:  ParseLeafOp(e.Leaf),
-					Path:  []spectreContract.IMembershipMsgsInnerOp{},
-				},
-				NonExistenceProof: spectreContract.IMembershipMsgsNonExistenceProof{},
+			existence, err := parseExistenceProof(e)
+			if err != nil {
+				return nil, err
 			}
-
-			for _, innerOp := range e.Path {
-				parsedProof.ExistenceProof.Path = append(parsedProof.ExistenceProof.Path, ParseInnerOp(innerOp))
+			parsedProof = &spectreContract.IMembershipMsgsCommitmentProof{
+				ProofType:         ProofType_EXIST,
+				ExistenceProof:    existence,
+				NonExistenceProof: spectreContract.IMembershipMsgsNonExistenceProof{},
 			}
 		}
 
@@ -396,29 +377,20 @@ func ParseCommitmentProof(proof *ics23.CommitmentProof) (*spectreContract.IMembe
 				},
 			}
 
+			var err error
 			if n.Left != nil {
 				parsedProof.NonExistenceProof.HasLeft = true
-				parsedProof.NonExistenceProof.Left = spectreContract.IMembershipMsgsExistenceProof{
-					Key:   n.Left.Key,
-					Value: n.Left.Value,
-					Leaf:  ParseLeafOp(n.Left.Leaf),
-					Path:  []spectreContract.IMembershipMsgsInnerOp{},
-				}
-				for _, innerOp := range n.Left.Path {
-					parsedProof.NonExistenceProof.Left.Path = append(parsedProof.NonExistenceProof.Left.Path, ParseInnerOp(innerOp))
+				parsedProof.NonExistenceProof.Left, err = parseExistenceProof(n.Left)
+				if err != nil {
+					return nil, err
 				}
 			}
 
 			if n.Right != nil {
 				parsedProof.NonExistenceProof.HasRight = true
-				parsedProof.NonExistenceProof.Right = spectreContract.IMembershipMsgsExistenceProof{
-					Key:   n.Right.Key,
-					Value: n.Right.Value,
-					Leaf:  ParseLeafOp(n.Right.Leaf),
-					Path:  []spectreContract.IMembershipMsgsInnerOp{},
-				}
-				for _, innerOp := range n.Right.Path {
-					parsedProof.NonExistenceProof.Right.Path = append(parsedProof.NonExistenceProof.Right.Path, ParseInnerOp(innerOp))
+				parsedProof.NonExistenceProof.Right, err = parseExistenceProof(n.Right)
+				if err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -484,29 +456,97 @@ func validateCompressedProof(comp *ics23.CompressedBatchProof) error {
 	return nil
 }
 
-func ParseLeafOp(leafOp *ics23.LeafOp) spectreContract.IMembershipMsgsLeafOp {
-	if leafOp == nil {
-		return spectreContract.IMembershipMsgsLeafOp{}
-	}
+// The members of the contract's IMembershipMsgs.HashOp, in its order.
+// TestMembershipHashOpsMatchTheContract reads the enum from the Solidity source.
+const (
+	membershipHashOpNoHash    uint8 = 0
+	membershipHashOpSHA256    uint8 = 1
+	membershipHashOpKeccak256 uint8 = 2
+)
 
-	return spectreContract.IMembershipMsgsLeafOp{
-		HashOp:       uint8(leafOp.Hash),
-		PrehashKey:   uint8(leafOp.PrehashKey),
-		PrehashValue: uint8(leafOp.PrehashValue),
-		Prefix:       leafOp.Prefix,
+// membershipHashOp translates an ics23 hash op into the contract's HashOp.
+//
+// The two enums do not share their numbers: ics23 has SHA512 at 2 and KECCAK256 at
+// 3, the contract has KECCAK256 at 2 and nothing after it. A plain conversion sent
+// an ics23 SHA512 as the contract's KECCAK256 and an ics23 KECCAK256 as a value the
+// contract has no member for, and the proof then failed on-chain with nothing at
+// the relayer saying why (#599 MB-05). A hash op the contract does not implement is
+// refused here instead.
+func membershipHashOp(op ics23.HashOp) (uint8, error) {
+	switch op {
+	case ics23.HashOp_NO_HASH:
+		return membershipHashOpNoHash, nil
+	case ics23.HashOp_SHA256:
+		return membershipHashOpSHA256, nil
+	case ics23.HashOp_KECCAK256:
+		return membershipHashOpKeccak256, nil
+	default:
+		return 0, fmt.Errorf("ics23 hash op %s (%d) is not one the Membership contract implements", op, int32(op))
 	}
 }
 
-func ParseInnerOp(innerOp *ics23.InnerOp) spectreContract.IMembershipMsgsInnerOp {
-	if innerOp == nil {
-		return spectreContract.IMembershipMsgsInnerOp{}
+// parseExistenceProof converts one ics23 existence proof, with its leaf op and
+// every inner op of its path.
+func parseExistenceProof(exist *ics23.ExistenceProof) (spectreContract.IMembershipMsgsExistenceProof, error) {
+	leaf, err := ParseLeafOp(exist.Leaf)
+	if err != nil {
+		return spectreContract.IMembershipMsgsExistenceProof{}, err
+	}
+	parsed := spectreContract.IMembershipMsgsExistenceProof{
+		Key:   exist.Key,
+		Value: exist.Value,
+		Leaf:  leaf,
+		Path:  []spectreContract.IMembershipMsgsInnerOp{},
+	}
+	for i, innerOp := range exist.Path {
+		inner, err := ParseInnerOp(innerOp)
+		if err != nil {
+			return spectreContract.IMembershipMsgsExistenceProof{}, fmt.Errorf("inner op %d: %w", i, err)
+		}
+		parsed.Path = append(parsed.Path, inner)
+	}
+	return parsed, nil
+}
+
+func ParseLeafOp(leafOp *ics23.LeafOp) (spectreContract.IMembershipMsgsLeafOp, error) {
+	if leafOp == nil {
+		return spectreContract.IMembershipMsgsLeafOp{}, nil
 	}
 
+	hashOp, err := membershipHashOp(leafOp.Hash)
+	if err != nil {
+		return spectreContract.IMembershipMsgsLeafOp{}, fmt.Errorf("leaf op hash: %w", err)
+	}
+	prehashKey, err := membershipHashOp(leafOp.PrehashKey)
+	if err != nil {
+		return spectreContract.IMembershipMsgsLeafOp{}, fmt.Errorf("leaf op key prehash: %w", err)
+	}
+	prehashValue, err := membershipHashOp(leafOp.PrehashValue)
+	if err != nil {
+		return spectreContract.IMembershipMsgsLeafOp{}, fmt.Errorf("leaf op value prehash: %w", err)
+	}
+	return spectreContract.IMembershipMsgsLeafOp{
+		HashOp:       hashOp,
+		PrehashKey:   prehashKey,
+		PrehashValue: prehashValue,
+		Prefix:       leafOp.Prefix,
+	}, nil
+}
+
+func ParseInnerOp(innerOp *ics23.InnerOp) (spectreContract.IMembershipMsgsInnerOp, error) {
+	if innerOp == nil {
+		return spectreContract.IMembershipMsgsInnerOp{}, nil
+	}
+
+	hashOp, err := membershipHashOp(innerOp.Hash)
+	if err != nil {
+		return spectreContract.IMembershipMsgsInnerOp{}, fmt.Errorf("inner op hash: %w", err)
+	}
 	return spectreContract.IMembershipMsgsInnerOp{
-		HashOp: uint8(innerOp.Hash),
+		HashOp: hashOp,
 		Prefix: innerOp.Prefix,
 		Suffix: innerOp.Suffix,
-	}
+	}, nil
 }
 
 func EncodeClientState(clientState ClientState) ([]byte, error) {
