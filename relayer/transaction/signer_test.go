@@ -2,6 +2,7 @@ package transaction
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"encoding/hex"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
+	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -303,6 +306,156 @@ func TestSendPath_UsesASignerThatNeverReleasesItsKey(t *testing.T) {
 		}
 		if sent := f.node.sentTransactions(); len(sent) != 0 {
 			t.Fatalf("sent %d transaction(s) signed by the wrong account", len(sent))
+		}
+	})
+}
+
+// remoteStyleCosmosSigner is the Cosmos counterpart: it answers for one public
+// key, and the signature is decided by the other end.
+type remoteStyleCosmosSigner struct {
+	pubKey cryptotypes.PubKey
+	sign   func(signBytes []byte) ([]byte, error)
+}
+
+func (s remoteStyleCosmosSigner) PubKey() cryptotypes.PubKey { return s.pubKey }
+
+func (s remoteStyleCosmosSigner) Sign(signBytes []byte) ([]byte, error) { return s.sign(signBytes) }
+
+// signerSource hands out whatever it holds, with no error: what a source that
+// was never configured does.
+type signerSource struct {
+	eth    EthSigner
+	cosmos CosmosSigner
+}
+
+func (s signerSource) Eth() (EthSigner, error)       { return s.eth, nil }
+func (s signerSource) Cosmos() (CosmosSigner, error) { return s.cosmos, nil }
+
+func testCosmosKeys(t *testing.T) (key, otherKey *secp256k1.PrivKey) {
+	t.Helper()
+	keyBytes, err := hex.DecodeString(testCosmosPrivKeyHex)
+	if err != nil {
+		t.Fatalf("decode key: %v", err)
+	}
+	return &secp256k1.PrivKey{Key: keyBytes}, secp256k1.GenPrivKey()
+}
+
+// The Cosmos mirror of signEthTx: a signature is checked under the signer's own
+// public key before a transaction is built around it.
+func TestSignCosmos_ChecksTheSignatureUnderTheSignersOwnKey(t *testing.T) {
+	key, otherKey := testCosmosKeys(t)
+	signBytes := []byte("sign bytes of one transaction")
+	failure := errors.New("kms unavailable")
+
+	t.Run("a correct signature passes unchanged", func(t *testing.T) {
+		got, err := signCosmos(remoteStyleCosmosSigner{pubKey: key.PubKey(), sign: key.Sign}, signBytes)
+		if err != nil {
+			t.Fatalf("signCosmos: %v", err)
+		}
+		want, err := key.Sign(signBytes)
+		if err != nil {
+			t.Fatalf("key.Sign: %v", err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatal("the signature was changed on its way through")
+		}
+	})
+
+	for name, sign := range map[string]func([]byte) ([]byte, error){
+		"signed by another key": otherKey.Sign,
+		"over other bytes":      func([]byte) ([]byte, error) { return key.Sign([]byte("another transaction")) },
+		"not a signature":       func([]byte) ([]byte, error) { return []byte{0x01, 0x02}, nil },
+		"nothing":               func([]byte) ([]byte, error) { return nil, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			signature, err := signCosmos(remoteStyleCosmosSigner{pubKey: key.PubKey(), sign: sign}, signBytes)
+			if err == nil || !strings.Contains(err.Error(), "does not verify under its own public key") {
+				t.Fatalf("err = %v, want the verification failure", err)
+			}
+			if signature != nil {
+				t.Fatal("a refused signature was returned")
+			}
+		})
+	}
+
+	t.Run("the signer's own error is kept", func(t *testing.T) {
+		signer := remoteStyleCosmosSigner{pubKey: key.PubKey(), sign: func([]byte) ([]byte, error) { return nil, failure }}
+		if _, err := signCosmos(signer, signBytes); !errors.Is(err, failure) {
+			t.Fatalf("err = %v, want the signer's own", err)
+		}
+	})
+}
+
+// A source that returns no signer and no error is an error at the seam, not a nil
+// pointer at the first send.
+func TestHandler_RefusesASignerSourceThatReturnsNoSigner(t *testing.T) {
+	key, _ := testCosmosKeys(t)
+	t.Setenv("ETH_PRIVATE_KEY", "")
+	t.Setenv("COSMOS_PRIVATE_KEY", "")
+
+	h := &Handler{}
+	h.SetSigner(signerSource{})
+	if _, err := h.EthSignerAddress(); err == nil || !strings.Contains(err.Error(), "returned no ETH signer") {
+		t.Errorf("EthSignerAddress: err = %v, want the missing signer", err)
+	}
+	if _, err := h.CosmosSignerAddress(); err == nil || !strings.Contains(err.Error(), "returned no Cosmos signer") {
+		t.Errorf("CosmosSignerAddress: err = %v, want the missing signer", err)
+	}
+	if err := h.ValidateKeys(); err == nil {
+		t.Error("ValidateKeys accepted a source with no signers")
+	}
+
+	noPubKey := &Handler{}
+	noPubKey.SetSigner(signerSource{cosmos: remoteStyleCosmosSigner{sign: key.Sign}})
+	if _, err := noPubKey.CosmosSignerAddress(); err == nil || !strings.Contains(err.Error(), "has no public key") {
+		t.Errorf("CosmosSignerAddress: err = %v, want the missing public key", err)
+	}
+}
+
+// The Cosmos send path works with a signer that has no key to give, and
+// broadcasts nothing when that signer answers with another key's signature.
+func TestCosmosSendPath_UsesASignerThatNeverReleasesItsKey(t *testing.T) {
+	send := func(t *testing.T, signer CosmosSigner, mock *cosmosOOGRPC) (uint64, int, error) {
+		t.Helper()
+		h := &Handler{}
+		h.SetSigner(signerSource{cosmos: signer})
+		return h.sendCosmosTxBatchWithSplitting(
+			context.Background(), newCosmosOOGEndpoint(t, mock), []sdk.Msg{cosmosOOGTestMessage()}, 7, 10, true)
+	}
+
+	t.Run("signs and broadcasts", func(t *testing.T) {
+		configureCosmosOOGTest(t)
+		setCosmosCaps(t, 0, 0)
+		t.Setenv("COSMOS_PRIVATE_KEY", "") // nothing for the env source to read
+		key, _ := testCosmosKeys(t)
+		mock := &cosmosOOGRPC{t: t}
+
+		nextSequence, succeeded, err := send(t, remoteStyleCosmosSigner{pubKey: key.PubKey(), sign: key.Sign}, mock)
+		if err != nil {
+			t.Fatalf("send: %v", err)
+		}
+		if mock.broadcasts != 1 || succeeded != 1 || nextSequence != 11 {
+			t.Fatalf("broadcasts:%d succeeded:%d sequence:%d, want 1, 1, 11", mock.broadcasts, succeeded, nextSequence)
+		}
+	})
+
+	t.Run("a signature from another key is not broadcast", func(t *testing.T) {
+		configureCosmosOOGTest(t)
+		setCosmosCaps(t, 0, 0)
+		t.Setenv("COSMOS_PRIVATE_KEY", "")
+		key, otherKey := testCosmosKeys(t)
+		mock := &cosmosOOGRPC{t: t}
+
+		nextSequence, succeeded, err := send(t, remoteStyleCosmosSigner{pubKey: key.PubKey(), sign: otherKey.Sign}, mock)
+		if err == nil || !strings.Contains(err.Error(), "does not verify under its own public key") {
+			t.Fatalf("err = %v, want the verification failure", err)
+		}
+		if mock.broadcasts != 0 {
+			t.Fatalf("broadcast %d transaction(s) with a signature that does not verify", mock.broadcasts)
+		}
+		// The sequence did not move: nothing was sent.
+		if nextSequence != 10 || succeeded != 0 {
+			t.Fatalf("result = sequence:%d succeeded:%d, want 10:0", nextSequence, succeeded)
 		}
 	})
 }

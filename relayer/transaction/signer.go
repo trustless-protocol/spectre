@@ -3,6 +3,7 @@ package transaction
 import (
 	"crypto/ecdsa"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -33,9 +34,13 @@ type EthSigner interface {
 // CosmosSigner signs for one Cosmos account, under the same rule.
 type CosmosSigner interface {
 	// PubKey is the account's public key: the signer address and the signer info
-	// of every transaction derive from it.
+	// of every transaction derive from it. It must not change over the life of
+	// the process.
 	PubKey() cryptotypes.PubKey
-	// Sign returns the signature over the sign bytes of one transaction.
+	// Sign returns the signature over the sign bytes of one transaction, in the
+	// form PubKey verifies. It is given the sign bytes themselves, not a digest:
+	// for a secp256k1 key that is the 64-byte R || S over their SHA-256, as
+	// secp256k1.PrivKey.Sign returns it.
 	Sign(signBytes []byte) ([]byte, error)
 }
 
@@ -130,6 +135,50 @@ func (s *envSigner) Cosmos() (CosmosSigner, error) {
 		s.cosmosSigner = NewCosmosKeySigner(keyBytes)
 	})
 	return s.cosmosSigner, s.cosmosErr
+}
+
+// ethSigner and cosmosSigner are what every send path asks the installed Signer
+// through. A source that returns no signer and no error is refused here, instead
+// of the process stopping on a nil pointer at the first send.
+func (h *Handler) ethSigner() (EthSigner, error) {
+	signer, err := h.keySigner().Eth()
+	if err != nil {
+		return nil, err
+	}
+	if signer == nil {
+		return nil, errors.New("the signer source returned no ETH signer")
+	}
+	return signer, nil
+}
+
+func (h *Handler) cosmosSigner() (CosmosSigner, error) {
+	signer, err := h.keySigner().Cosmos()
+	if err != nil {
+		return nil, err
+	}
+	if signer == nil {
+		return nil, errors.New("the signer source returned no Cosmos signer")
+	}
+	if signer.PubKey() == nil {
+		return nil, errors.New("the Cosmos signer has no public key")
+	}
+	return signer, nil
+}
+
+// signCosmos has signer sign the sign bytes of one transaction and checks the
+// signature under the signer's own public key before the transaction is built
+// around it: the Cosmos mirror of signEthTx. A key held in this process cannot
+// fail the check. A remote signer that answers for another key would otherwise be
+// found out by the chain, as a signature failure with no hint of which key signed.
+func signCosmos(signer CosmosSigner, signBytes []byte) ([]byte, error) {
+	signature, err := signer.Sign(signBytes)
+	if err != nil {
+		return nil, err
+	}
+	if !signer.PubKey().VerifySignature(signBytes, signature) {
+		return nil, errors.New("the Cosmos signer returned a signature that does not verify under its own public key")
+	}
+	return signature, nil
 }
 
 // signEthTx has signer sign tx for chainID and checks the result before anything

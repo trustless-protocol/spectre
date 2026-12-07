@@ -51,7 +51,7 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 	// passes its own: the ETH beacon client passes the ETH-side router client id, an
 	// L2 bootstrap passes the L2-side client id. An empty value skips registration.
 
-	cosmosSigner, err := h.keySigner().Cosmos()
+	cosmosSigner, err := h.cosmosSigner()
 	if err != nil {
 		return "", fmt.Errorf("failed to decode private key: %w", err)
 	}
@@ -178,7 +178,7 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 	}
 
 	// Sign the bytes
-	sigRaw, err := cosmosSigner.Sign(signBytes)
+	sigRaw, err := signCosmos(cosmosSigner, signBytes)
 	if err != nil {
 		return "", fmt.Errorf("failed to sign transaction: %w", err)
 	}
@@ -305,7 +305,7 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 		return "", fmt.Errorf("failed to get sign bytes for register counterparty: %w", err)
 	}
 
-	sigRaw2, err := cosmosSigner.Sign(signBytes2)
+	sigRaw2, err := signCosmos(cosmosSigner, signBytes2)
 	if err != nil {
 		return "", fmt.Errorf("failed to sign register counterparty tx: %w", err)
 	}
@@ -491,7 +491,7 @@ func cosmosSignerBech32(pubKey cryptotypes.PubKey) (string, error) {
 // CosmosSignerAddress returns the bech32 address derived from COSMOS_PRIVATE_KEY.
 // Used to populate the Signer field in Cosmos messages before batching them.
 func (h *Handler) CosmosSignerAddress() (string, error) {
-	cosmosSigner, err := h.keySigner().Cosmos()
+	cosmosSigner, err := h.cosmosSigner()
 	if err != nil {
 		return "", fmt.Errorf("failed to decode COSMOS_PRIVATE_KEY: %w", err)
 	}
@@ -727,7 +727,7 @@ func (h *Handler) simulateMsgs(stdCtx context.Context, svcCtx services.CosmosEnd
 	txConfig := authtx.NewTxConfig(cdc, authtx.DefaultSignModes)
 
 	// Get key details to construct the empty signature through the signer seam.
-	cosmosSigner, err := h.keySigner().Cosmos()
+	cosmosSigner, err := h.cosmosSigner()
 	if err != nil {
 		return 0, fmt.Errorf("failed to decode private key: %w", err)
 	}
@@ -998,7 +998,7 @@ func (h *Handler) sendCosmosTxBatchAtHeadroom(stdCtx context.Context, svcCtx ser
 	}
 
 	// Build, sign, and broadcast through the signer seam.
-	cosmosSigner, err := h.keySigner().Cosmos()
+	cosmosSigner, err := h.cosmosSigner()
 	if err != nil {
 		return sequence, 0, fmt.Errorf("failed to decode private key: %w", err)
 	}
@@ -1058,7 +1058,7 @@ func (h *Handler) sendCosmosTxBatchAtHeadroom(stdCtx context.Context, svcCtx ser
 		return sequence, 0, fmt.Errorf("failed to get sign bytes: %w", err)
 	}
 
-	sigRaw, err := cosmosSigner.Sign(signBytes)
+	sigRaw, err := signCosmos(cosmosSigner, signBytes)
 	if err != nil {
 		return sequence, 0, fmt.Errorf("failed to sign transaction: %w", err)
 	}
@@ -1247,7 +1247,7 @@ func (h *Handler) sendCosmosTxBatch(stdCtx context.Context, svcCtx services.Cosm
 		benchStart = time.Now()
 	}
 
-	cosmosSigner, err := h.keySigner().Cosmos()
+	cosmosSigner, err := h.cosmosSigner()
 	if err != nil {
 		return fmt.Errorf("failed to decode private key: %w", err)
 	}

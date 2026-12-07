@@ -188,7 +188,7 @@ func (h *Handler) ValidateKeys() error {
 // caller that needs to identify the EVM nonce domain before sending must derive
 // exactly the same address SendEthTx will use, through the same signer seam.
 func (h *Handler) EthSignerAddress() (common.Address, error) {
-	signer, err := h.keySigner().Eth()
+	signer, err := h.ethSigner()
 	if err != nil {
 		return common.Address{}, fmt.Errorf("failed to restore ETH private key: %w", err)
 	}
@@ -602,7 +602,7 @@ func (h *Handler) CreateCosmosClientContract(stdCtx context.Context, endpoint se
 	if err != nil {
 		return common.Address{}, fmt.Errorf("[CreateCosmosClient] %w", err)
 	}
-	ethSigner, err := h.keySigner().Eth()
+	ethSigner, err := h.ethSigner()
 	if err != nil {
 		return common.Address{}, fmt.Errorf("failed to restore private key: %w", err)
 	}
@@ -683,7 +683,7 @@ func (h *Handler) SendEthTx(stdCtx context.Context, endpoint services.EVMEndpoin
 	if cosmosClientID == "" {
 		return fmt.Errorf("[SendEthTx] cosmos router client id is not configured")
 	}
-	ethSigner, err := h.keySigner().Eth()
+	ethSigner, err := h.ethSigner()
 	if err != nil {
 		return fmt.Errorf("failed to restore private key: %w", err)
 	}
@@ -998,7 +998,7 @@ func (h *Handler) SendEthTxBatch(stdCtx context.Context, endpoint services.EVMEn
 
 	labelStr := strings.Join(labels, ",")
 
-	ethSigner, err := h.keySigner().Eth()
+	ethSigner, err := h.ethSigner()
 	if err != nil {
 		return fmt.Errorf("[SendEthTx] failed to restore private key: %w", err)
 	}
