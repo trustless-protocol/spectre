@@ -98,7 +98,7 @@ func TestCancelAbandonedTx(t *testing.T) {
 		f := newAbandonedTxFixture(t, 42)
 
 		outcome, err := (&Handler{}).cancelAbandonedTx(
-			context.Background(), f.endpoint(), f.key, f.tx, f.from, f.chainID)
+			context.Background(), f.endpoint(), testEthSigner(f.key), f.tx, f.from, f.chainID)
 		if err != nil {
 			t.Fatalf("cancel abandoned tx: %v", err)
 		}
@@ -148,7 +148,7 @@ func TestCancelAbandonedTx(t *testing.T) {
 		// by @DongLieu: this used to report success, and the caller then resubmitted
 		// a payload that had already executed. It is unresolved, not cancelled.
 		outcome, err := (&Handler{}).cancelAbandonedTx(
-			context.Background(), f.endpoint(), f.key, f.tx, f.from, f.chainID)
+			context.Background(), f.endpoint(), testEthSigner(f.key), f.tx, f.from, f.chainID)
 		if outcome != cancelUnresolved {
 			t.Fatalf("outcome = %v, want cancelUnresolved: the nonce may have been consumed by the payload", outcome)
 		}
@@ -162,7 +162,7 @@ func TestCancelAbandonedTx(t *testing.T) {
 		f.node.sendErrFor = func(*types.Transaction) error { return errors.New("already known") }
 
 		outcome, err := (&Handler{}).cancelAbandonedTx(
-			context.Background(), f.endpoint(), f.key, f.tx, f.from, f.chainID)
+			context.Background(), f.endpoint(), testEthSigner(f.key), f.tx, f.from, f.chainID)
 		if err != nil {
 			t.Fatalf("an already-broadcast cancellation reported as a failure: %v", err)
 		}
@@ -176,7 +176,7 @@ func TestCancelAbandonedTx(t *testing.T) {
 		f.node.sendErrFor = func(*types.Transaction) error { return errors.New("replacement transaction underpriced") }
 
 		outcome, err := (&Handler{}).cancelAbandonedTx(
-			context.Background(), f.endpoint(), f.key, f.tx, f.from, f.chainID)
+			context.Background(), f.endpoint(), testEthSigner(f.key), f.tx, f.from, f.chainID)
 		if outcome != cancelUnresolved {
 			t.Fatalf("outcome = %v, want cancelUnresolved", outcome)
 		}
@@ -205,7 +205,7 @@ func TestOnGiveUp(t *testing.T) {
 		f := newAbandonedTxFixture(t, 42)
 
 		err := (&Handler{}).onGiveUp(
-			context.Background(), f.endpoint(), f.key, f.tx, f.from, f.chainID, noHashes, cause)
+			context.Background(), f.endpoint(), testEthSigner(f.key), f.tx, f.from, f.chainID, noHashes, cause)
 		if !errors.Is(err, cause) {
 			t.Fatalf("error = %v, want the wait failure still reachable", err)
 		}
@@ -222,7 +222,7 @@ func TestOnGiveUp(t *testing.T) {
 		f.node.sendErrFor = func(*types.Transaction) error { return errors.New("replacement transaction underpriced") }
 
 		err := (&Handler{}).onGiveUp(
-			context.Background(), f.endpoint(), f.key, f.tx, f.from, f.chainID, noHashes, cause)
+			context.Background(), f.endpoint(), testEthSigner(f.key), f.tx, f.from, f.chainID, noHashes, cause)
 		if !errors.Is(err, services.ErrUnresolvedEVMNonce) {
 			t.Fatalf("error = %v, want unresolved", err)
 		}
@@ -256,7 +256,7 @@ func TestOnGiveUp(t *testing.T) {
 				state.nonceValid = true
 				h.mu.Unlock()
 
-				_ = h.onGiveUp(context.Background(), f.endpoint(), f.key, f.tx, f.from, f.chainID, nil, cause)
+				_ = h.onGiveUp(context.Background(), f.endpoint(), testEthSigner(f.key), f.tx, f.from, f.chainID, nil, cause)
 
 				h.mu.Lock()
 				stillValid := h.senderState(f.chainID.String(), f.from).nonceValid
@@ -327,7 +327,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 		}
 
 		_, _, _, err = h.executeWithRetryAndResubmission(
-			context.Background(), services.EVMEndpoint{Client: client}, privKey, 100_000, senderFn,
+			context.Background(), services.EVMEndpoint{Client: client}, testEthSigner(privKey), 100_000, senderFn,
 		)
 		if err == nil {
 			t.Fatal("execute succeeded; want the nonce-gap failure")
@@ -407,7 +407,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 			return tx, err
 		}
 
-		receipt, _, _, err := h.executeWithRetryAndResubmission(context.Background(), ctx, privKey, 100000, senderFnWrapped)
+		receipt, _, _, err := h.executeWithRetryAndResubmission(context.Background(), ctx, testEthSigner(privKey), 100000, senderFnWrapped)
 		if err != nil {
 			t.Fatalf("executeWithRetryAndResubmission failed: %v", err)
 		}
@@ -477,7 +477,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 				}
 				return signed, signErr
 			}
-			if _, _, _, err := h.executeWithRetryAndResubmission(context.Background(), endpoint, privateKey, 100_000, sender); err != nil {
+			if _, _, _, err := h.executeWithRetryAndResubmission(context.Background(), endpoint, testEthSigner(privateKey), 100_000, sender); err != nil {
 				t.Fatalf("%s execute: %v", name, err)
 			}
 			return usedNonce
@@ -542,7 +542,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 			return signedTx, errors.New("already known")
 		}
 
-		receipt, _, _, err := h.executeWithRetryAndResubmission(context.Background(), ctx, privKey, 100000, senderFn)
+		receipt, _, _, err := h.executeWithRetryAndResubmission(context.Background(), ctx, testEthSigner(privKey), 100000, senderFn)
 		if err != nil {
 			t.Fatalf("executeWithRetryAndResubmission failed: %v", err)
 		}
@@ -597,7 +597,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 		}
 
 		start := time.Now()
-		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, privKey, 100000, senderFn)
+		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, testEthSigner(privKey), 100000, senderFn)
 		if err == nil {
 			t.Fatal("expected broadcast context deadline error, got nil")
 		}
@@ -695,7 +695,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 			return auth.Signer(auth.From, tx)
 		}
 
-		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, privKey, 100000, senderFn)
+		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, testEthSigner(privKey), 100000, senderFn)
 		if err == nil {
 			t.Fatal("expected error from executeWithRetryAndResubmission due to receipt wait failure, got nil")
 		}
@@ -760,7 +760,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 			return tx, err
 		}
 
-		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, privKey, 100000, senderFnWrapped1)
+		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, testEthSigner(privKey), 100000, senderFnWrapped1)
 		if err != nil {
 			t.Fatalf("first execution failed: %v", err)
 		}
@@ -791,7 +791,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 			return tx, err
 		}
 
-		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, privKey, 100000, senderFnWrapped2)
+		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, testEthSigner(privKey), 100000, senderFnWrapped2)
 		if err != nil {
 			t.Fatalf("second execution failed: %v", err)
 		}
@@ -840,7 +840,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 			return nil, nil
 		}
 
-		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, privKey, 100000, senderFn)
+		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, testEthSigner(privKey), 100000, senderFn)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -915,7 +915,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 					return signedTx, nil
 				}
 
-				_, _, _, err := h.executeWithRetryAndResubmission(context.Background(), ctx, privKey, 100000, senderFn)
+				_, _, _, err := h.executeWithRetryAndResubmission(context.Background(), ctx, testEthSigner(privKey), 100000, senderFn)
 				if err != nil {
 					t.Errorf("executeWithRetryAndResubmission failed: %v", err)
 					return
@@ -983,7 +983,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 			return signedTx, nil
 		}
 
-		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, privKey, 100000, senderFn)
+		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, testEthSigner(privKey), 100000, senderFn)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -1033,7 +1033,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 		}
 
 		receipt, _, _, err := (&Handler{}).executeWithRetryAndResubmission(
-			context.Background(), services.EVMEndpoint{Client: client}, privKey, 100_000, senderFn, knobEthGasLimit,
+			context.Background(), services.EVMEndpoint{Client: client}, testEthSigner(privKey), 100_000, senderFn, knobEthGasLimit,
 		)
 		if err != nil {
 			t.Fatalf("execute after OOG: %v", err)
@@ -1097,7 +1097,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 		}
 
 		_, _, _, err = (&Handler{}).executeWithRetryAndResubmission(
-			context.Background(), services.EVMEndpoint{Client: client}, privKey, 100_000, senderFn, knobEthGasLimit,
+			context.Background(), services.EVMEndpoint{Client: client}, testEthSigner(privKey), 100_000, senderFn, knobEthGasLimit,
 		)
 		if !errors.Is(err, services.ErrPermanentRelayFailure) {
 			t.Fatalf("exhausted OOG ladder error = %v, want permanent relay failure", err)
@@ -1148,7 +1148,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 		}
 
 		_, _, _, err = (&Handler{}).executeWithRetryAndResubmission(
-			context.Background(), services.EVMEndpoint{Client: client}, privKey, 100_000, senderFn, knobEthGasLimit,
+			context.Background(), services.EVMEndpoint{Client: client}, testEthSigner(privKey), 100_000, senderFn, knobEthGasLimit,
 		)
 		if !errors.Is(err, services.ErrPermanentRelayFailure) {
 			t.Fatalf("block-ceiling OOG error = %v, want permanent relay failure", err)
@@ -1204,7 +1204,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 		}
 
 		receipt, _, _, err := (&Handler{}).executeWithRetryAndResubmission(
-			context.Background(), services.EVMEndpoint{Client: client}, privKey, 100_000, senderFn, knobEthGasLimit,
+			context.Background(), services.EVMEndpoint{Client: client}, testEthSigner(privKey), 100_000, senderFn, knobEthGasLimit,
 		)
 		if err != nil {
 			t.Fatalf("execute after block gas ceiling increased: %v", err)
@@ -1254,7 +1254,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 
 		finalStep := len(evmGasHeadroomBasisPoints) - 1
 		_, _, _, err = (&Handler{}).executeWithRetryAndResubmissionAtGasStep(
-			context.Background(), services.EVMEndpoint{Client: client}, privKey,
+			context.Background(), services.EVMEndpoint{Client: client}, testEthSigner(privKey),
 			100_000, finalStep, 300_000, senderFn, knobEthGasLimit,
 		)
 		if !errors.Is(err, services.ErrPermanentRelayFailure) {
@@ -1347,7 +1347,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 			return auth.Signer(auth.From, tx)
 		}
 
-		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, privKey, 100000, senderFn)
+		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, testEthSigner(privKey), 100000, senderFn)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -1434,7 +1434,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 			return auth.Signer(auth.From, tx)
 		}
 
-		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, privKey, 100000, senderFn)
+		_, _, _, err = h.executeWithRetryAndResubmission(context.Background(), ctx, testEthSigner(privKey), 100000, senderFn)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -1495,7 +1495,7 @@ func TestExecuteWithRetryAndResubmission(t *testing.T) {
 		}
 
 		_, _, _, err = h.executeWithRetryAndResubmission(
-			context.Background(), services.EVMEndpoint{Client: client}, privKey, 100_000, senderFn,
+			context.Background(), services.EVMEndpoint{Client: client}, testEthSigner(privKey), 100_000, senderFn,
 		)
 		if err == nil {
 			t.Fatal("execute succeeded; want a failure naming the nonce gap")
@@ -2293,10 +2293,19 @@ func TestBumpGasAndResubmit(t *testing.T) {
 // falls back to the env reader when it is nil.
 type fixedSigner struct{ eth *ecdsa.PrivateKey }
 
-func (s fixedSigner) EthKey() (*ecdsa.PrivateKey, error) { return s.eth, nil }
+func (s fixedSigner) Eth() (EthSigner, error) { return NewEthKeySigner(s.eth) }
 
-func (s fixedSigner) CosmosKeyBytes() ([]byte, error) {
+func (s fixedSigner) Cosmos() (CosmosSigner, error) {
 	return nil, errors.New("cosmos key not configured in this test")
+}
+
+// testEthSigner is the signer the env source builds for a key held in the process.
+func testEthSigner(key *ecdsa.PrivateKey) EthSigner {
+	signer, err := NewEthKeySigner(key)
+	if err != nil {
+		panic(err)
+	}
+	return signer
 }
 
 // testCtx bounds every call. A test must not be able to HANG: the send path polls
@@ -2803,12 +2812,12 @@ type fakeSigner struct {
 	err         error
 }
 
-func (s *fakeSigner) EthKey() (*ecdsa.PrivateKey, error) {
+func (s *fakeSigner) Eth() (EthSigner, error) {
 	s.ethCalls++
 	return nil, s.err
 }
 
-func (s *fakeSigner) CosmosKeyBytes() ([]byte, error) {
+func (s *fakeSigner) Cosmos() (CosmosSigner, error) {
 	s.cosmosCalls++
 	return nil, s.err
 }
@@ -2819,8 +2828,8 @@ func TestValidateKeys(t *testing.T) {
 	// It used to read ETH_PRIVATE_KEY and COSMOS_PRIVATE_KEY itself and parse them
 	// with keys.RestoreKey, which left a ninth key source outside the seam that
 	// RLY-07 introduced -- and one a KMS-backed signer could never satisfy, since it
-	// does not hand back a raw private key to parse. An installed signer must be the
-	// only thing consulted, with the environment untouched.
+	// has no raw private key to parse. An installed signer must be the only thing
+	// consulted, with the environment untouched.
 	t.Run("uses the installed signer not the environment", func(t *testing.T) {
 		t.Setenv("ETH_PRIVATE_KEY", "")
 		t.Setenv("COSMOS_PRIVATE_KEY", "")
@@ -2887,9 +2896,9 @@ type okEthBadCosmosSigner struct {
 	cosmosAsked bool
 }
 
-func (s *okEthBadCosmosSigner) EthKey() (*ecdsa.PrivateKey, error) { return s.eth, nil }
+func (s *okEthBadCosmosSigner) Eth() (EthSigner, error) { return NewEthKeySigner(s.eth) }
 
-func (s *okEthBadCosmosSigner) CosmosKeyBytes() ([]byte, error) {
+func (s *okEthBadCosmosSigner) Cosmos() (CosmosSigner, error) {
 	s.cosmosAsked = true
 	return nil, errors.New("COSMOS_PRIVATE_KEY environment variable is required (a .env file is read only with --env-file)")
 }
@@ -2913,14 +2922,20 @@ type testSigner struct {
 	calls  int
 }
 
-func (s *testSigner) EthKey() (*ecdsa.PrivateKey, error) {
+func (s *testSigner) Eth() (EthSigner, error) {
 	s.calls++
-	return s.eth, s.err
+	if s.err != nil {
+		return nil, s.err
+	}
+	return NewEthKeySigner(s.eth)
 }
 
-func (s *testSigner) CosmosKeyBytes() ([]byte, error) {
+func (s *testSigner) Cosmos() (CosmosSigner, error) {
 	s.calls++
-	return append([]byte(nil), s.cosmos...), s.err
+	if s.err != nil {
+		return nil, s.err
+	}
+	return NewCosmosKeySigner(s.cosmos), nil
 }
 
 func TestSetSigner_NilLeavesDefaultAvailable(t *testing.T) {

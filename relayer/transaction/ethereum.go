@@ -188,15 +188,11 @@ func (h *Handler) ValidateKeys() error {
 // caller that needs to identify the EVM nonce domain before sending must derive
 // exactly the same address SendEthTx will use, through the same signer seam.
 func (h *Handler) EthSignerAddress() (common.Address, error) {
-	privateKey, err := h.keySigner().EthKey()
+	signer, err := h.keySigner().Eth()
 	if err != nil {
 		return common.Address{}, fmt.Errorf("failed to restore ETH private key: %w", err)
 	}
-	publicKey, err := keys.PublicKey(privateKey)
-	if err != nil {
-		return common.Address{}, fmt.Errorf("failed to derive ETH public key: %w", err)
-	}
-	return crypto.PubkeyToAddress(*publicKey), nil
+	return signer.Address(), nil
 }
 
 // evmNonceKey identifies one independent EVM nonce domain. The relayer shares
@@ -606,16 +602,11 @@ func (h *Handler) CreateCosmosClientContract(stdCtx context.Context, endpoint se
 	if err != nil {
 		return common.Address{}, fmt.Errorf("[CreateCosmosClient] %w", err)
 	}
-	privateKey, err := h.keySigner().EthKey()
+	ethSigner, err := h.keySigner().Eth()
 	if err != nil {
 		return common.Address{}, fmt.Errorf("failed to restore private key: %w", err)
 	}
-
-	publicKey, err := keys.PublicKey(privateKey)
-	if err != nil {
-		return common.Address{}, fmt.Errorf("[CreateCosmosClient] failed to derive public key: %w", err)
-	}
-	fromAddress := crypto.PubkeyToAddress(*publicKey)
+	fromAddress := ethSigner.Address()
 
 	gasPrice, err := endpoint.EthClient().SuggestGasPrice(stdCtx)
 	if err != nil {
@@ -648,7 +639,7 @@ func (h *Handler) CreateCosmosClientContract(stdCtx context.Context, endpoint se
 		return tx, err
 	}
 
-	receipt, _, _, err := h.executeWithRetryAndResubmission(stdCtx, endpoint, privateKey, deployGasLimit, deployFn, knobDeployEstimate)
+	receipt, _, _, err := h.executeWithRetryAndResubmission(stdCtx, endpoint, ethSigner, deployGasLimit, deployFn, knobDeployEstimate)
 	if err != nil {
 		return common.Address{}, fmt.Errorf("failed waiting for deploy receipt: %w", err)
 	}
@@ -671,7 +662,7 @@ func (h *Handler) CreateCosmosClientContract(stdCtx context.Context, endpoint se
 		)
 	}
 
-	addClientReceipt, _, _, err := h.executeWithRetryAndResubmission(stdCtx, endpoint, privateKey, 16000000, addClientFn, knobFixedClientLimit)
+	addClientReceipt, _, _, err := h.executeWithRetryAndResubmission(stdCtx, endpoint, ethSigner, 16000000, addClientFn, knobFixedClientLimit)
 	if err != nil {
 		if errors.Is(err, services.ErrPermanentRelayFailure) {
 			return common.Address{}, fmt.Errorf(
@@ -692,7 +683,7 @@ func (h *Handler) SendEthTx(stdCtx context.Context, endpoint services.EVMEndpoin
 	if cosmosClientID == "" {
 		return fmt.Errorf("[SendEthTx] cosmos router client id is not configured")
 	}
-	privateKey, err := h.keySigner().EthKey()
+	ethSigner, err := h.keySigner().Eth()
 	if err != nil {
 		return fmt.Errorf("failed to restore private key: %w", err)
 	}
@@ -802,7 +793,7 @@ func (h *Handler) SendEthTx(stdCtx context.Context, endpoint services.EVMEndpoin
 		}
 	}
 
-	receipt, submitDur, waitDur, err := h.executeWithRetryAndResubmission(stdCtx, endpoint, privateKey, gasLimit, senderFn, knobEthGasLimit)
+	receipt, submitDur, waitDur, err := h.executeWithRetryAndResubmission(stdCtx, endpoint, ethSigner, gasLimit, senderFn, knobEthGasLimit)
 	if err != nil {
 		return err
 	}
@@ -836,11 +827,13 @@ func (h *Handler) SubmitMisbehaviour(
 	if err != nil {
 		return err
 	}
-	publicKey, err := keys.PublicKey(privateKey)
+	// The dedicated incident key is read from its own variable, outside the
+	// ordinary Signer; it meets the send path through the same interface.
+	misbehaviourSigner, err := NewEthKeySigner(privateKey)
 	if err != nil {
 		return fmt.Errorf("failed to derive misbehaviour key address: %w", err)
 	}
-	fromAddress := crypto.PubkeyToAddress(*publicKey)
+	fromAddress := misbehaviourSigner.Address()
 
 	spectre, err := spectreContract.NewContractSpectreClient(*endpoint.SpectreClientContract(), endpoint.EthClient())
 	if err != nil {
@@ -903,7 +896,7 @@ func (h *Handler) SubmitMisbehaviour(
 		}
 		return spectre.Misbehaviour(auth, misbehaviourMsg)
 	}
-	receipt, _, _, err := h.executeWithRetryAndResubmission(stdCtx, endpoint, privateKey, gasLimit, sender, knobMisbehaviour)
+	receipt, _, _, err := h.executeWithRetryAndResubmission(stdCtx, endpoint, misbehaviourSigner, gasLimit, sender, knobMisbehaviour)
 	if err != nil {
 		return fmt.Errorf("submit misbehaviour: %w", err)
 	}
@@ -1005,7 +998,7 @@ func (h *Handler) SendEthTxBatch(stdCtx context.Context, endpoint services.EVMEn
 
 	labelStr := strings.Join(labels, ",")
 
-	privateKey, err := h.keySigner().EthKey()
+	ethSigner, err := h.keySigner().Eth()
 	if err != nil {
 		return fmt.Errorf("[SendEthTx] failed to restore private key: %w", err)
 	}
@@ -1048,7 +1041,7 @@ func (h *Handler) SendEthTxBatch(stdCtx context.Context, endpoint services.EVMEn
 		return ics26Router.Multicall(auth, calldata)
 	}
 
-	receipt, submitDur, waitDur, err := h.executeWithRetryAndResubmission(stdCtx, endpoint, privateKey, multicallGasLimit, senderFn, knobMulticallGasLimit)
+	receipt, submitDur, waitDur, err := h.executeWithRetryAndResubmission(stdCtx, endpoint, ethSigner, multicallGasLimit, senderFn, knobMulticallGasLimit)
 	if err != nil {
 		return fmt.Errorf("multicall labels=%s: %w", labelStr, err)
 	}
@@ -1278,7 +1271,7 @@ const evmCancelGasLimit uint64 = 21_000
 func (h *Handler) cancelAbandonedTx(
 	stdCtx context.Context,
 	endpoint services.EVMEndpoint,
-	privateKey *ecdsa.PrivateKey,
+	ethSigner EthSigner,
 	tx *types.Transaction,
 	from common.Address,
 	chainID *big.Int,
@@ -1316,7 +1309,7 @@ func (h *Handler) cancelAbandonedTx(
 	if err := caps.check(cancelTx); err != nil {
 		return cancelUnresolved, fmt.Errorf("cancellation for nonce %d: %w", tx.Nonce(), err)
 	}
-	signedCancel, err := types.SignTx(cancelTx, types.LatestSignerForChainID(chainID), privateKey)
+	signedCancel, err := signEthTx(ethSigner, chainID, cancelTx)
 	if err != nil {
 		return cancelUnresolved, fmt.Errorf("sign cancellation for nonce %d: %w", tx.Nonce(), err)
 	}
@@ -1400,14 +1393,14 @@ const (
 func (h *Handler) onGiveUp(
 	stdCtx context.Context,
 	endpoint services.EVMEndpoint,
-	privateKey *ecdsa.PrivateKey,
+	ethSigner EthSigner,
 	tx *types.Transaction,
 	from common.Address,
 	chainID *big.Int,
 	sentHashes []common.Hash,
 	cause error,
 ) error {
-	outcome, cancelErr := h.cancelAbandonedTx(stdCtx, endpoint, privateKey, tx, from, chainID)
+	outcome, cancelErr := h.cancelAbandonedTx(stdCtx, endpoint, ethSigner, tx, from, chainID)
 
 	h.mu.Lock()
 	h.senderState(chainID.String(), from).nonceValid = false
@@ -1455,7 +1448,7 @@ func (h *Handler) minedHash(stdCtx context.Context, endpoint services.EVMEndpoin
 func (h *Handler) executeWithRetryAndResubmission(
 	stdCtx context.Context,
 	endpoint services.EVMEndpoint,
-	privateKey *ecdsa.PrivateKey,
+	ethSigner EthSigner,
 	gasLimit uint64,
 	senderFn func(auth *bind.TransactOpts) (*types.Transaction, error),
 	knobs ...gasLimitKnob,
@@ -1468,14 +1461,14 @@ func (h *Handler) executeWithRetryAndResubmission(
 		return nil, 0, 0, fmt.Errorf("cannot submit %s with a zero gas limit", knob)
 	}
 	return h.executeWithRetryAndResubmissionAtGasStep(
-		stdCtx, endpoint, privateKey, gasLimit, 0, 0, senderFn, knob,
+		stdCtx, endpoint, ethSigner, gasLimit, 0, 0, senderFn, knob,
 	)
 }
 
 func (h *Handler) executeWithRetryAndResubmissionAtGasStep(
 	stdCtx context.Context,
 	endpoint services.EVMEndpoint,
-	privateKey *ecdsa.PrivateKey,
+	ethSigner EthSigner,
 	baseGasLimit uint64,
 	gasStep int,
 	gasCeiling uint64,
@@ -1490,11 +1483,7 @@ func (h *Handler) executeWithRetryAndResubmissionAtGasStep(
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	publicKey, err := keys.PublicKey(privateKey)
-	if err != nil {
-		return nil, 0, 0, fmt.Errorf("failed to derive public key: %w", err)
-	}
-	fromAddress := crypto.PubkeyToAddress(*publicKey)
+	fromAddress := ethSigner.Address()
 	chainIdInt, err := endpoint.EthClient().ChainID(stdCtx)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("invalid chain id: %v", err)
@@ -1506,9 +1495,17 @@ func (h *Handler) executeWithRetryAndResubmissionAtGasStep(
 		return nil, 0, 0, err
 	}
 
-	auth, err := bind.NewKeyedTransactorWithChainID(privateKey, chainIdInt)
-	if err != nil {
-		return nil, 0, 0, fmt.Errorf("failed to create auth transactor: %w", err)
+	// The transactor bind.NewKeyedTransactorWithChainID builds, with the signature
+	// asked of the signer instead of made from a key held here.
+	auth := &bind.TransactOpts{
+		From: fromAddress,
+		Signer: func(address common.Address, txToSign *types.Transaction) (*types.Transaction, error) {
+			if address != fromAddress {
+				return nil, bind.ErrNotAuthorized
+			}
+			return signEthTx(ethSigner, chainIdInt, txToSign)
+		},
+		Context: context.Background(),
 	}
 	auth.Value = big.NewInt(0)
 	auth.GasLimit = gasLimit
@@ -1829,7 +1826,7 @@ func (h *Handler) executeWithRetryAndResubmissionAtGasStep(
 					log.Printf("WARN [SendEthTx] Tx %s ran out of gas at %d; retrying with fresh nonce and gas limit %d (step %d/%d)",
 						receipt.TxHash.Hex(), tx.Gas(), nextGasLimit, nextStep+1, len(evmGasHeadroomBasisPoints))
 					retryReceipt, retrySubmitDur, retryWaitDur, retryErr := h.executeWithRetryAndResubmissionAtGasStep(
-						stdCtx, endpoint, privateKey, baseGasLimit, nextStep, nextCeiling, senderFn, knob,
+						stdCtx, endpoint, ethSigner, baseGasLimit, nextStep, nextCeiling, senderFn, knob,
 					)
 					return retryReceipt, submitDur + retrySubmitDur, waitDur + retryWaitDur, retryErr
 				}
@@ -1860,13 +1857,13 @@ func (h *Handler) executeWithRetryAndResubmissionAtGasStep(
 						"cached nonce invalidated, retry will re-query",
 					tx.Hash().Hex(), tx.Nonce(), fromAddress.Hex(), pending, pending, tx.Nonce()-1)
 				return nil, submitDur, time.Since(waitStart),
-					h.onGiveUp(stdCtx, endpoint, privateKey, tx, fromAddress, chainIdInt, sentHashes, cause)
+					h.onGiveUp(stdCtx, endpoint, ethSigner, tx, fromAddress, chainIdInt, sentHashes, cause)
 			}
 
 			if attempt >= maxAttempts {
 				cause := fmt.Errorf("transaction wait mined timed out after %d attempts (last hash: %s): %w", attempt, tx.Hash().Hex(), waitErr)
 				return nil, submitDur, time.Since(waitStart),
-					h.onGiveUp(stdCtx, endpoint, privateKey, tx, fromAddress, chainIdInt, sentHashes, cause)
+					h.onGiveUp(stdCtx, endpoint, ethSigner, tx, fromAddress, chainIdInt, sentHashes, cause)
 			}
 
 			log.Printf("WARN [SendEthTx] Tx %s not mined in %s, bumping gas price...", tx.Hash().Hex(), attemptTimeout)

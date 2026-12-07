@@ -67,6 +67,12 @@ func newFeeCapFixture(t *testing.T) *feeCapFixture {
 // bindings do, signs it through auth.Signer and broadcasts it.
 func (f *feeCapFixture) send(t *testing.T, h *Handler) error {
 	t.Helper()
+	return f.sendAs(t, h, testEthSigner(f.key))
+}
+
+// sendAs is send with the signer chosen by the test.
+func (f *feeCapFixture) sendAs(t *testing.T, h *Handler, signer EthSigner) error {
+	t.Helper()
 	senderFn := func(auth *bind.TransactOpts) (*types.Transaction, error) {
 		var tx *types.Transaction
 		if auth.GasPrice != nil {
@@ -91,7 +97,7 @@ func (f *feeCapFixture) send(t *testing.T, h *Handler) error {
 		}
 		return signed, nil
 	}
-	_, _, _, err := h.executeWithRetryAndResubmission(testCtx(t), services.EVMEndpoint{Client: f.client}, f.key, 100_000, senderFn)
+	_, _, _, err := h.executeWithRetryAndResubmission(testCtx(t), services.EVMEndpoint{Client: f.client}, signer, 100_000, senderFn)
 	return err
 }
 
@@ -310,7 +316,7 @@ func TestFeeCaps_ReplacementsStayUnderTheCaps(t *testing.T) {
 		f.node.gasPrice = gwei(900_000)
 
 		if _, err := (&Handler{}).cancelAbandonedTx(context.Background(), services.EVMEndpoint{Client: f.client},
-			f.key, stuck(gwei(2), gwei(40)), f.from, big.NewInt(1)); err != nil {
+			testEthSigner(f.key), stuck(gwei(2), gwei(40)), f.from, big.NewInt(1)); err != nil {
 			t.Fatalf("cancel: %v", err)
 		}
 		sent := f.node.sentTransactions()
@@ -338,7 +344,7 @@ func TestFeeCaps_SignerRefusesATransactionAboveTheCaps(t *testing.T) {
 		})
 		return auth.Signer(auth.From, tx)
 	}
-	_, _, _, err := (&Handler{}).executeWithRetryAndResubmission(testCtx(t), services.EVMEndpoint{Client: f.client}, f.key, 100_000, overpriced)
+	_, _, _, err := (&Handler{}).executeWithRetryAndResubmission(testCtx(t), services.EVMEndpoint{Client: f.client}, testEthSigner(f.key), 100_000, overpriced)
 	if !errors.Is(err, services.ErrSpendCapExceeded) {
 		t.Fatalf("err = %v, want ErrSpendCapExceeded", err)
 	}

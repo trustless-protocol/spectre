@@ -220,12 +220,12 @@ func TestL2TimeoutLifecycle(t *testing.T) {
 // ETH one: the sender only ever submits MsgSendPacket.
 type cosmosOnlySigner struct{ hexKey string }
 
-func (s cosmosOnlySigner) EthKey() (*ecdsa.PrivateKey, error) {
+func (s cosmosOnlySigner) Eth() (transaction.EthSigner, error) {
 	return nil, errors.New("test sender has no ETH key")
 }
 
-func (s cosmosOnlySigner) CosmosKeyBytes() ([]byte, error) {
-	return common.FromHex("0x" + s.hexKey), nil
+func (s cosmosOnlySigner) Cosmos() (transaction.CosmosSigner, error) {
+	return transaction.NewCosmosKeySigner(common.FromHex("0x" + s.hexKey)), nil
 }
 
 func sendTransfer(

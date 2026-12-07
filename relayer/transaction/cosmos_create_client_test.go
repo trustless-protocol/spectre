@@ -195,7 +195,7 @@ func TestCreateWasmClient_DeletesClientCreator(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode test key: %v", err)
 	}
-	signer, err := cosmosSignerBech32(secp256k1.PrivKey{Key: keyBytes})
+	signer, err := cosmosSignerBech32((&secp256k1.PrivKey{Key: keyBytes}).PubKey())
 	if err != nil {
 		t.Fatalf("signer address: %v", err)
 	}
