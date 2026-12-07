@@ -575,16 +575,10 @@ func (s ethRecoveryStats) foundSomething() bool {
 	return s.recovered > 0 || s.skipped > 0
 }
 
+// cosmosStartupRecoveryLookbackBlocksFromEnv returns the lookback in blocks; 0 is
+// the whole history (see parseStartupLookback, which also explains the dropped error).
 func cosmosStartupRecoveryLookbackBlocksFromEnv(raw string) uint64 {
-	if raw == "" {
-		return defaultCosmosStartupRecoveryLookbackBlocks
-	}
-
-	lookback, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil {
-		return defaultCosmosStartupRecoveryLookbackBlocks
-	}
-
+	lookback, _ := parseStartupLookback(raw, defaultCosmosStartupRecoveryLookbackBlocks)
 	return lookback
 }
 
@@ -592,6 +586,8 @@ func cosmosStartupRecoveryLookbackBlocks() uint64 {
 	return cosmosStartupRecoveryLookbackBlocksFromEnv(os.Getenv(cosmosStartupRecoveryLookbackEnv))
 }
 
+// cosmosStartupRecoveryStartHeight is the height the first recovery scan starts at.
+// A lookback of 0 is the whole history, as in ethStartupRecoveryStartBlock.
 func cosmosStartupRecoveryStartHeight(latestHeight, lookback uint64) uint64 {
 	if latestHeight == 0 {
 		return 0

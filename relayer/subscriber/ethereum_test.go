@@ -136,7 +136,8 @@ func TestEthStartupRecoveryLookbackBlocksFromEnv(t *testing.T) {
 	}{
 		{name: "empty uses default", raw: "", want: defaultEthStartupRecoveryLookbackBlocks},
 		{name: "invalid uses default", raw: "not-a-number", want: defaultEthStartupRecoveryLookbackBlocks},
-		{name: "zero allowed", raw: "0", want: 0},
+		{name: "all is the whole history", raw: "all", want: 0},
+		{name: "zero is the whole history", raw: "0", want: 0},
 		{name: "custom value", raw: "1024", want: 1024},
 	}
 
@@ -165,7 +166,7 @@ func TestEthStartupRecoveryStartBlock(t *testing.T) {
 		{name: "lookback smaller than latest", latest: 1000, lookback: 256, wantStart: 744},
 		{name: "lookback equals latest", latest: 256, lookback: 256, wantStart: 0},
 		{name: "lookback greater than latest", latest: 42, lookback: 100, wantStart: 0},
-		{name: "zero lookback", latest: 42, lookback: 0, wantStart: 42},
+		{name: "zero lookback scans full history", latest: 42, lookback: 0, wantStart: 0},
 	}
 
 	for _, tc := range testCases {

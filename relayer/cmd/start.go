@@ -19,6 +19,7 @@ import (
 	"relayer/relay"
 	"relayer/services"
 	"relayer/status"
+	"relayer/subscriber"
 	"relayer/transaction"
 	utils "relayer/utils"
 	"relayer/workers"
@@ -57,6 +58,11 @@ func Start(logger *zap.Logger) *cobra.Command {
 				return err
 			}
 
+			// Before the keys: it reads two variables and nothing else, and a refused
+			// value should not wait behind an unrelated one.
+			if err := subscriber.ValidateStartupLookbackEnv(); err != nil {
+				return err
+			}
 			if err := validateStartupKeys(); err != nil {
 				return err
 			}

@@ -12,7 +12,6 @@ import (
 	"log"
 	"math/big"
 	"os"
-	"strconv"
 	"time"
 
 	contractICS26Router "relayer/bindings/ICS26Router"
@@ -48,16 +47,10 @@ func EthPacketToCosmosPacket(ethPacket contractICS26Router.IICS26RouterMsgsPacke
 	}
 }
 
+// ethStartupRecoveryLookbackBlocksFromEnv returns the lookback in blocks; 0 is the
+// whole history (see parseStartupLookback, which also explains the dropped error).
 func ethStartupRecoveryLookbackBlocksFromEnv(raw string) uint64 {
-	if raw == "" {
-		return defaultEthStartupRecoveryLookbackBlocks
-	}
-
-	lookback, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil {
-		return defaultEthStartupRecoveryLookbackBlocks
-	}
-
+	lookback, _ := parseStartupLookback(raw, defaultEthStartupRecoveryLookbackBlocks)
 	return lookback
 }
 
@@ -65,8 +58,10 @@ func ethStartupRecoveryLookbackBlocks() uint64 {
 	return ethStartupRecoveryLookbackBlocksFromEnv(os.Getenv(ethStartupRecoveryLookbackEnv))
 }
 
+// ethStartupRecoveryStartBlock is the block the first recovery scan starts at. A
+// lookback of 0 is the whole history, as in cosmosStartupRecoveryStartHeight.
 func ethStartupRecoveryStartBlock(latestBlock, lookback uint64) uint64 {
-	if lookback >= latestBlock {
+	if lookback == 0 || lookback >= latestBlock {
 		return 0
 	}
 

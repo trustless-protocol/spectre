@@ -26,7 +26,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	cryptocodec "github.com/cosmos/cosmos-sdk/crypto/codec"
-	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
+	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkbech32 "github.com/cosmos/cosmos-sdk/types/bech32"
 	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
@@ -51,13 +51,13 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 	// passes its own: the ETH beacon client passes the ETH-side router client id, an
 	// L2 bootstrap passes the L2-side client id. An empty value skips registration.
 
-	privKeyBytes, err := h.keySigner().CosmosKeyBytes()
+	cosmosSigner, err := h.cosmosSigner()
 	if err != nil {
 		return "", fmt.Errorf("failed to decode private key: %w", err)
 	}
 
-	privKey := secp256k1.PrivKey{Key: privKeyBytes}
-	signerAddr, err := cosmosSignerBech32(privKey)
+	pubKey := cosmosSigner.PubKey()
+	signerAddr, err := cosmosSignerBech32(pubKey)
 	if err != nil {
 		return "", err
 	}
@@ -144,7 +144,6 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 	txBuilder.SetFeeAmount(sdk.NewCoins(sdk.NewCoin(feeDenom, sdkmath.NewInt(feeAmount))))
 
 	// First, set an empty signature to populate signer info for sign bytes generation
-	pubKey := privKey.PubKey()
 	emptySig := sdksigning.SignatureV2{
 		PubKey: pubKey,
 		Data: &sdksigning.SingleSignatureData{
@@ -179,7 +178,7 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 	}
 
 	// Sign the bytes
-	sigRaw, err := privKey.Sign(signBytes)
+	sigRaw, err := signCosmos(cosmosSigner, signBytes)
 	if err != nil {
 		return "", fmt.Errorf("failed to sign transaction: %w", err)
 	}
@@ -306,7 +305,7 @@ func (h *Handler) CreateWasmClient(stdCtx context.Context, endpoint services.Cos
 		return "", fmt.Errorf("failed to get sign bytes for register counterparty: %w", err)
 	}
 
-	sigRaw2, err := privKey.Sign(signBytes2)
+	sigRaw2, err := signCosmos(cosmosSigner, signBytes2)
 	if err != nil {
 		return "", fmt.Errorf("failed to sign register counterparty tx: %w", err)
 	}
@@ -472,11 +471,11 @@ func cosmosBech32Prefix() string {
 	return "cosmos"
 }
 
-// cosmosSignerBech32 encodes the signer account address derived from privKey
+// cosmosSignerBech32 encodes the signer account address derived from pubKey
 // with the configured bech32 prefix.
-func cosmosSignerBech32(privKey secp256k1.PrivKey) (string, error) {
+func cosmosSignerBech32(pubKey cryptotypes.PubKey) (string, error) {
 	prefix := cosmosBech32Prefix()
-	addr, err := sdkbech32.ConvertAndEncode(prefix, privKey.PubKey().Address())
+	addr, err := sdkbech32.ConvertAndEncode(prefix, pubKey.Address())
 	if err != nil {
 		return "", fmt.Errorf("failed to bech32-encode signer address with prefix %q: %w", prefix, err)
 	}
@@ -492,11 +491,11 @@ func cosmosSignerBech32(privKey secp256k1.PrivKey) (string, error) {
 // CosmosSignerAddress returns the bech32 address derived from COSMOS_PRIVATE_KEY.
 // Used to populate the Signer field in Cosmos messages before batching them.
 func (h *Handler) CosmosSignerAddress() (string, error) {
-	privKeyBytes, err := h.keySigner().CosmosKeyBytes()
+	cosmosSigner, err := h.cosmosSigner()
 	if err != nil {
 		return "", fmt.Errorf("failed to decode COSMOS_PRIVATE_KEY: %w", err)
 	}
-	return cosmosSignerBech32(secp256k1.PrivKey{Key: privKeyBytes})
+	return cosmosSignerBech32(cosmosSigner.PubKey())
 }
 
 func cloneCosmosSDKMsgWithSigner(msg any, signer string, index int) (sdk.Msg, error) {
@@ -728,12 +727,11 @@ func (h *Handler) simulateMsgs(stdCtx context.Context, svcCtx services.CosmosEnd
 	txConfig := authtx.NewTxConfig(cdc, authtx.DefaultSignModes)
 
 	// Get key details to construct the empty signature through the signer seam.
-	privKeyBytes, err := h.keySigner().CosmosKeyBytes()
+	cosmosSigner, err := h.cosmosSigner()
 	if err != nil {
 		return 0, fmt.Errorf("failed to decode private key: %w", err)
 	}
-	privKey := secp256k1.PrivKey{Key: privKeyBytes}
-	pubKey := privKey.PubKey()
+	pubKey := cosmosSigner.PubKey()
 
 	// Build the transaction
 	txBuilder := txConfig.NewTxBuilder()
@@ -1003,13 +1001,12 @@ func (h *Handler) sendCosmosTxBatchAtHeadroom(stdCtx context.Context, svcCtx ser
 	}
 
 	// Build, sign, and broadcast through the signer seam.
-	privKeyBytes, err := h.keySigner().CosmosKeyBytes()
+	cosmosSigner, err := h.cosmosSigner()
 	if err != nil {
 		return sequence, 0, fmt.Errorf("failed to decode private key: %w", err)
 	}
-	privKey := secp256k1.PrivKey{Key: privKeyBytes}
-	pubKey := privKey.PubKey()
-	signerAddr, err := cosmosSignerBech32(privKey)
+	pubKey := cosmosSigner.PubKey()
+	signerAddr, err := cosmosSignerBech32(pubKey)
 	if err != nil {
 		return sequence, 0, err
 	}
@@ -1064,7 +1061,7 @@ func (h *Handler) sendCosmosTxBatchAtHeadroom(stdCtx context.Context, svcCtx ser
 		return sequence, 0, fmt.Errorf("failed to get sign bytes: %w", err)
 	}
 
-	sigRaw, err := privKey.Sign(signBytes)
+	sigRaw, err := signCosmos(cosmosSigner, signBytes)
 	if err != nil {
 		return sequence, 0, fmt.Errorf("failed to sign transaction: %w", err)
 	}
@@ -1253,13 +1250,12 @@ func (h *Handler) sendCosmosTxBatch(stdCtx context.Context, svcCtx services.Cosm
 		benchStart = time.Now()
 	}
 
-	privKeyBytes, err := h.keySigner().CosmosKeyBytes()
+	cosmosSigner, err := h.cosmosSigner()
 	if err != nil {
 		return fmt.Errorf("failed to decode private key: %w", err)
 	}
 
-	privKey := secp256k1.PrivKey{Key: privKeyBytes}
-	signerAddr, err := cosmosSignerBech32(privKey)
+	signerAddr, err := cosmosSignerBech32(cosmosSigner.PubKey())
 	if err != nil {
 		return err
 	}
