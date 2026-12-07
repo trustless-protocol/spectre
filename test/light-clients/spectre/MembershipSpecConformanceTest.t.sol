@@ -32,6 +32,16 @@ contract MembershipSpecConformanceHarness is Membership {
     {
         return keyForComparison(key, prehash, prehashOp);
     }
+
+    function exposedEnsureRightMost(
+        IMembershipMsgs.InnerSpec memory innerSpec,
+        IMembershipMsgs.InnerOp[] memory path
+    )
+        external
+        view
+    {
+        ensureRightMost(innerSpec, path, path.length);
+    }
 }
 
 /// @notice Places where Membership.sol accepted a proof shape, or read a spec, differently from the
@@ -207,5 +217,69 @@ contract MembershipSpecConformanceTest is Test {
         IMembershipMsgs.ProofSpec memory spec = _tendermintSpec(0, 0);
         m.exposedCheckExistenceProof(_tendermintProof(0), spec);
         m.exposedCheckExistenceProof(_tendermintProof(64), spec);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // MB-07: the suffix of a right-most step holds every branch to its right
+
+    bytes32 internal constant EMPTY_CHILD = bytes32(uint256(0xE));
+
+    /// @dev A tree with `children` branches per node and a placeholder for an empty branch.
+    function _innerSpec(uint32 children) internal pure returns (IMembershipMsgs.InnerSpec memory) {
+        uint32[] memory childOrder = new uint32[](children);
+        for (uint32 i = 0; i < children; i++) {
+            childOrder[i] = i;
+        }
+        return IMembershipMsgs.InnerSpec({
+            childOrder: childOrder,
+            minPrefixLength: 1,
+            maxPrefixLength: 1,
+            childSize: 32,
+            emptyChild: abi.encodePacked(EMPTY_CHILD),
+            hashOp: IMembershipMsgs.HashOp.SHA256
+        });
+    }
+
+    /// @dev One step whose child is the first branch, with `siblings` to its right.
+    function _firstBranchStep(bytes32[] memory siblings) internal pure returns (IMembershipMsgs.InnerOp[] memory path) {
+        path = new IMembershipMsgs.InnerOp[](1);
+        path[0] = IMembershipMsgs.InnerOp({
+            hashOp: IMembershipMsgs.HashOp.SHA256, prefix: hex"01", suffix: abi.encodePacked(siblings)
+        });
+    }
+
+    function test_ensureRightMost_acceptsEmptyBranchesToTheRightInATernaryTree() public view {
+        bytes32[] memory siblings = new bytes32[](2);
+        (siblings[0], siblings[1]) = (EMPTY_CHILD, EMPTY_CHILD);
+
+        m.exposedEnsureRightMost(_innerSpec(3), _firstBranchStep(siblings));
+    }
+
+    function test_ensureRightMost_rejectsAnOccupiedBranchToTheRightInATernaryTree() public {
+        IMembershipMsgs.InnerSpec memory spec = _innerSpec(3);
+        bytes32[] memory siblings = new bytes32[](2);
+
+        (siblings[0], siblings[1]) = (EMPTY_CHILD, bytes32(uint256(0xB0B)));
+        IMembershipMsgs.InnerOp[] memory path = _firstBranchStep(siblings);
+        vm.expectRevert(Membership.RightPaddingMismatch.selector);
+        m.exposedEnsureRightMost(spec, path);
+
+        (siblings[0], siblings[1]) = (bytes32(uint256(0xB0B)), EMPTY_CHILD);
+        path = _firstBranchStep(siblings);
+        vm.expectRevert(Membership.RightPaddingMismatch.selector);
+        m.exposedEnsureRightMost(spec, path);
+    }
+
+    function test_ensureRightMost_binaryTreeIsUnchanged() public {
+        IMembershipMsgs.InnerSpec memory spec = _innerSpec(2);
+        bytes32[] memory siblings = new bytes32[](1);
+
+        siblings[0] = EMPTY_CHILD;
+        m.exposedEnsureRightMost(spec, _firstBranchStep(siblings));
+
+        siblings[0] = bytes32(uint256(0xB0B));
+        IMembershipMsgs.InnerOp[] memory path = _firstBranchStep(siblings);
+        vm.expectRevert(Membership.RightPaddingMismatch.selector);
+        m.exposedEnsureRightMost(spec, path);
     }
 }
