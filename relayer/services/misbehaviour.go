@@ -395,11 +395,11 @@ func (w *Worker) BuildCosmosMisbehaviour(
 	if err != nil {
 		return PreparedCosmosMisbehaviour{}, fmt.Errorf("submit misbehaviour: ethereum timestamp: %w", err)
 	}
-	proof1, err := misbehaviourBatchProof(header1Result, firstPinned)
+	proof1, err := misbehaviourBatchProof(evidence.sigs1, header1Result, firstPinned)
 	if err != nil {
 		return PreparedCosmosMisbehaviour{}, fmt.Errorf("submit misbehaviour: proof1 metadata: %w", err)
 	}
-	proof2, err := misbehaviourBatchProof(header2Result, secondPinned)
+	proof2, err := misbehaviourBatchProof(evidence.sigs2, header2Result, secondPinned)
 	if err != nil {
 		return PreparedCosmosMisbehaviour{}, fmt.Errorf("submit misbehaviour: proof2 metadata: %w", err)
 	}
@@ -450,53 +450,26 @@ func misbehaviourConsensusState(lightBlock *relayerclient.LightBlock) (misbehavi
 }
 
 func misbehaviourBatchProof(
+	submitted []proverclient.ValidatorSignature,
 	headerProof proverclient.ProofResult,
 	pinnedSet pinnedCosmosValidatorSet,
 ) (misbehaviourContract.ISpectreClientMsgsBatchProof, error) {
-	if headerProof.Bucket <= 0 {
-		return misbehaviourContract.ISpectreClientMsgsBatchProof{}, fmt.Errorf("invalid bucket %d", headerProof.Bucket)
+	// Commit indices come from the signatures submitted for this header, not from
+	// the result: see buildProofSignerMetadata.
+	signers, err := buildProofSignerMetadata(submitted, headerProof, pinnedSet)
+	if err != nil {
+		return misbehaviourContract.ISpectreClientMsgsBatchProof{}, err
 	}
-	if len(headerProof.PaddedSigs) != headerProof.Bucket {
-		return misbehaviourContract.ISpectreClientMsgsBatchProof{}, fmt.Errorf(
-			"padded signature count %d does not match bucket %d", len(headerProof.PaddedSigs), headerProof.Bucket)
-	}
-
-	signerIndices := make([]uint32, headerProof.Bucket)
-	signerPubkeys := make([][32]byte, headerProof.Bucket)
-	active := make([]bool, headerProof.Bucket)
-	pinnedValidatorIndices := make([]uint32, headerProof.Bucket)
-	pinnedIndexByPubkey := pinnedSet.indexByPubkey()
-	for i, sig := range headerProof.PaddedSigs {
-		signerIndices[i] = uint32(maxInt(sig.Index, 0))
-		pubkey := bytesToBytes32(sig.PublicKey)
-		if sig.Active {
-			pinnedIdx, ok := pinnedIndexByPubkey[pubkey]
-			if !ok {
-				return misbehaviourContract.ISpectreClientMsgsBatchProof{}, fmt.Errorf("active signer at slot %d is not in pinned validator set", i)
-			}
-			pinnedValidatorIndices[i] = pinnedIdx
-		}
-		signerPubkeys[i] = pubkey
-		active[i] = sig.Active
-	}
-
 	return misbehaviourContract.ISpectreClientMsgsBatchProof{
 		Proof:                  headerProof.Proof,
 		Commitments:            headerProof.Commitments,
 		CommitmentPok:          headerProof.CommitmentPok,
 		Bucket:                 uint16(headerProof.Bucket),
-		SignerIndices:          signerIndices,
-		PinnedValidatorIndices: pinnedValidatorIndices,
-		SignerPubkeys:          signerPubkeys,
-		Active:                 active,
+		SignerIndices:          signers.signerIndices,
+		PinnedValidatorIndices: signers.pinnedValidatorIndices,
+		SignerPubkeys:          signers.signerPubkeys,
+		Active:                 signers.active,
 	}, nil
-}
-
-func maxInt(value, minimum int) int {
-	if value < minimum {
-		return minimum
-	}
-	return value
 }
 
 func updateHeaderToMisbehaviourHeader(h updateclientContract.ISpectreTendermintMsgsHeader) misbehaviourContract.ISpectreTendermintMsgsHeader {

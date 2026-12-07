@@ -133,7 +133,11 @@ func TestMisbehaviourBatchProof_BuildsPinnedMetadata(t *testing.T) {
 		CommitmentPok: [2]*big.Int{big.NewInt(11), big.NewInt(12)},
 	}
 
-	got, err := misbehaviourBatchProof(headerProof, pinned)
+	// The signature the relayer submitted for this header: validator 1, at
+	// commit index 7.
+	submitted := []proverclient.ValidatorSignature{{Index: 7, PublicKey: pubkey1[:], Active: true}}
+
+	got, err := misbehaviourBatchProof(submitted, headerProof, pinned)
 	if err != nil {
 		t.Fatalf("misbehaviourBatchProof: %v", err)
 	}
