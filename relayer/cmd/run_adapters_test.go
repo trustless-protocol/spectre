@@ -6,10 +6,13 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math/big"
 	"os"
+	contractICS26Router "relayer/bindings/ICS26Router"
 	"relayer/chain"
 	"relayer/relay"
 	"relayer/services"
+	"relayer/subscriber"
 	workergroup "relayer/workers"
 	"strings"
 	"testing"
@@ -186,6 +189,78 @@ func TestAckWatchHooks_ObservedReachesTheLedger(t *testing.T) {
 	settled(raw)
 	if got := svc.OverdueAcks(0); len(got) != 0 {
 		t.Fatalf("overdue = %+v after settlement, want none", got)
+	}
+}
+
+// #643: the debt is recorded from the packet as one chain wrote it, and the
+// note comes from the packet as the OTHER chain wrote it back. NoteAckObserved
+// matches the two by packet identity, so both forms must give the same one:
+// otherwise every note is dropped and the report says "not observed" of an
+// acknowledgement sitting in the relay queue. The test above cannot show that,
+// because it records and notes the same bytes.
+func TestAckWatchHooks_ObservedMatchesTheDebtAcrossChains(t *testing.T) {
+	// One packet in both forms: as Cosmos encodes it in its events
+	// (encoded_packet_hex), and as the ETH router emits it, converted the way the
+	// ETH and L2 sources convert it.
+	forms := func(t *testing.T, sourceClient, destClient string) (cosmosRaw, ethRaw []byte) {
+		t.Helper()
+		const sequence, timeout = 9, 1_900_000_000
+		value := []byte{0xde, 0xad, 0xbe, 0xef}
+		cosmos := channeltypesv2.Packet{
+			Sequence: sequence, SourceClient: sourceClient, DestinationClient: destClient, TimeoutTimestamp: timeout,
+			Payloads: []channeltypesv2.Payload{{
+				SourcePort: "transfer", DestinationPort: "transfer", Version: "ics20-1",
+				Encoding: "application/x-solidity-abi", Value: value,
+			}},
+		}
+		eth := subscriber.EthPacketToCosmosPacket(contractICS26Router.IICS26RouterMsgsPacket{
+			Sequence: sequence, SourceClient: sourceClient, DestClient: destClient, TimeoutTimestamp: timeout,
+			Payloads: []contractICS26Router.IICS26RouterMsgsPayload{{
+				SourcePort: "transfer", DestPort: "transfer", Version: "ics20-1",
+				Encoding: "application/x-solidity-abi", Value: value,
+			}},
+		}, new(big.Int).SetUint64(sequence))
+		var err error
+		if cosmosRaw, err = cosmos.Marshal(); err != nil {
+			t.Fatal(err)
+		}
+		if ethRaw, err = eth.Marshal(); err != nil {
+			t.Fatal(err)
+		}
+		return cosmosRaw, ethRaw
+	}
+
+	for _, tc := range []struct {
+		name      string
+		debt, ack func(cosmosRaw, ethRaw []byte) []byte
+		src, dst  string
+	}{
+		{
+			name: "a Cosmos send, acknowledged on Ethereum",
+			src:  "08-wasm-0", dst: "client-0",
+			debt: func(cosmosRaw, _ []byte) []byte { return cosmosRaw },
+			ack:  func(_, ethRaw []byte) []byte { return ethRaw },
+		},
+		{
+			name: "an Ethereum send, acknowledged on Cosmos",
+			src:  "client-0", dst: "08-wasm-0",
+			debt: func(_, ethRaw []byte) []byte { return ethRaw },
+			ack:  func(cosmosRaw, _ []byte) []byte { return cosmosRaw },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := services.New(nil, nil, services.DefaultConfig())
+			due, _, observed := ackWatchHooks(svc)
+			cosmosRaw, ethRaw := forms(t, tc.src, tc.dst)
+
+			if !due(tc.debt(cosmosRaw, ethRaw)) {
+				t.Fatal("recording the owed acknowledgement failed")
+			}
+			observed(tc.ack(cosmosRaw, ethRaw), services.AckAwaitingHeight)
+			if got := svc.OverdueAcks(0); len(got) != 1 || got[0].Stage != services.AckAwaitingHeight {
+				t.Fatalf("overdue = %+v, want the debt reported as waiting for its height: the note from the other chain's form of the packet did not match the debt", got)
+			}
+		})
 	}
 }
 
