@@ -3,10 +3,16 @@ package main
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"math/big"
 	"os"
+	contractICS26Router "relayer/bindings/ICS26Router"
 	"relayer/chain"
 	"relayer/relay"
 	"relayer/services"
+	"relayer/subscriber"
 	workergroup "relayer/workers"
 	"strings"
 	"testing"
@@ -94,6 +100,167 @@ func TestRunAdapterEngine_EveryModuleObservesItsClientUpdates(t *testing.T) {
 	}
 	if seen < 4 {
 		t.Fatalf("found %d relay.NewModule call(s) in cmd, expected the four relay paths", seen)
+	}
+}
+
+// #643: the overdue report can only say what happened to an owed
+// acknowledgement if the module that is handed it says so, and that is the
+// module that did NOT record the debt. The observer is an argument of
+// relay.WithAckWatch, so no module can be wired with the watch and without it
+// by leaving a line out; what is left to pin is that no call passes nil. Read
+// from the syntax tree, so a comment or a string cannot satisfy it.
+func TestRunAdapterEngine_EveryAckWatchHasAnObserver(t *testing.T) {
+	t.Parallel()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	seen := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "WithAckWatch" {
+				return true
+			}
+			if pkgName, ok := sel.X.(*ast.Ident); !ok || pkgName.Name != "relay" {
+				return true
+			}
+			seen++
+			const observerArg = 4 // interval, threshold, due, settled, observed, overdue
+			if len(call.Args) <= observerArg {
+				t.Errorf("%s: relay.WithAckWatch with %d argument(s)", fset.Position(call.Pos()), len(call.Args))
+				return true
+			}
+			if ident, ok := call.Args[observerArg].(*ast.Ident); ok && ident.Name == "nil" {
+				t.Errorf("%s: relay.WithAckWatch without an observer; this module's acknowledgements would all be reported as not observed",
+					fset.Position(call.Pos()))
+			}
+			return true
+		})
+	}
+	if seen < 4 {
+		t.Fatalf("found %d relay.WithAckWatch call(s) in cmd, expected one on each module of the two paths that record debts", seen)
+	}
+}
+
+// The observe hook is the decode half: the module hands it proto bytes and a
+// stage, and the ledger must end up describing that packet's debt.
+func TestAckWatchHooks_ObservedReachesTheLedger(t *testing.T) {
+	svc := services.New(nil, nil, services.DefaultConfig())
+	due, settled, observed := ackWatchHooks(svc)
+
+	packet := ackTestPacket(7)
+	raw, err := packet.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !due(raw) {
+		t.Fatal("recording the owed acknowledgement failed")
+	}
+	if got := svc.OverdueAcks(0); len(got) != 1 || got[0].Stage != services.AckNotObserved {
+		t.Fatalf("overdue = %+v, want one debt not yet observed", got)
+	}
+
+	observed(raw, services.AckAwaitingHeight)
+	if got := svc.OverdueAcks(0); len(got) != 1 || got[0].Stage != services.AckAwaitingHeight {
+		t.Fatalf("overdue = %+v, want the debt reported as waiting for its height", got)
+	}
+
+	// Bytes that do not decode are the relay path's to report; the hook must
+	// neither panic nor disturb the ledger.
+	observed([]byte{0xff, 0xff}, services.AckRelayFailing)
+	if got := svc.OverdueAcks(0); len(got) != 1 || got[0].Stage != services.AckAwaitingHeight {
+		t.Fatalf("overdue = %+v after an undecodable note, want it unchanged", got)
+	}
+
+	settled(raw)
+	if got := svc.OverdueAcks(0); len(got) != 0 {
+		t.Fatalf("overdue = %+v after settlement, want none", got)
+	}
+}
+
+// #643: the debt is recorded from the packet as one chain wrote it, and the
+// note comes from the packet as the OTHER chain wrote it back. NoteAckObserved
+// matches the two by packet identity, so both forms must give the same one:
+// otherwise every note is dropped and the report says "not observed" of an
+// acknowledgement sitting in the relay queue. The test above cannot show that,
+// because it records and notes the same bytes.
+func TestAckWatchHooks_ObservedMatchesTheDebtAcrossChains(t *testing.T) {
+	// One packet in both forms: as Cosmos encodes it in its events
+	// (encoded_packet_hex), and as the ETH router emits it, converted the way the
+	// ETH and L2 sources convert it.
+	forms := func(t *testing.T, sourceClient, destClient string) (cosmosRaw, ethRaw []byte) {
+		t.Helper()
+		const sequence, timeout = 9, 1_900_000_000
+		value := []byte{0xde, 0xad, 0xbe, 0xef}
+		cosmos := channeltypesv2.Packet{
+			Sequence: sequence, SourceClient: sourceClient, DestinationClient: destClient, TimeoutTimestamp: timeout,
+			Payloads: []channeltypesv2.Payload{{
+				SourcePort: "transfer", DestinationPort: "transfer", Version: "ics20-1",
+				Encoding: "application/x-solidity-abi", Value: value,
+			}},
+		}
+		eth := subscriber.EthPacketToCosmosPacket(contractICS26Router.IICS26RouterMsgsPacket{
+			Sequence: sequence, SourceClient: sourceClient, DestClient: destClient, TimeoutTimestamp: timeout,
+			Payloads: []contractICS26Router.IICS26RouterMsgsPayload{{
+				SourcePort: "transfer", DestPort: "transfer", Version: "ics20-1",
+				Encoding: "application/x-solidity-abi", Value: value,
+			}},
+		}, new(big.Int).SetUint64(sequence))
+		var err error
+		if cosmosRaw, err = cosmos.Marshal(); err != nil {
+			t.Fatal(err)
+		}
+		if ethRaw, err = eth.Marshal(); err != nil {
+			t.Fatal(err)
+		}
+		return cosmosRaw, ethRaw
+	}
+
+	for _, tc := range []struct {
+		name      string
+		debt, ack func(cosmosRaw, ethRaw []byte) []byte
+		src, dst  string
+	}{
+		{
+			name: "a Cosmos send, acknowledged on Ethereum",
+			src:  "08-wasm-0", dst: "client-0",
+			debt: func(cosmosRaw, _ []byte) []byte { return cosmosRaw },
+			ack:  func(_, ethRaw []byte) []byte { return ethRaw },
+		},
+		{
+			name: "an Ethereum send, acknowledged on Cosmos",
+			src:  "client-0", dst: "08-wasm-0",
+			debt: func(_, ethRaw []byte) []byte { return ethRaw },
+			ack:  func(cosmosRaw, _ []byte) []byte { return cosmosRaw },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := services.New(nil, nil, services.DefaultConfig())
+			due, _, observed := ackWatchHooks(svc)
+			cosmosRaw, ethRaw := forms(t, tc.src, tc.dst)
+
+			if !due(tc.debt(cosmosRaw, ethRaw)) {
+				t.Fatal("recording the owed acknowledgement failed")
+			}
+			observed(tc.ack(cosmosRaw, ethRaw), services.AckAwaitingHeight)
+			if got := svc.OverdueAcks(0); len(got) != 1 || got[0].Stage != services.AckAwaitingHeight {
+				t.Fatalf("overdue = %+v, want the debt reported as waiting for its height: the note from the other chain's form of the packet did not match the debt", got)
+			}
+		})
 	}
 }
 
