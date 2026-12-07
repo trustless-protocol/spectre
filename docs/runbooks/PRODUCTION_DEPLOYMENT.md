@@ -401,7 +401,8 @@ not already run, because ibc-go refuses a migration to the current checksum
   to an epoch after the client's latest one, and activation epochs must not
   decrease from Altair to Gloas. A client created with a wrong version for an
   active fork is repaired with `reinstantiate`, not with this variant.
-- `reinstantiate` is the only way to unfreeze the client. It deletes **every**
+- `reinstantiate` is the only way to unfreeze the client, or to bring back one
+  that has expired. It deletes **every**
   stored consensus state, then writes the new client state and its bootstrap
   consensus state. Nothing else removes a consensus state, so before this the set
   only grows. Membership proofs verify against stored consensus states only: a
@@ -416,6 +417,16 @@ not already run, because ibc-go refuses a migration to the current checksum
 consensus state without `next_sync_committee`, because a client that does not know
 its next committee cannot cross into the next sync-committee period.
 `create-clients-cosmos` always sets it; a hand-written bootstrap must too.
+
+The client expires when it is left without an update for too long. A consensus
+state knows the sync committee of its own period and of the next one, and
+verifies updates only while one of those two is on duty. Once the Cosmos block
+time is in the period after them, the client reports `Expired`, ibc-go refuses
+its updates and packet messages, and only `reinstantiate` brings it back. On
+mainnet a period is 8192 slots of 12 seconds, about 27 hours, so a client lasts
+between 27 and 55 hours after its latest update, depending on where in its
+period that update landed. A running relayer refreshes the client well inside
+that window; two operators keep it alive when one of them stops.
 
 ## Relayer operators
 

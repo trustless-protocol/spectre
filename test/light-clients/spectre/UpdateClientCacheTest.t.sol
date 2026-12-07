@@ -500,6 +500,157 @@ contract UpdateClientCacheTest is Test {
         assertTrue(updated.isFrozen, "misbehaviour still freezes");
     }
 
+    // #617 L-1: BFT time strictly increases with height. The module compares a header's time only
+    // with the consensus state it was verified against, which may be older than the latest one. A
+    // header above the latest height, verified against an older state and dated between the two,
+    // was stored as an ordinary update: a later height with an earlier time, which the timeout
+    // checks then read. ibc-go's 07-tendermint freezes the client on such a header.
+    function _clientAt1001()
+        internal
+        returns (
+            SpectreClient ics07,
+            ISpectreTendermintMsgs.ConsensusState memory trustedCS,
+            ISpectreTendermintMsgs.ValidatorSet memory pinned
+        )
+    {
+        pinned = _buildValSet(4, 0);
+        trustedCS = _trustedConsensus(pinned);
+        ics07 = _deployLightClient(trustedCS, pinned);
+        // 1000 -> 1001, dated TS_1001_NS.
+        ics07.updateApplicationState(abi.encode(_buildMsg(trustedCS, pinned, 3)));
+    }
+
+    function _assertFrozenAt1001(SpectreClient ics07) internal {
+        ISpectreTendermintMsgs.ClientState memory state =
+            abi.decode(ics07.getClientState(), (ISpectreTendermintMsgs.ClientState));
+        assertTrue(state.isFrozen, "a header out of time order must freeze the client");
+        assertEq(state.latestHeight.revisionHeight, HEIGHT_1001, "the latest height must not move");
+        vm.expectRevert(ISpectreClientErrors.ConsensusStateNotFound.selector);
+        ics07.getConsensusStateHash(HEIGHT_1002);
+    }
+
+    function test_updateApplicationState_freezes_whenNewHeightIsDatedBeforeTheLatest() public {
+        (
+            SpectreClient ics07,
+            ISpectreTendermintMsgs.ConsensusState memory trustedCS,
+            ISpectreTendermintMsgs.ValidatorSet memory pinned
+        ) = _clientAt1001();
+
+        // 1002, verified against 1000, dated after 1000 and before 1001.
+        ISpectreClientMsgs.MsgUpdateApplicationState memory outOfOrder = _buildMsgAt(
+            TRUSTED_HEIGHT, HEIGHT_1002, trustedCS, pinned, Header.hashValSet(pinned), TS_1001_NS - 5e9, 3
+        );
+        ILightClientMsgs.UpdateResult result = ics07.updateApplicationState(abi.encode(outOfOrder));
+
+        assertEq(uint8(result), uint8(ILightClientMsgs.UpdateResult.Misbehaviour));
+        _assertFrozenAt1001(ics07);
+    }
+
+    function test_updateApplicationState_freezes_whenNewHeightHasTheLatestTime() public {
+        (
+            SpectreClient ics07,
+            ISpectreTendermintMsgs.ConsensusState memory trustedCS,
+            ISpectreTendermintMsgs.ValidatorSet memory pinned
+        ) = _clientAt1001();
+
+        // Equal is not increasing either.
+        ISpectreClientMsgs.MsgUpdateApplicationState memory sameTime =
+            _buildMsgAt(TRUSTED_HEIGHT, HEIGHT_1002, trustedCS, pinned, Header.hashValSet(pinned), TS_1001_NS, 3);
+        ILightClientMsgs.UpdateResult result = ics07.updateApplicationState(abi.encode(sameTime));
+
+        assertEq(uint8(result), uint8(ILightClientMsgs.UpdateResult.Misbehaviour));
+        _assertFrozenAt1001(ics07);
+    }
+
+    // The control: the same update one nanosecond later is an ordinary update, so the two tests
+    // above fail on the time order and nothing else.
+    function test_updateApplicationState_acceptsNewHeightDatedAfterTheLatest() public {
+        (
+            SpectreClient ics07,
+            ISpectreTendermintMsgs.ConsensusState memory trustedCS,
+            ISpectreTendermintMsgs.ValidatorSet memory pinned
+        ) = _clientAt1001();
+
+        ISpectreClientMsgs.MsgUpdateApplicationState memory inOrder =
+            _buildMsgAt(TRUSTED_HEIGHT, HEIGHT_1002, trustedCS, pinned, Header.hashValSet(pinned), TS_1001_NS + 1, 3);
+        ILightClientMsgs.UpdateResult result = ics07.updateApplicationState(abi.encode(inOrder));
+
+        assertEq(uint8(result), uint8(ILightClientMsgs.UpdateResult.Update));
+        ISpectreTendermintMsgs.ClientState memory state =
+            abi.decode(ics07.getClientState(), (ISpectreTendermintMsgs.ClientState));
+        assertFalse(state.isFrozen, "an update in time order must not freeze");
+        assertEq(state.latestHeight.revisionHeight, HEIGHT_1002, "latest height");
+
+        // The latest time moved with it: 1003 dated at 1002's time is out of order now.
+        ISpectreClientMsgs.MsgUpdateApplicationState memory behind =
+            _buildMsgAt(TRUSTED_HEIGHT, 1003, trustedCS, pinned, Header.hashValSet(pinned), TS_1001_NS + 1, 3);
+        assertEq(
+            uint8(ics07.updateApplicationState(abi.encode(behind))), uint8(ILightClientMsgs.UpdateResult.Misbehaviour)
+        );
+    }
+
+    function test_updateConsensusState_freezes_whenNewHeightIsDatedBeforeTheLatest() public {
+        (
+            SpectreClient ics07,
+            ISpectreTendermintMsgs.ConsensusState memory trustedCS,
+            ISpectreTendermintMsgs.ValidatorSet memory pinned
+        ) = _clientAt1001();
+        ISpectreTendermintMsgs.ValidatorSet memory next = _buildValSet(4, 100);
+
+        ISpectreClientMsgs.MsgUpdateApplicationState memory outOfOrder =
+            _buildMsgAt(TRUSTED_HEIGHT, HEIGHT_1002, trustedCS, pinned, Header.hashValSet(next), TS_1001_NS - 5e9, 3);
+        _updateConsensusState(ics07, outOfOrder, next);
+
+        _assertFrozenAt1001(ics07);
+        (, bytes32[] memory pubkeys,) = ics07.getPinnedValidatorSet();
+        assertEq(pubkeys[0], pinned.validators[0].pubKey, "a frozen client must not rotate its pinned set");
+    }
+
+    // The latest time is also what a rotation leaves behind, and the genesis time before any update.
+    function test_updateApplicationState_freezes_whenNewHeightIsDatedBeforeARotation() public {
+        ISpectreTendermintMsgs.ValidatorSet memory pinned = _buildValSet(4, 0);
+        ISpectreTendermintMsgs.ConsensusState memory trustedCS = _trustedConsensus(pinned);
+        SpectreClient ics07 = _deployLightClient(trustedCS, pinned);
+        // 1000 -> 1001 through updateConsensusState, keeping the same set.
+        _updateConsensusState(ics07, _buildMsg(trustedCS, pinned, 3), pinned);
+
+        ISpectreClientMsgs.MsgUpdateApplicationState memory outOfOrder = _buildMsgAt(
+            TRUSTED_HEIGHT, HEIGHT_1002, trustedCS, pinned, Header.hashValSet(pinned), TS_1001_NS - 5e9, 3
+        );
+        assertEq(
+            uint8(ics07.updateApplicationState(abi.encode(outOfOrder))),
+            uint8(ILightClientMsgs.UpdateResult.Misbehaviour)
+        );
+        _assertFrozenAt1001(ics07);
+    }
+
+    // A header for a height below the latest that the client never stored is not evidence of
+    // anything: an honest older header carries an older time. It is refused, not punished.
+    function test_updateApplicationState_reverts_notFreezes_forAnUnstoredHeightBelowTheLatest() public {
+        ISpectreTendermintMsgs.ValidatorSet memory pinned = _buildValSet(4, 0);
+        ISpectreTendermintMsgs.ConsensusState memory trustedCS = _trustedConsensus(pinned);
+        SpectreClient ics07 = _deployLightClient(trustedCS, pinned);
+        // 1000 -> 1002 directly, dated TS_1002_NS - 1.
+        ics07.updateApplicationState(
+            abi.encode(
+                _buildMsgAt(
+                    TRUSTED_HEIGHT, HEIGHT_1002, trustedCS, pinned, Header.hashValSet(pinned), TS_1002_NS - 1, 3
+                )
+            )
+        );
+
+        // 1001, honestly dated before 1002.
+        ISpectreClientMsgs.MsgUpdateApplicationState memory older = _buildMsg(trustedCS, pinned, 3);
+        vm.expectRevert(
+            abi.encodeWithSelector(ISpectreClientErrors.NonMonotonicHeightUpdate.selector, HEIGHT_1002, HEIGHT_1001)
+        );
+        ics07.updateApplicationState(abi.encode(older));
+
+        ISpectreTendermintMsgs.ClientState memory state =
+            abi.decode(ics07.getClientState(), (ISpectreTendermintMsgs.ClientState));
+        assertFalse(state.isFrozen, "an honest older header must not freeze the client");
+    }
+
     function test_updateConsensusState_reverts_whenNoOpHeaderIsNotLatestHeight() public {
         ISpectreTendermintMsgs.ValidatorSet memory pinnedA = _buildValSet(4, 0);
         ISpectreTendermintMsgs.ValidatorSet memory pinnedB = _buildValSet(4, 100);

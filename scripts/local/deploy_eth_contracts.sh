@@ -1,6 +1,8 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
-set -euxo pipefail
+# bash, not sh: pipefail is not POSIX, and dash (/bin/sh on Debian and Ubuntu) rejects it.
+# No -x: a trace prints the deployer key twice, where it is assigned and where forge takes it.
+set -euo pipefail
 
 # Deploys the IBC v2 contracts (E2ETestDeploy) to a running local Ethereum devnet
 # and patches the relayer config with the resulting addresses + endpoints. The node is

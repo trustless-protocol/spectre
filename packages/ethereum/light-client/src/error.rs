@@ -137,6 +137,15 @@ pub enum EthereumIBCError {
     },
 
     #[error(
+        "the trusted consensus state is too old to verify an update with: it is in sync committee \
+        period {trusted_period}, and the current period ({current_period}) is past the next one"
+    )]
+    TrustedConsensusStateExpired {
+        trusted_period: u64,
+        current_period: u64,
+    },
+
+    #[error(
         "irrelevant update since the order of the slots in the update data, and stored data is not correct. \
         either the update_attested_slot (found {update_attested_slot}) must be > the trusted_finalized_slot \
         (found {trusted_finalized_slot}) or if it is not, then the update_attested_period \

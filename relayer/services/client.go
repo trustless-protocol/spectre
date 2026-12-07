@@ -549,30 +549,18 @@ func (w *Worker) buildCosmosClientUpdateMsg(stdCtx context.Context, ctx cosmosCl
 	if err != nil {
 		return nil, fmt.Errorf("error generating proof: %w", err)
 	}
-	bucket, paddedSigs := proofResult.Bucket, proofResult.PaddedSigs
+	bucket := proofResult.Bucket
 	proof, commitments, commitmentPok := proofResult.Proof, proofResult.Commitments, proofResult.CommitmentPok
 	log.Printf("[UpdateCosmosClient] Proof generated (bucket=%d). Sending Eth tx...", bucket)
 
-	// paddedSigs is the prover's bucket-sized slice (real signers + dummy
-	// padding); the on-chain quorum check sees the same per-slot layout the
+	// The result's slots are the prover's bucket-sized slice (real signers +
+	// dummy padding); the on-chain quorum check sees the same per-slot layout the
 	// circuit committed to. Padding slots have Active=false and zero voting
-	// power; Solidity skips them via the active flag.
-	signerIndices := make([]uint32, bucket)
-	signerPubkeys := make([][32]byte, bucket)
-	active := make([]bool, bucket)
-	pinnedValidatorIndices := make([]uint32, bucket)
-	pinnedIndexByPubkey := pinnedValidatorSet.indexByPubkey()
-	for i, s := range paddedSigs {
-		signerIndices[i] = uint32(s.Index)
-		if s.Active {
-			pinnedIdx, ok := pinnedIndexByPubkey[bytesToBytes32(s.PublicKey)]
-			if !ok {
-				return nil, fmt.Errorf("active signer at slot %d is not in pinned validator set", i)
-			}
-			pinnedValidatorIndices[i] = pinnedIdx
-		}
-		copy(signerPubkeys[i][:], s.PublicKey)
-		active[i] = s.Active
+	// power; Solidity skips them via the active flag. Commit indices come from
+	// the signatures submitted above, not from the result.
+	signers, err := buildProofSignerMetadata(extracted.Signatures, proofResult, pinnedValidatorSet)
+	if err != nil {
+		return nil, fmt.Errorf("proof metadata: %w", err)
 	}
 
 	updateTime, err := ethLatestHeaderTimestampNanos(stdCtx, ctx.evm, ctx.fetchTimeout)
@@ -589,10 +577,10 @@ func (w *Worker) buildCosmosClientUpdateMsg(stdCtx context.Context, ctx cosmosCl
 			Commitments:            commitments,
 			CommitmentPok:          commitmentPok,
 			Bucket:                 uint16(bucket),
-			SignerIndices:          signerIndices,
-			PinnedValidatorIndices: pinnedValidatorIndices,
-			SignerPubkeys:          signerPubkeys,
-			Active:                 active,
+			SignerIndices:          signers.signerIndices,
+			PinnedValidatorIndices: signers.pinnedValidatorIndices,
+			SignerPubkeys:          signers.signerPubkeys,
+			Active:                 signers.active,
 		},
 	}
 

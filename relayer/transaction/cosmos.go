@@ -981,10 +981,13 @@ func (h *Handler) sendCosmosTxBatchAtHeadroom(stdCtx context.Context, svcCtx ser
 		feeAmount = applyCosmosFeeHeadroom(feeAmount, headroomStep)
 	}
 
-	// Clamp feeAmount if gasLimit was clamped to block limit
-	if maxBlockGas > 0 && feeAmount > int64(maxBlockGas) {
-		feeAmount = int64(maxBlockGas)
-	}
+	// The fee is not clamped to the block gas limit. The default fee equals the
+	// gas limit, which the ceiling above already keeps at or under it. An
+	// operator-set fee is an amount of the fee denom, not a gas count: lowering
+	// it to maxBlockGas compared two different units, and on a chain with a
+	// small block gas limit paid less than the operator asked for, with no log
+	// line, until CheckTx refused it (#598 item 2).
+	//
 	// The operator's fee cap is a refusal, not a clamp: a fee lowered below what
 	// the chain asks is rejected at CheckTx or sits unconfirmed in the mempool.
 	// Halving a splittable batch halves its fee; one transaction cannot shrink.

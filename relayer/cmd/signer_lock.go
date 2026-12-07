@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 )
 
@@ -40,6 +42,84 @@ var signerLockDir = func() (string, error) {
 	return filepath.Join(signerLockRoot, fmt.Sprintf("%s-%d", signerLockDirName, uid)), nil
 }
 
+// signerLockRuntimeRoot is where logind keeps each user's runtime directory,
+// /run/user/<uid>: created by root, owned by the user, mode 0700. It is a
+// literal for the same reason as signerLockRoot. XDG_RUNTIME_DIR names the same
+// place, and an environment variable must not decide where the lock goes.
+const signerLockRuntimeRoot = "/run/user"
+
+// signerLockPrivateDir is this user's lock directory under their runtime
+// directory, or "" when the machine has no runtime directory for them. It is a
+// seam for lock tests, which must not take locks outside their temporary
+// directory.
+var signerLockPrivateDir = func() string {
+	return signerLockPrivateDirUnder(signerLockRuntimeRoot, os.Getuid())
+}
+
+// signerLockPrivateDirUnder is signerLockPrivateDir for a given runtime root. The
+// user's runtime directory is used only as found: it is never created here, and
+// one that is missing, a symlink, another user's, or writable by others counts as
+// absent.
+func signerLockPrivateDirUnder(runtimeRoot string, uid int) string {
+	if uid < 0 {
+		return ""
+	}
+	runtime := filepath.Join(runtimeRoot, strconv.Itoa(uid))
+	if err := checkSignerLockDir(runtime); err != nil {
+		return ""
+	}
+	return filepath.Join(runtime, signerLockDirName)
+}
+
+// signerLockDirs returns every directory a signer lock is taken in, each created
+// and checked. A process holds its lock in all of them.
+//
+// The shared directory under /tmp has a predictable name in a directory every
+// local user can write, so another account can create it first and this user's
+// relayer then refuses to start until root removes it (#617 L-9). No other
+// account can create anything under the user's runtime directory, so when the
+// machine has one the lock is taken there as well, and a shared directory that
+// cannot be trusted no longer stops the process.
+//
+// Both, not the private one instead: two processes are held apart only by a lock
+// they both take. A relayer that locks only under /tmp -- an older build, or one
+// started while the user had no runtime directory -- must still collide with this
+// one, and it does as long as the shared directory is usable.
+func signerLockDirs() ([]string, error) {
+	shared, err := signerLockDir()
+	if err != nil {
+		return nil, err
+	}
+	private := signerLockPrivateDir()
+	if private == "" {
+		if err := ensureSignerLockDir(shared); err != nil {
+			return nil, err
+		}
+		return []string{shared}, nil
+	}
+
+	var dirs []string
+	privateErr := ensureSignerLockDir(private)
+	if privateErr == nil {
+		dirs = append(dirs, private)
+	}
+	sharedErr := ensureSignerLockDir(shared)
+	if sharedErr == nil {
+		dirs = append(dirs, shared)
+	}
+	switch {
+	case len(dirs) == 0:
+		return nil, errors.Join(sharedErr, privateErr)
+	case sharedErr != nil:
+		log.Printf("WARN %v. Taking the signer lock in %q only, which no other account can create. "+
+			"A relayer that locks only under %s (an older build, or one started without a runtime directory) "+
+			"is not held off by it", sharedErr, private, signerLockRoot)
+	case privateErr != nil:
+		log.Printf("WARN %v. Taking the signer lock in %q only", privateErr, shared)
+	}
+	return dirs, nil
+}
+
 // signerLockOwner is the uid the lock directory must belong to. A seam only so a
 // test can stand in for a directory another user owns.
 var signerLockOwner = os.Getuid
@@ -57,6 +137,13 @@ func ensureSignerLockDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("signer lock: create %q: %w", dir, err)
 	}
+	return checkSignerLockDir(dir)
+}
+
+// checkSignerLockDir is the trust check of ensureSignerLockDir without the
+// create: dir must already be a real directory, owned by this user, that no one
+// else can write.
+func checkSignerLockDir(dir string) error {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return fmt.Errorf("signer lock: inspect %q: %w", dir, err)

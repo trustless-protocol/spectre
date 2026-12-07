@@ -246,15 +246,12 @@ func numericChainIDLess(a, b string) bool {
 }
 
 func acquireEVMSignerLockKeys(keys []evmSignerLockKey) (release func(), err error) {
-	dir, err := signerLockDir()
+	dirs, err := signerLockDirs()
 	if err != nil {
-		return nil, err
-	}
-	if err := ensureSignerLockDir(dir); err != nil {
 		return nil, fmt.Errorf("EVM %w", err)
 	}
 
-	files := make([]*os.File, 0, len(keys))
+	files := make([]*os.File, 0, len(dirs)*len(keys))
 	release = func() {
 		for i := len(files) - 1; i >= 0; i-- {
 			_ = syscall.Flock(int(files[i].Fd()), syscall.LOCK_UN)
@@ -262,23 +259,27 @@ func acquireEVMSignerLockKeys(keys []evmSignerLockKey) (release func(), err erro
 		}
 	}
 
-	for _, key := range keys {
-		path := evmSignerLockPathForDir(dir, key)
-		file, err := openSignerLockFile(path)
-		if err != nil {
-			release()
-			return nil, fmt.Errorf("EVM signer lock: open %q: %w", path, err)
+	// Every directory, in the order signerLockDirs gives them: a process is held
+	// off by any one lock another process holds.
+	for _, dir := range dirs {
+		for _, key := range keys {
+			path := evmSignerLockPathForDir(dir, key)
+			file, err := openSignerLockFile(path)
+			if err != nil {
+				release()
+				return nil, fmt.Errorf("EVM signer lock: open %q: %w", path, err)
+			}
+			if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+				_ = file.Close()
+				release()
+				return nil, fmt.Errorf(
+					"another relayer process on this machine is already signing EVM transactions with %s on chain id %s "+
+						"(lock: %s). The two processes share ETH_PRIVATE_KEY's nonce domain, so one would hand out a nonce the other has already used; "+
+						"give this process its own ETH_PRIVATE_KEY, stop the other process, or use a different EVM chain",
+					key.address.Hex(), key.chainID, path)
+			}
+			files = append(files, file)
 		}
-		if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-			_ = file.Close()
-			release()
-			return nil, fmt.Errorf(
-				"another relayer process on this machine is already signing EVM transactions with %s on chain id %s "+
-					"(lock: %s). The two processes share ETH_PRIVATE_KEY's nonce domain, so one would hand out a nonce the other has already used; "+
-					"give this process its own ETH_PRIVATE_KEY, stop the other process, or use a different EVM chain",
-				key.address.Hex(), key.chainID, path)
-		}
-		files = append(files, file)
 	}
 	return release, nil
 }

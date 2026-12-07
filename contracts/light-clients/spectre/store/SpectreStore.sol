@@ -36,6 +36,9 @@ library SpectreStore {
         mapping(uint64 height => PinnedValidatorSetSnapshot snapshot) snapshots;
         uint64[] snapshotHeights;
         uint128 pinnedTimestamp;
+        // The consensus-state timestamp at `clientState.latestHeight`: the stored neighbour below any
+        // new height. Shares a slot with `pinnedTimestamp`.
+        uint128 latestTimestamp;
     }
 
     /// @notice ERC-7201 slot for the SpectreClient store.
