@@ -199,7 +199,7 @@ mod tests {
     use cosmwasm_std::{
         coins, from_json,
         testing::{message_info, mock_env},
-        Binary,
+        Binary, Timestamp,
     };
     use ethereum_light_client::test_utils::fixtures::{self, InitialState, StepsFixture};
 
@@ -236,8 +236,11 @@ mod tests {
         let eth_client_state = crate::state::get_eth_client_state(deps.as_ref().storage).unwrap();
         assert!(eth_client_state.is_frozen);
 
-        // Query status
-        let res = crate::query::status(deps.as_ref()).unwrap();
+        // Query status, long after the client's sync committees went off duty: a frozen client
+        // reports frozen, not expired.
+        let mut env = mock_env();
+        env.block.time = Timestamp::from_seconds(eth_client_state.genesis_time).plus_days(365);
+        let res = crate::query::status(deps.as_ref(), &env).unwrap();
         let status_result: crate::msg::StatusResult = from_json(res).unwrap();
         assert_eq!("Frozen", status_result.status);
 

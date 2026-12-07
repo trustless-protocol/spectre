@@ -8,7 +8,7 @@ pub mod v1_2_0 {
             message_info, mock_dependencies, mock_env, MockApi, MockQuerier,
             MockQuerierCustomHandlerResult, MockStorage,
         },
-        Binary, OwnedDeps, SystemResult, Timestamp,
+        Binary, OwnedDeps, SystemResult,
     };
     use ethereum_light_client::{
         header::Header,
@@ -26,7 +26,10 @@ pub mod v1_2_0 {
     };
     use ibc_proto::ibc::lightclients::wasm::v1::ClientMessage;
 
-    use crate::{contract, msg, test::helpers::mk_deps};
+    use crate::{
+        contract, msg,
+        test::helpers::{block_time_after_signing, mk_deps},
+    };
 
     pub fn custom_query_handler(query: &EthereumCustomQuery) -> MockQuerierCustomHandlerResult {
         match query {
@@ -143,16 +146,7 @@ pub mod v1_2_0 {
 
         for header_bz in client_msgs {
             let header: Header = serde_json::from_slice(&header_bz).unwrap();
-            env.block.time = Timestamp::from_seconds(
-                header
-                    .consensus_update
-                    .attested_header
-                    .execution
-                    .as_ref()
-                    .unwrap()
-                    .timestamp
-                    + 1000,
-            );
+            env.block.time = block_time_after_signing(&new_deps.storage, &header);
 
             let query_verify_client_msg =
                 msg::QueryMsg::VerifyClientMessage(msg::VerifyClientMessageMsg {
@@ -190,16 +184,7 @@ pub mod v1_2_0 {
 
         for header_bz in client_msgs {
             let header: Header = serde_json::from_slice(&header_bz).unwrap();
-            env.block.time = Timestamp::from_seconds(
-                header
-                    .consensus_update
-                    .attested_header
-                    .execution
-                    .as_ref()
-                    .unwrap()
-                    .timestamp
-                    + 1000,
-            );
+            env.block.time = block_time_after_signing(&new_deps.storage, &header);
 
             let query_verify_client_msg =
                 msg::QueryMsg::VerifyClientMessage(msg::VerifyClientMessageMsg {

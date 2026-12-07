@@ -142,16 +142,33 @@ pub fn timestamp_at_height(
 }
 
 /// Gets the status of the light client
+///
+/// A client that is not frozen is expired once its latest consensus state can no longer verify an
+/// update: the wall clock is past the sync committee period after the one of its latest slot (see
+/// `ClientState::sync_committees_expired_at`). No update is accepted from then on, so the client
+/// can only be recovered by governance.
 /// # Returns
 /// The current status of the client
 /// # Errors
 /// Errors if the client state can't be deserialized.
-pub fn status(deps: Deps<EthereumCustomQuery>) -> Result<Binary, ContractError> {
+pub fn status(deps: Deps<EthereumCustomQuery>, env: &Env) -> Result<Binary, ContractError> {
     let eth_client_state = get_eth_client_state(deps.storage)?;
 
     if eth_client_state.is_frozen {
         return Ok(to_json_binary(&StatusResult {
             status: Status::Frozen.to_string(),
+        })?);
+    }
+
+    // A block time before the chain's genesis has no slot; that is not an expiry.
+    let expired = eth_client_state
+        .compute_slot_at_timestamp(env.block.time.seconds())
+        .is_some_and(|current_slot| {
+            eth_client_state.sync_committees_expired_at(eth_client_state.latest_slot, current_slot)
+        });
+    if expired {
+        return Ok(to_json_binary(&StatusResult {
+            status: Status::Expired.to_string(),
         })?);
     }
 
@@ -181,7 +198,7 @@ mod tests {
             TimestampAtHeightResult, VerifyClientMessageMsg,
         },
         query::timestamp_at_height,
-        test::helpers::mk_deps,
+        test::helpers::{block_time_after_signing, mk_deps},
     };
 
     use super::verify_client_message;
@@ -230,16 +247,7 @@ mod tests {
         let header_bz: Vec<u8> = serde_json::to_vec(&header).unwrap();
 
         let mut env = mock_env();
-        env.block.time = Timestamp::from_seconds(
-            header
-                .consensus_update
-                .attested_header
-                .execution
-                .as_ref()
-                .unwrap()
-                .timestamp
-                + 1000,
-        );
+        env.block.time = block_time_after_signing(&deps.storage, &header);
 
         verify_client_message(
             deps.as_ref(),
@@ -360,5 +368,113 @@ mod tests {
         let res = query(deps.as_ref(), mock_env(), QueryMsg::Status(StatusMsg {})).unwrap();
         let status_response: StatusResult = from_json(&res).unwrap();
         assert_eq!("Active", status_response.status);
+    }
+
+    /// The fixture's client, its first update, and the time its latest consensus state expires:
+    /// the first slot of the sync committee period after the next one.
+    fn client_and_expiry() -> (
+        cosmwasm_std::OwnedDeps<
+            cosmwasm_std::testing::MockStorage,
+            cosmwasm_std::testing::MockApi,
+            cosmwasm_std::testing::MockQuerier<crate::custom_query::EthereumCustomQuery>,
+            crate::custom_query::EthereumCustomQuery,
+        >,
+        Header,
+        u64,
+    ) {
+        let mut deps = mk_deps();
+        let creator = deps.api.addr_make("creator");
+        let info = message_info(&creator, &coins(1, "uatom"));
+        let fixture: StepsFixture =
+            fixtures::load("Test_ICS20TransferERC20TokenfromEthereumToCosmosAndBack");
+        let initial_state: InitialState = fixture.get_data_at_step(0);
+        let client_state = initial_state.client_state;
+        instantiate(
+            deps.as_mut(),
+            mock_env(),
+            info,
+            crate::msg::InstantiateMsg {
+                client_state: serde_json::to_vec(&client_state).unwrap().into(),
+                consensus_state: serde_json::to_vec(&initial_state.consensus_state)
+                    .unwrap()
+                    .into(),
+                checksum: b"checksum".into(),
+            },
+        )
+        .unwrap();
+
+        let relayer_messages: RelayerMessages = fixture.get_data_at_step(1);
+        let (update_client_msgs, _, _, _) = relayer_messages.get_sdk_msgs();
+        let client_msg = ClientMessage::decode(
+            update_client_msgs[0]
+                .client_message
+                .clone()
+                .unwrap()
+                .value
+                .as_slice(),
+        )
+        .unwrap();
+        let header: Header = serde_json::from_slice(client_msg.data.as_slice()).unwrap();
+
+        let slots_per_period =
+            client_state.slots_per_epoch * client_state.epochs_per_sync_committee_period;
+        let latest_period =
+            client_state.compute_sync_committee_period_at_slot(client_state.latest_slot);
+        let expiry = client_state.compute_timestamp_at_slot((latest_period + 2) * slots_per_period);
+        (deps, header, expiry)
+    }
+
+    fn status_at(
+        deps: cosmwasm_std::Deps<crate::custom_query::EthereumCustomQuery>,
+        seconds: u64,
+    ) -> String {
+        let mut env = mock_env();
+        env.block.time = Timestamp::from_seconds(seconds);
+        let res = query(deps, env, QueryMsg::Status(StatusMsg {})).unwrap();
+        from_json::<StatusResult>(&res).unwrap().status
+    }
+
+    #[test]
+    fn status_is_expired_once_the_latest_consensus_state_cannot_verify_an_update() {
+        let (deps, _, expiry) = client_and_expiry();
+
+        assert_eq!("Active", status_at(deps.as_ref(), expiry - 1));
+        assert_eq!("Expired", status_at(deps.as_ref(), expiry));
+        assert_eq!(
+            "Expired",
+            status_at(deps.as_ref(), expiry + 365 * 24 * 60 * 60)
+        );
+    }
+
+    #[test]
+    fn status_before_the_chain_genesis_is_active() {
+        let (deps, _, _) = client_and_expiry();
+
+        assert_eq!("Active", status_at(deps.as_ref(), 0));
+    }
+
+    /// The status and the update check turn at the same second.
+    #[test]
+    fn an_expired_client_refuses_the_update_it_accepted_a_second_earlier() {
+        let (deps, header, expiry) = client_and_expiry();
+        let verify_at = |seconds: u64| {
+            let mut env = mock_env();
+            env.block.time = Timestamp::from_seconds(seconds);
+            verify_client_message(
+                deps.as_ref(),
+                env,
+                VerifyClientMessageMsg {
+                    client_message: serde_json::to_vec(&header).unwrap().into(),
+                },
+            )
+        };
+
+        verify_at(expiry - 1).unwrap();
+        assert!(matches!(
+            verify_at(expiry),
+            Err(crate::ContractError::VerifyClientMessageFailed(
+                ethereum_light_client::error::EthereumIBCError::TrustedConsensusStateExpired { .. }
+            ))
+        ));
     }
 }

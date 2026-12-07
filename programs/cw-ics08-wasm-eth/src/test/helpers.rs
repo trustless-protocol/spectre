@@ -5,12 +5,27 @@ use cosmwasm_std::{
     testing::{
         mock_dependencies, MockApi, MockQuerier, MockQuerierCustomHandlerResult, MockStorage,
     },
-    Binary, OwnedDeps, SystemResult,
+    Binary, OwnedDeps, Storage, SystemResult, Timestamp,
 };
-use ethereum_light_client::test_utils::bls_verifier::{aggreagate, fast_aggregate_verify};
+use ethereum_light_client::{
+    header::Header,
+    test_utils::bls_verifier::{aggreagate, fast_aggregate_verify},
+};
 use ethereum_types::consensus::bls::{BlsPublicKey, BlsSignature};
 
-use crate::custom_query::EthereumCustomQuery;
+use crate::{custom_query::EthereumCustomQuery, state::get_eth_client_state};
+
+/// The block time one slot after `header` was signed.
+///
+/// The client refuses an update once the wall clock is past the sync committee period after the
+/// trusted one, so a test clock has to stay close to the header it submits.
+pub fn block_time_after_signing(storage: &dyn Storage, header: &Header) -> Timestamp {
+    let client_state = get_eth_client_state(storage).unwrap();
+    Timestamp::from_seconds(
+        client_state.compute_timestamp_at_slot(header.consensus_update.signature_slot)
+            + client_state.seconds_per_slot,
+    )
+}
 
 pub fn custom_query_handler(query: &EthereumCustomQuery) -> MockQuerierCustomHandlerResult {
     match query {
