@@ -149,11 +149,13 @@ func (s *Services) CosmosConfig() Config { return s.cosmosConfig }
 // RotatePinnedSet force-rotates the on-chain SpectreClient's pinned
 // validator set (RefreshCosmosClient with forceRotation=true), regardless of how
 // much overlap remains. This is the guaranteed rotation, run on a fixed cadence
-// by relay.WithPeriodicUpdate: the per-packet and expiry-driven
-// refresh paths only rotate when overlap has already decayed to the threshold, so
-// during a quiet period (no packet traffic) the pinned set could otherwise decay
-// below the 2/3 quorum needed to update OR rotate the client — bricking it. This
-// call keeps the pinned set fresh independent of packet flow. Side-effect-free on
+// by relay.WithPeriodicUpdate: the per-packet path only rotates when overlap has
+// already decayed to the threshold, and the expiry-driven refresh only once the
+// client is inside its expiry margin (it then forces the same rotation, and
+// relay counts it as this one, #643). So during a quiet period (no packet
+// traffic) the pinned set could otherwise decay below the 2/3 quorum needed to
+// update OR rotate the client — bricking it. This call keeps the pinned set
+// fresh independent of packet flow. Side-effect-free on
 // the adapter's cursors (the expiry is driven by ClientExpiresAt, not a seeded
 // timestamp), so it only submits the rotation tx.
 func (s *Services) RotatePinnedSet(stdCtx context.Context, cosmos CosmosEndpoint, evm EVMEndpoint, routerClientID string) error {

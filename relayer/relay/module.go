@@ -13,7 +13,6 @@ import (
 	"relayer/services"
 	workergroup "relayer/workers"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -57,6 +56,11 @@ const defaultScanInterval = 30 * time.Second
 // finalized L2 frontier is the slowest and sits tens of minutes behind the head,
 // so the threshold has to clear that or a perfectly healthy packet would be
 // reported as overdue.
+//
+// It does not always clear it: an acknowledgement written on an Ethereum or L2
+// source waits for finality, and that can outlast the threshold on an ordinary
+// transfer. Such a packet is still reported -- the age is the alert -- but as
+// observed and waiting for its height, not as missing (reportOverdueAcks).
 const (
 	defaultAckWatchInterval = 5 * time.Minute
 	defaultAckOverdueAfter  = 15 * time.Minute
@@ -96,6 +100,7 @@ type Module struct {
 	ackDue              AckDueFunc
 	ackSettled          AckSettledFunc
 	overdueAcks         OverdueAcksFunc
+	ackObserved         AckObservedFunc
 	ackWatchInterval    time.Duration
 	ackOverdueAfter     time.Duration
 	flushInterval       time.Duration
@@ -126,6 +131,11 @@ type Module struct {
 	// beats records when each background loop last completed a pass, so a quiet
 	// direction can be told from a wedged one without a goroutine dump.
 	beats *heartbeats
+
+	// maintenance is held by whichever of refreshLoop and periodicUpdateLoop is
+	// refreshing the client, across its freshness check and its update, and
+	// records when the last refresh finished. See maintenance.go.
+	maintenance *maintenanceGate
 
 	// lastHeight is the highest source height whose ClientUpdate we have
 	// submitted. It enforces the append-only / monotonic invariant across the
@@ -165,6 +175,12 @@ type Module struct {
 	// batchMu. See update_hold.go.
 	updateProbeAt time.Time
 	updateBackoff time.Duration
+
+	// passRelayable is the relayable source height the last relayLocked pass
+	// read, zero when it stopped before reading one. A stalled flush pass says
+	// with it which of the acknowledgements it did not reach are still above the
+	// frontier (noteAcksNotReachedLocked). Guarded by batchMu.
+	passRelayable uint64
 
 	// clientInactive is set while the destination's light client refuses every
 	// message (frozen, or on Cosmos otherwise not Active); clientProbeAt and
@@ -226,8 +242,9 @@ type waitLogState struct {
 func NewModule(name, clientID string, src chain.Source, dst chain.Destination, builder chain.Builder, opts ...Option) *Module {
 	m := &Module{
 		name: name, clientID: clientID, src: src, dst: dst, builder: builder,
-		waits: newWaitTracker(),
-		beats: newHeartbeats(),
+		waits:       newWaitTracker(),
+		beats:       newHeartbeats(),
+		maintenance: newMaintenanceGate(),
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -483,7 +500,7 @@ func (m *Module) flushBatches(ctx context.Context, outstanding, held int, unsett
 			return
 		}
 		batch := unsettled[start:min(start+size, len(unsettled))]
-		sent, heldLate, stalled := m.flushBatch(ctx, batch, n, total)
+		sent, heldLate, stalled := m.flushBatch(ctx, batch, unsettled[start+len(batch):], n, total)
 		offered += sent
 		held += heldLate
 		if stalled {
@@ -513,7 +530,12 @@ func (m *Module) flushBatches(ctx context.Context, outstanding, held int, unsett
 // flushBatch relays one batch of a flush pass under batchMu. It reports how many
 // packets it handed to relayLocked, how many the drop ledger held back, and
 // whether the batch stalled (see relayLocked).
-func (m *Module) flushBatch(ctx context.Context, batch []chain.Event, n, total int) (sent, held int, stalled bool) {
+//
+// rest is what the pass listed behind this batch. When the batch stalls, the
+// pass stops there, and their acknowledgements are noted before the lock is
+// let go: a live pass that takes it next then writes over these notes, never
+// the other way round (noteAcksNotReachedLocked).
+func (m *Module) flushBatch(ctx context.Context, batch, rest []chain.Event, n, total int) (sent, held int, stalled bool) {
 	m.batchMu.Lock()
 	defer m.batchMu.Unlock()
 	// Re-check under the lock. The filter in flushOnce is an optimisation and
@@ -546,6 +568,9 @@ func (m *Module) flushBatch(ctx context.Context, batch []chain.Event, n, total i
 	// The re-queue list is discarded, as flushOnce explains: the next pass lists
 	// whatever is still outstanding.
 	_, stalled = m.relayLocked(ctx, batch, false) // keepAllowed in flushOnce already filtered them
+	if stalled && ctx.Err() == nil {
+		m.noteAcksNotReachedLocked(rest, m.passRelayable)
+	}
 	return len(batch), held, stalled
 }
 
@@ -577,6 +602,7 @@ func (m *Module) dropSettled(ctx context.Context, candidates []chain.Event) []ch
 			continue
 		}
 		m.clearDrop(e.Type, e.Raw)
+		m.noteAckSettled(e)
 	}
 	return unsettled
 }
@@ -633,10 +659,15 @@ func forcedRotationPollInterval(interval time.Duration) time.Duration {
 // transient failure of the infrequent update is retried promptly rather than
 // waiting a full interval. A caught-up source is polled separately: no proof or
 // transaction failed, and the pinned snapshot still needs its rotation.
+//
+// A run the client no longer needs is skipped: the expiry refresh rotates the
+// same snapshot, and a rotation it finished counts as this update's own
+// (#643, maintenance.go).
 func (m *Module) periodicUpdateLoop(ctx context.Context) {
 	// The first fire uses the on-chain-freshness-derived initial delay (0 = due
 	// now); every fire after that uses the full interval (a success resets the
-	// on-chain timestamp to now) or the failure backoff.
+	// on-chain timestamp to now), the failure backoff, or -- after a skipped run
+	// -- what is left of the interval since the expiry refresh's rotation.
 	timer := time.NewTimer(m.periodicUpdateInitialDelay)
 	defer timer.Stop()
 	var backoff time.Duration // 0 = healthy; grows on consecutive failures
@@ -659,24 +690,40 @@ func (m *Module) periodicUpdateLoop(ctx context.Context) {
 				timer.Reset(next)
 				continue
 			}
+			// The expiry refresh rotates the same snapshot, so this run waits for
+			// one in flight and then asks whether it is still owed (maintenance.go).
+			leave, ok := m.enterMaintenance(ctx, workerPeriodicUpdate, "periodic update", m.periodicPatience)
+			if !ok {
+				return
+			}
 			next := m.periodicUpdateInterval
-			err := m.periodicUpdate(ctx)
+			notDueFor, held, err := m.runPeriodicUpdate(ctx, leave)
 			switch {
+			case held:
+				// The hold owns the cadence from here, exactly as on the held branch
+				// above, instead of a backoff that keeps paying for reverts. Armed
+				// by a refusal of this run, or by the refresh this run waited out.
+				backoff = 0
+				next = min(periodicUpdateBackoffMax, m.periodicUpdateInterval)
+				m.beats.record(workerPeriodicUpdate, "held: destination client not active; next in "+next.String())
+				timer.Reset(next)
+				continue
+			case notDueFor > 0:
+				// Not a failure and not a run: whatever backoff was building belonged
+				// to a rotation that has since landed by another route.
+				backoff = 0
+				next = notDueFor
+				log.Printf("[%s UpdateClient] periodic update skipped: the expiry refresh rotated the client since this run was scheduled; next in %s",
+					m.name, next.Round(time.Second))
+				m.beats.record(workerPeriodicUpdate, "skipped: the expiry refresh rotated the client; next in "+next.Round(time.Second).String())
+				timer.Reset(next)
+				continue
 			case err == nil:
 				backoff = 0 // success resets the backoff
 			case errors.Is(err, services.ErrForcedRotationNotReady):
 				backoff = 0
 				next = forcedRotationPollInterval(m.periodicUpdateInterval)
 				log.Printf("[%s UpdateClient] waiting for a new source block to rotate the pinned set; retrying after %s", m.name, next)
-			case m.armClientHoldFrom(ctx, err):
-				// Refused by an inactive client: the hold owns the cadence from here,
-				// exactly as on the held branch above, instead of a backoff that
-				// keeps paying for reverts.
-				backoff = 0
-				next = min(periodicUpdateBackoffMax, m.periodicUpdateInterval)
-				m.beats.record(workerPeriodicUpdate, "held: destination client not active; next in "+next.String())
-				timer.Reset(next)
-				continue
 			default:
 				// Exponential backoff on repeated failure (1m→15m) so a persistently
 				// failing client-update tx does not resubmit every interval and drain
@@ -766,10 +813,10 @@ func (m *Module) handOverDeliveredSend(p chain.RelayPacket) {
 	}
 }
 
-// ackWatchLoop names acknowledgements that never came back. It reports rather
-// than acts: an overdue ack is not automatically recoverable -- the packet has a
-// receipt on the destination, so it can never be timed out either -- and the
-// operator needs the sequence before anything else can be decided.
+// ackWatchLoop names acknowledgements still owed past the threshold. It reports
+// rather than acts: an overdue ack is not automatically recoverable -- the
+// packet has a receipt on the destination, so it can never be timed out either
+// -- and the operator needs the sequence before anything else can be decided.
 func (m *Module) ackWatchLoop(ctx context.Context) {
 	ticker := time.NewTicker(m.ackWatchInterval)
 	defer ticker.Stop()
@@ -781,22 +828,68 @@ func (m *Module) ackWatchLoop(ctx context.Context) {
 			if ctx.Err() != nil { // select may pick the tick even when ctx is done
 				return
 			}
-			overdue := m.overdueAcks(m.ackOverdueAfter)
-			if len(overdue) == 0 {
-				continue
-			}
-			shown := overdue
-			if len(shown) > waitListLimit {
-				shown = shown[:waitListLimit]
-			}
-			line := strings.Join(shown, ", ")
-			if len(overdue) > len(shown) {
-				line += fmt.Sprintf(", +%d more", len(overdue)-len(shown))
-			}
-			log.Printf("WARN [%s Relay] %d acknowledgement(s) owed for more than %s and never seen: %s",
-				m.name, len(overdue), m.ackOverdueAfter, line)
+			m.reportOverdueAcks(m.overdueAcks(m.ackOverdueAfter))
 		}
 	}
+}
+
+// overdueAckStages is the order the overdue report is written in and what it
+// says of each stage. The acknowledgement nobody observed comes first: it is
+// the one no other line in the log is about.
+var overdueAckStages = []struct {
+	stage services.AckStage
+	owed  string // what the record is
+	what  string // what this relayer knows of the acknowledgement
+}{
+	{services.AckNotObserved, "owed", ", not observed by this relayer since it started"},
+	{services.AckRelayFailing, "owed", ", observed but failing to relay"},
+	{services.AckHeld, "owed", ", observed and held back by this relayer (a hold on the path, or its packet filter)"},
+	{services.AckAwaitingHeight, "owed", ", observed and waiting for a relayable source height"},
+	{services.AckAwaitingClient, "owed", ", observed and waiting for the destination client to cover its height"},
+	{services.AckSeen, "owed", ", observed and not relayed yet"},
+	{services.AckSettledNotCleared, "recorded as owed", ", already settled on chain (the record is still open)"},
+}
+
+// reportOverdueAcks writes one line per stage that has an overdue
+// acknowledgement in it.
+//
+// Every overdue acknowledgement is still reported, whatever its stage: the age
+// is the alert. What changed is that the line no longer claims one cause for
+// all of them. It said "never seen" of an acknowledgement that was sitting in
+// this relayer's own waiting queue until its source height finalized -- which
+// outlasts the threshold on an ordinary transfer from an Ethereum source -- and
+// that sent an operator looking for a lost event that was not lost (#643).
+//
+// A stage with no row above is still reported, on a line that claims nothing
+// about it: a stage added later must not drop debts out of the alert.
+func (m *Module) reportOverdueAcks(overdue []services.OverdueAck) {
+	described := make([]bool, len(overdue))
+	for _, group := range overdueAckStages {
+		var names []string
+		for i, ack := range overdue {
+			if ack.Stage == group.stage {
+				names = append(names, ack.Name)
+				described[i] = true
+			}
+		}
+		m.logOverdueAcks(names, group.owed, group.what)
+	}
+	var rest []string
+	for i, ack := range overdue {
+		if !described[i] {
+			rest = append(rest, ack.Name)
+		}
+	}
+	m.logOverdueAcks(rest, "owed", "")
+}
+
+func (m *Module) logOverdueAcks(names []string, owed, what string) {
+	if len(names) == 0 {
+		return
+	}
+	log.Printf("WARN [%s Relay] %d acknowledgement(s) %s for more than %s%s: %s",
+		m.name, len(names), owed, m.ackOverdueAfter, what,
+		joinCapped(len(names), func(i int) string { return names[i] }))
 }
 
 // allIndices returns [0, n) — every position in a batch (whole-batch re-queue).

@@ -120,6 +120,11 @@ func WithClientUpdateObserver(observer ClientUpdateObserver) Option {
 // A restart near the rotation deadline therefore fires promptly instead of
 // waiting a whole fresh interval — the guarantee that keeps the pinned set above
 // quorum. A negative initialDelay is treated as 0 (due now).
+//
+// The update must refresh what the expiry refresh refreshes: a rotation the
+// expiry refresh finishes counts as one, and the next periodic update is owed
+// one interval after it (#643, maintenance.go). Both rotate the SpectreClient's
+// pinned set wherever this is wired.
 func WithPeriodicUpdate(interval, initialDelay time.Duration, periodicUpdate PeriodicUpdateFunc) Option {
 	return func(m *Module) {
 		if interval <= 0 {
@@ -148,10 +153,15 @@ type AckDueFunc func(packet []byte) bool
 type AckSettledFunc func(packet []byte)
 
 // OverdueAcksFunc lists packets whose acknowledgement has been owed longer than
-// the configured threshold, oldest first.
-type OverdueAcksFunc func(threshold time.Duration) []string
+// the configured threshold, oldest first, each with how far the relayer got
+// with it.
+type OverdueAcksFunc func(threshold time.Duration) []services.OverdueAck
 
-// WithAckWatch names the acknowledgements that never came back.
+// AckObservedFunc notes that this path was handed an acknowledgement, and how
+// far it got with it.
+type AckObservedFunc func(packet []byte, stage services.AckStage)
+
+// WithAckWatch names the acknowledgements that have not come back.
 //
 // waitTracker can only follow packets it OBSERVED. An acknowledgement written
 // while the relayer was down, or outside the scan window, produces no event to
@@ -163,9 +173,21 @@ type OverdueAcksFunc func(threshold time.Duration) []string
 // The record must be DURABLE or it says nothing after the restart that is the
 // most likely reason the ack was missed in the first place.
 //
+// observed tells the same ledger what this path does with each acknowledgement
+// it is handed, so the report can say whether an owed acknowledgement was never
+// observed, is waiting for a source height it can be proven at, is held back,
+// or is failing to relay (#643). It is an argument here, and not an option of
+// its own, because it belongs on BOTH modules of a path exactly as due and
+// settled do: the acknowledgement of a receive one module delivered is relayed
+// by the other, and a path wired with the watch and without the observer
+// reports every owed acknowledgement as not observed.
+//
 // interval <= 0 falls back to defaultAckWatchInterval; threshold <= 0 to
 // defaultAckOverdueAfter.
-func WithAckWatch(interval, threshold time.Duration, due AckDueFunc, settled AckSettledFunc, overdue OverdueAcksFunc) Option {
+func WithAckWatch(
+	interval, threshold time.Duration,
+	due AckDueFunc, settled AckSettledFunc, observed AckObservedFunc, overdue OverdueAcksFunc,
+) Option {
 	return func(m *Module) {
 		if interval <= 0 {
 			interval = defaultAckWatchInterval
@@ -175,6 +197,7 @@ func WithAckWatch(interval, threshold time.Duration, due AckDueFunc, settled Ack
 		}
 		m.ackDue = due
 		m.ackSettled = settled
+		m.ackObserved = observed
 		m.overdueAcks = overdue
 		m.ackWatchInterval = interval
 		m.ackOverdueAfter = threshold
