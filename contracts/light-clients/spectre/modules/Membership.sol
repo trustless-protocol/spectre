@@ -680,8 +680,7 @@ contract Membership is IMembership {
 
             bool isEmpty = true;
             uint256 childSize = uint256(innerSpec.childSize);
-            // The suffix holds every branch to the right of this one (ics23
-            // `rightBranchesAreEmpty`), as the prefix does for the left in `ensureLeftMost`.
+            // The suffix holds every branch to the right of this one (ics23 `rightBranchesAreEmpty`).
             if (rightBranches == 0 || innerOp.suffix.length != rightBranches * childSize) {
                 isEmpty = false;
             } else {
