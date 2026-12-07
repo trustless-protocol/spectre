@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -60,36 +61,44 @@ func acquireCosmosSignerLock() (release func(), err error) {
 		return func() {}, nil
 	}
 
-	dir, err := signerLockDir()
+	dirs, err := signerLockDirs()
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureSignerLockDir(dir); err != nil {
-		return nil, err
-	}
-	path := filepath.Join(dir, signerLockPrefix+address+".lock")
 
-	file, err := openSignerLockFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("signer lock: open %q: %w", path, err)
-	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		file.Close()
-		return nil, fmt.Errorf(
-			"another relayer process on this machine is already signing Cosmos transactions with %s "+
-				"(lock: %s). A2 decided one signing key per process: two processes sharing one key each "+
-				"believe they own the account sequence, and the loser of every race sees "+
-				"\"account sequence mismatch\", which names neither the other process nor the shared key. "+
-				"Give this process its own COSMOS_PRIVATE_KEY, or stop the other one",
-			address, path)
+	// The files are kept open on purpose: closing one drops its flock, so the
+	// descriptors ARE the lock.
+	var files []*os.File
+	release = func() {
+		for i := len(files) - 1; i >= 0; i-- {
+			_ = syscall.Flock(int(files[i].Fd()), syscall.LOCK_UN)
+			_ = files[i].Close()
+		}
 	}
 
-	// The file is kept open on purpose: closing it drops the flock, so the
-	// descriptor IS the lock.
-	return func() {
-		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-		file.Close()
-	}, nil
+	// Every directory signerLockDirs gives: a process is held off by any one lock
+	// another process holds.
+	for _, dir := range dirs {
+		path := filepath.Join(dir, signerLockPrefix+address+".lock")
+		file, err := openSignerLockFile(path)
+		if err != nil {
+			release()
+			return nil, fmt.Errorf("signer lock: open %q: %w", path, err)
+		}
+		if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			_ = file.Close()
+			release()
+			return nil, fmt.Errorf(
+				"another relayer process on this machine is already signing Cosmos transactions with %s "+
+					"(lock: %s). A2 decided one signing key per process: two processes sharing one key each "+
+					"believe they own the account sequence, and the loser of every race sees "+
+					"\"account sequence mismatch\", which names neither the other process nor the shared key. "+
+					"Give this process its own COSMOS_PRIVATE_KEY, or stop the other one",
+				address, path)
+		}
+		files = append(files, file)
+	}
+	return release, nil
 }
 
 // signerLockPathFor is the lock file a given address would take. Exported to the

@@ -1,5 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
+# bash, not sh: pipefail is not POSIX, and dash (/bin/sh on Debian and Ubuntu) rejects it.
 set -euxo pipefail
 
 cd "$(dirname "$0")/../.."
