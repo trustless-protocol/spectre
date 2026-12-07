@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import { Test } from "forge-std/Test.sol";
+
+import { Membership } from "contracts/light-clients/spectre/modules/Membership.sol";
+import { IMembershipMsgs } from "contracts/light-clients/spectre/messages/IMembershipMsgs.sol";
+
+contract MembershipSpecConformanceHarness is Membership {
+    function exposedCheckExistenceProof(
+        IMembershipMsgs.ExistenceProof memory proof,
+        IMembershipMsgs.ProofSpec memory spec
+    )
+        external
+        view
+    {
+        checkExistenceProof(proof, spec);
+    }
+}
+
+/// @notice Places where Membership.sol accepted a proof shape, or read a spec, differently from the
+///         ics23 reference implementation (#599 MB-02 to MB-07). None is reachable with a valid root
+///         under the two shipped specs; each test pins the reference behaviour.
+contract MembershipSpecConformanceTest is Test {
+    MembershipSpecConformanceHarness internal m;
+
+    function setUp() public {
+        m = new MembershipSpecConformanceHarness();
+    }
+
+    /// @dev An IAVL inner op whose child is the left one: height, size 1, version 1 (zigzag
+    ///      varints), the length prefix of the child hash, and the right sibling in the suffix.
+    function _iavlInnerOp(uint8 height) internal pure returns (IMembershipMsgs.InnerOp memory) {
+        return IMembershipMsgs.InnerOp({
+            hashOp: IMembershipMsgs.HashOp.SHA256,
+            prefix: abi.encodePacked(uint8(height * 2), hex"020220"),
+            suffix: abi.encodePacked(hex"20", bytes32(uint256(0xB0B)))
+        });
+    }
+
+    function _iavlProof(uint8[] memory heights) internal pure returns (IMembershipMsgs.ExistenceProof memory) {
+        IMembershipMsgs.InnerOp[] memory path = new IMembershipMsgs.InnerOp[](heights.length);
+        for (uint256 i = 0; i < heights.length; i++) {
+            path[i] = _iavlInnerOp(heights[i]);
+        }
+        return IMembershipMsgs.ExistenceProof({
+            key: bytes("key"),
+            value: bytes("value"),
+            leaf: IMembershipMsgs.LeafOp({
+                hashOp: IMembershipMsgs.HashOp.SHA256,
+                prehashKey: IMembershipMsgs.HashOp.NO_HASH,
+                prehashValue: IMembershipMsgs.HashOp.SHA256,
+                prefix: hex"000202"
+            }),
+            path: path
+        });
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // MB-02: the height of an IAVL inner op is at least its distance from the leaf
+
+    function test_iavlInnerOp_acceptsHeightEqualToItsDistanceFromTheLeaf() public view {
+        uint8[] memory heights = new uint8[](3);
+        (heights[0], heights[1], heights[2]) = (1, 2, 3);
+        m.exposedCheckExistenceProof(_iavlProof(heights), m.iavlSpec());
+    }
+
+    function test_iavlInnerOp_acceptsHeightAboveItsDistanceFromTheLeaf() public view {
+        // An unbalanced tree: the sibling subtrees are deeper than this path.
+        uint8[] memory heights = new uint8[](3);
+        (heights[0], heights[1], heights[2]) = (2, 3, 5);
+        m.exposedCheckExistenceProof(_iavlProof(heights), m.iavlSpec());
+    }
+
+    function test_iavlInnerOp_rejectsHeightBelowItsDistanceFromTheLeaf() public {
+        // The second inner op is two levels above the leaf and claims height 1.
+        uint8[] memory heights = new uint8[](2);
+        (heights[0], heights[1]) = (1, 1);
+        IMembershipMsgs.ExistenceProof memory proof = _iavlProof(heights);
+        IMembershipMsgs.ProofSpec memory spec = m.iavlSpec();
+
+        vm.expectRevert(Membership.InvalidIavlPrefixHeight.selector);
+        m.exposedCheckExistenceProof(proof, spec);
+    }
+
+    function test_iavlInnerOp_rejectsHeightZeroForTheFirstInnerOp() public {
+        uint8[] memory heights = new uint8[](1);
+        heights[0] = 0;
+        IMembershipMsgs.ExistenceProof memory proof = _iavlProof(heights);
+        IMembershipMsgs.ProofSpec memory spec = m.iavlSpec();
+
+        vm.expectRevert(Membership.InvalidIavlPrefixHeight.selector);
+        m.exposedCheckExistenceProof(proof, spec);
+    }
+}

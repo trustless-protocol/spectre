@@ -370,7 +370,10 @@ contract Membership is IMembership {
             IMembershipMsgs.InnerOp memory innerOp = proof.path[i];
 
             if (spec.specType == IMembershipMsgs.SpecType.IAVL) {
-                uint256 remainingLength = ensureIavlPrefix(innerOp.prefix, 0);
+                // An IAVL node's height is at least its distance from the leaf: the inner op at
+                // index i sits i + 1 levels above it (ics23 `validateIavlOps(op, idx + 1)`).
+                // `i` is below MAX_PROOF_DEPTH here, so the casts cannot truncate.
+                uint256 remainingLength = ensureIavlPrefix(innerOp.prefix, int64(uint64(i + 1)));
                 if (remainingLength != 0) {
                     // 1 byte due to containing length prefix for left hash.
                     // 33 bytes due to IAVL length prefix + left hash + next IAVL legnth prefix
