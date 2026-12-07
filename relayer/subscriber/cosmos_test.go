@@ -87,6 +87,7 @@ func TestCosmosStartupRecoveryLookbackBlocksFromEnv(t *testing.T) {
 	}{
 		{name: "empty uses bounded default", raw: "", want: 256},
 		{name: "invalid uses bounded default", raw: "not-a-number", want: 256},
+		{name: "all means full history", raw: "all", want: 0},
 		{name: "zero means full history", raw: "0", want: 0},
 		{name: "custom bounded value", raw: "5000", want: 5000},
 	}
