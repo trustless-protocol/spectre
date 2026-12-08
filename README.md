@@ -66,7 +66,10 @@ The commands that prove (`start` with a Cosmos-sourced path, `update-client`,
 | `--prover-vk-sha256` / `PROVER_VK_SHA256` | Optional. `N=<sha256>` per bucket (comma-separated in the variable): the prover's verifying key must have this digest, or the command refuses it. Take it from `n{N}_verifying_key` in the `provenance.json` of the build whose verifier is deployed; `scripts/local/check_prover_pairing.sh` prints the line. Unset, the relayer warns and does not check |
 
 Such a command stops at startup, naming the address, when it is not set or when
-nothing answers there within 30 seconds.
+nothing answers there within 30 seconds. It also stops when `proverd` proves on
+another curve than the contracts verify: the proofs are Groth16 over BLS12-381,
+672 bytes each, and `proverd` names its curve in `Info`. A `proverd` built
+before the move from BN254 names none and is refused.
 
 The circuit, the keys and the GPU backend belong to spectre-prover; its README
 covers building and running it. In this repository:
@@ -147,6 +150,28 @@ on-chain. Do not regenerate for a live deployment before that redeploy is agreed
 |---|---|
 | `just build-prover-artifacts` (`scripts/solidity/build-prover-artifacts.sh`) | The supported path. Covers the configured buckets (N4 by default). Generates into ignored staging (`.artifacts/solidity/prover`), smoke-tests it, checks that the staged set is complete, publishes it (including the smoke proof used by `Groth16OnchainProofTest`) and records provenance. Does nothing when every artifact exists, unless `--force` is passed. It does not pass `-tags=icicle`, so it cannot use the GPU backend |
 | spectre-prover's `cmd/setup-circuits <keys> <verifiers>`, run directly | Writes into the directories it is given. Keeps a bucket that already has keys unless `-force` is passed |
+
+### Chains that can verify a proof
+
+The generated verifiers check a Groth16 proof over BLS12-381 with two of the
+EIP-2537 precompiles: multi-scalar multiplication at `0x0c` and the pairing
+check at `0x0f`. Ethereum has them since Pectra; another EVM chain may not. On
+a chain without them no proof can be checked, so `SignatureVerifier` refuses to
+deploy there (`MissingBLS12Precompiles()`) and a generated verifier reverts for
+every proof.
+
+Ask the chain before deploying to it:
+
+```bash
+# The pairing of two points at infinity is 1, and zero times the point at infinity is that
+# point (128 zero bytes). A chain without the precompiles answers 0x to both.
+cast call --rpc-url <rpc> 0x000000000000000000000000000000000000000f --data 0x$(printf '0%.0s' {1..768})
+cast call --rpc-url <rpc> 0x000000000000000000000000000000000000000c --data 0x$(printf '0%.0s' {1..320})
+```
+
+A `forge script` run without `--broadcast` cannot tell: it executes the
+deployment with forge's own precompiles, whatever the chain behind `--rpc-url`
+has, and reports success. The deployment transaction itself fails.
 
 ## Logging
 

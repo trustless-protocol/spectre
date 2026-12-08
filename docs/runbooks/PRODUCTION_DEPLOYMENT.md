@@ -37,6 +37,13 @@ charges several times more gas to create a contract: run both commands there wit
 `FOUNDRY_EVM_VERSION=amsterdam FOUNDRY_EXPERIMENTAL=true` (solc accepts `amsterdam` only in experimental
 mode). The compiled code is the same under both forks; only its metadata differs.
 
+The target chain must have the EIP-2537 precompiles: `SignatureVerifier` and the bucket verifiers
+check Groth16 proofs over BLS12-381 with them. Run the two `cast call` checks of
+[Chains that can verify a proof](../../README.md#chains-that-can-verify-a-proof) against `<rpc>` before
+`ProductionDeploy`. Without the precompiles the deployment of `SignatureVerifier` reverts with
+`MissingBLS12Precompiles()`, but only when it is broadcast: a run without `--broadcast` reports
+success, and by then the `AccessManager` before it is already deployed.
+
 | Script | Variables it reads |
 |---|---|
 | Both | `GOVERNANCE_ADMIN`, `BOOTSTRAP_ACCOUNT`, `RELAYER_ACCOUNT`, `PAUSER_1`, `PAUSER_2`, `UNPAUSER_ACCOUNT`, `UPGRADER_ACCOUNT`, `RATE_LIMITER_ACCOUNT`, `MISBEHAVIOUR_WATCHER`, `SECURITY_DELAY`, `PRODUCTION_ESCROW_CONFIG`, `VERIFIER_N4` to `VERIFIER_N128`, and the optional `UPGRADE_GUARDIAN_ACCOUNT` and `RELAYER_ACCOUNT_2` |
