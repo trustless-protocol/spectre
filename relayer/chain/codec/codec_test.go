@@ -1,6 +1,7 @@
 package codec
 
 import (
+	"bytes"
 	"math/big"
 	"testing"
 
@@ -10,15 +11,17 @@ import (
 
 // TestCosmosUpdate_GobRoundTrip guards the Cosmos->ETH codec: the ETH
 // destination must recover the exact typed message the groth16 builder produced,
-// including the big.Int proof fields, across the opaque []byte boundary.
+// including the proof bytes, across the opaque []byte boundary.
 func TestCosmosUpdate_GobRoundTrip(t *testing.T) {
 	const kindConsensusUpdate = 1 // services.ConsensusUpdate
+	proof := make([]byte, 672)
+	for i := range proof {
+		proof[i] = byte(i + 1)
+	}
 	appMsg := updateclientContract.ISpectreClientMsgsMsgUpdateApplicationState{
 		Time: big.NewInt(1_700_000_000),
 		Proof: updateclientContract.ISpectreClientMsgsBatchProof{
-			Proof:                  [8]*big.Int{big.NewInt(1), big.NewInt(2), big.NewInt(3), big.NewInt(4), big.NewInt(5), big.NewInt(6), big.NewInt(7), big.NewInt(8)},
-			Commitments:            [4]*big.Int{big.NewInt(9), big.NewInt(10), big.NewInt(13), big.NewInt(14)},
-			CommitmentPok:          [2]*big.Int{big.NewInt(11), big.NewInt(12)},
+			Proof:                  proof,
 			Bucket:                 4,
 			SignerIndices:          []uint32{0, 1, 2, 3},
 			PinnedValidatorIndices: []uint32{0, 1, 2, 3},
@@ -42,10 +45,8 @@ func TestCosmosUpdate_GobRoundTrip(t *testing.T) {
 	if got.Time.Cmp(appMsg.Time) != 0 {
 		t.Fatalf("Time: want %s, got %s", appMsg.Time, got.Time)
 	}
-	for i := range appMsg.Proof.Proof {
-		if got.Proof.Proof[i].Cmp(appMsg.Proof.Proof[i]) != 0 {
-			t.Fatalf("Proof[%d]: want %s, got %s", i, appMsg.Proof.Proof[i], got.Proof.Proof[i])
-		}
+	if !bytes.Equal(got.Proof.Proof, proof) {
+		t.Fatalf("Proof: want %x, got %x", proof, got.Proof.Proof)
 	}
 	if got.Proof.Bucket != 4 || len(got.Proof.Active) != 4 || got.Proof.Active[3] {
 		t.Fatalf("proof metadata mangled: %+v", got.Proof)

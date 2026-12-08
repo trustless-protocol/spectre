@@ -365,9 +365,7 @@ contract UpdateClientGasTest is Test {
         msg_.trustedConsensusState = trustedCS;
         msg_.proposedHeader = header;
         msg_.time = header.signedHeader.header.time;
-        msg_.proof.proof = [uint256(0), 0, 0, 0, 0, 0, 0, 0];
-        msg_.proof.commitments = [uint256(0), 0, 0, 0];
-        msg_.proof.commitmentPok = [uint256(0), 0];
+        msg_.proof.proof = new bytes(672);
         msg_.proof.bucket = bucket;
         msg_.proof.signerIndices = idx;
         msg_.proof.signerPubkeys = pks;

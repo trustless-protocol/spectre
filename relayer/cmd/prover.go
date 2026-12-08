@@ -135,6 +135,9 @@ func dialProver(ctx context.Context, cmd *cobra.Command, logger *zap.Logger) (pr
 		return nil, fmt.Errorf("refusing the prover at %s (pins from --%s / %s): %w",
 			addr, flagProverVKSHA256, envProverVKSHA256, err)
 	}
+	if errors.Is(err, proverclient.ErrCurveMismatch) {
+		return nil, fmt.Errorf("refusing the prover at %s: %w", addr, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to reach prover: %w", err)
 	}

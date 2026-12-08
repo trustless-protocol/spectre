@@ -550,7 +550,6 @@ func (w *Worker) buildCosmosClientUpdateMsg(stdCtx context.Context, ctx cosmosCl
 		return nil, fmt.Errorf("error generating proof: %w", err)
 	}
 	bucket := proofResult.Bucket
-	proof, commitments, commitmentPok := proofResult.Proof, proofResult.Commitments, proofResult.CommitmentPok
 	log.Printf("[UpdateCosmosClient] Proof generated (bucket=%d). Sending Eth tx...", bucket)
 
 	// The result's slots are the prover's bucket-sized slice (real signers +
@@ -573,9 +572,7 @@ func (w *Worker) buildCosmosClientUpdateMsg(stdCtx context.Context, ctx cosmosCl
 		ProposedHeader:        proposedHeader,
 		Time:                  updateTime,
 		Proof: updateclientContract.ISpectreClientMsgsBatchProof{
-			Proof:                  proof,
-			Commitments:            commitments,
-			CommitmentPok:          commitmentPok,
+			Proof:                  proofResult.Proof,
 			Bucket:                 uint16(bucket),
 			SignerIndices:          signers.signerIndices,
 			PinnedValidatorIndices: signers.pinnedValidatorIndices,

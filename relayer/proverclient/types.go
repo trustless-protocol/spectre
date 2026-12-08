@@ -16,8 +16,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math/big"
 )
+
+// Curve is the pairing curve of every proof this relayer sends on-chain, as the prover
+// names it in Info. SignatureVerifier and its Groth16Verifier_N{N} check BLS12-381 proofs
+// and nothing else, so a prover on another curve is refused (ErrCurveMismatch).
+const Curve = "bls12-381"
+
+// ProofLen is the length of a proof: Ar (96) ‖ Bs (192) ‖ Krs (96) ‖ C0 (96) ‖ C1 (96) ‖
+// PoK (96), uncompressed BLS12-381 points. It is SignatureVerifier.PROOF_BYTES_LEN.
+const ProofLen = 672
 
 // ValidatorSignature is one slot of a proof batch: the Ed25519 signature a validator
 // produced over its canonical vote bytes, plus the metadata the on-chain quorum check
@@ -86,11 +94,11 @@ type ProofJob struct {
 // on-chain call carries. The signature, the signed bytes and the voting power stay with
 // the prover.
 type ProofResult struct {
-	Bucket        int
-	PaddedSigs    []ValidatorSignature
-	Proof         [8]*big.Int
-	Commitments   [4]*big.Int // C0 then C1, each an (x, y) pair
-	CommitmentPok [2]*big.Int
+	Bucket     int
+	PaddedSigs []ValidatorSignature
+	// Proof is the `proof` argument of Groth16Verifier_N{Bucket}.verifyProof, ProofLen
+	// bytes. The relayer passes it on unchanged (BatchProof.proof).
+	Proof []byte
 }
 
 // ErrProofFailed is returned by WaitProof when the prover stored a terminal failure. The
@@ -136,4 +144,8 @@ var (
 	// selected under an older MaxBucket. Not permanent: MaxBucket already reflects the
 	// prover's current set, so the next attempt selects within it.
 	ErrNoBucketFits = errors.New("no bucket the prover serves fits the signatures")
+	// ErrCurveMismatch: the prover proves on another curve than Curve, or does not say
+	// (a proverd from before it reported one). No verifier this relayer submits to can
+	// check its proofs, so the client refuses it until the prover is replaced.
+	ErrCurveMismatch = errors.New("prover proves on another curve")
 )

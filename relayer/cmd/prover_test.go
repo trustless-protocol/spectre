@@ -129,13 +129,26 @@ func TestDialProver_UnreachableNamesTheAddressAndGivesUp(t *testing.T) {
 	}
 }
 
-// infoOnlyProver answers Info and nothing else.
+// infoOnlyProver answers Info and nothing else. It reports the relayer's curve unless
+// otherCurve is set, and then that one ("-" for a prover that reports none).
 type infoOnlyProver struct {
 	proverpb.UnimplementedProverServiceServer
+	otherCurve string
 }
 
-func (infoOnlyProver) Info(context.Context, *proverpb.InfoRequest) (*proverpb.InfoResponse, error) {
-	return &proverpb.InfoResponse{Buckets: []*proverpb.BucketInfo{{Bucket: 4, VkSha256: make([]byte, 32)}}}, nil
+func (p infoOnlyProver) Info(context.Context, *proverpb.InfoRequest) (*proverpb.InfoResponse, error) {
+	curve := proverclient.Curve
+	switch p.otherCurve {
+	case "":
+	case "-":
+		curve = ""
+	default:
+		curve = p.otherCurve
+	}
+	return &proverpb.InfoResponse{
+		Curve:   curve,
+		Buckets: []*proverpb.BucketInfo{{Bucket: 4, VkSha256: make([]byte, 32)}},
+	}, nil
 }
 
 func TestDialProver_ConnectsToARunningProver(t *testing.T) {
@@ -342,15 +355,48 @@ func TestResolveVKPins(t *testing.T) {
 // serveInfoOnlyProver starts infoOnlyProver (bucket 4, zero vk digest) on loopback.
 func serveInfoOnlyProver(t *testing.T) string {
 	t.Helper()
+	return serveProver(t, infoOnlyProver{})
+}
+
+func serveProver(t *testing.T, p infoOnlyProver) string {
+	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	gs := grpc.NewServer()
-	proverpb.RegisterProverServiceServer(gs, infoOnlyProver{})
+	proverpb.RegisterProverServiceServer(gs, p)
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(gs.Stop)
 	return lis.Addr().String()
+}
+
+// The relayer does not start against a prover whose proofs its verifiers cannot check:
+// one on BN254, or a proverd from before Info named the curve.
+func TestDialProver_RefusesAProverOnAnotherCurve(t *testing.T) {
+	for name, tc := range map[string]struct{ otherCurve, want string }{
+		"another curve":     {"bn254", "proves on bn254"},
+		"no curve reported": {"-", "does not report its curve"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			addr := serveProver(t, infoOnlyProver{otherCurve: tc.otherCurve})
+			t.Setenv(envProverAddr, addr)
+			t.Setenv(envProverVKSHA256, "")
+			start := time.Now()
+			_, err := dialProver(context.Background(), proverFlagCommand(), zap.NewNop())
+			if !errors.Is(err, proverclient.ErrCurveMismatch) {
+				t.Fatalf("err = %v, want ErrCurveMismatch", err)
+			}
+			for _, want := range []string{"refusing the prover at " + addr, tc.want, proverclient.Curve} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("err = %v, want it to contain %q", err, want)
+				}
+			}
+			if time.Since(start) > 5*time.Second {
+				t.Fatalf("took %s: a prover on another curve must be refused at once", time.Since(start))
+			}
+		})
+	}
 }
 
 func TestDialProver_RefusesAProverWithAnotherKey(t *testing.T) {

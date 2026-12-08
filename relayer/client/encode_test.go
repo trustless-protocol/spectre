@@ -29,12 +29,12 @@ func fullyPopulatedApplicationStateMsg() updateClientContract.ISpectreClientMsgs
 	validatorsHash[0] = 0x88
 	validatorsHash[1] = 0xbe
 
-	zero8 := [8]*big.Int{}
-	for i := range zero8 {
-		zero8[i] = big.NewInt(0)
+	// Not a proof any verifier accepts: 672 bytes that are all different from their
+	// neighbours, so an encoder that drops, pads or reorders them is caught.
+	proof := make([]byte, 672)
+	for i := range proof {
+		proof[i] = byte(i + 1)
 	}
-	zero2 := [2]*big.Int{big.NewInt(0), big.NewInt(0)}
-	zero4 := [4]*big.Int{big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0)}
 
 	msg := updateClientContract.ISpectreClientMsgsMsgUpdateApplicationState{
 		TrustedConsensusState: updateClientContract.ISpectreTendermintMsgsConsensusState{
@@ -64,9 +64,7 @@ func fullyPopulatedApplicationStateMsg() updateClientContract.ISpectreClientMsgs
 		},
 		Time: big.NewInt(1700000002000000000),
 		Proof: updateClientContract.ISpectreClientMsgsBatchProof{
-			Proof:                  zero8,
-			Commitments:            zero4,
-			CommitmentPok:          zero2,
+			Proof:                  proof,
 			Bucket:                 16,
 			SignerIndices:          []uint32{0, 1},
 			PinnedValidatorIndices: []uint32{7, 8},
@@ -120,6 +118,9 @@ func TestEncodeUpdateApplicationStateMsg_MatchesGeneratedABI(t *testing.T) {
 	}
 	if len(decoded.Proof.PinnedValidatorIndices) != 2 || decoded.Proof.PinnedValidatorIndices[0] != 7 || decoded.Proof.PinnedValidatorIndices[1] != 8 {
 		t.Fatalf("pinned validator indices decoded incorrectly: %+v", decoded.Proof.PinnedValidatorIndices)
+	}
+	if !bytes.Equal(decoded.Proof.Proof, msg.Proof.Proof) {
+		t.Fatalf("proof bytes decoded incorrectly:\n got=%x\nwant=%x", decoded.Proof.Proof, msg.Proof.Proof)
 	}
 	if got := decoded.ProposedHeader.SignedHeader.Commit.CommitSigs; len(got) != 1 || got[0].Flag != 2 || got[0].ValidatorAddress != ([20]byte{0x12, 0x34, 0x56, 0x78}) {
 		t.Fatalf("commit signatures decoded incorrectly: %+v", got)

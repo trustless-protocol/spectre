@@ -21,7 +21,7 @@ func digestOf(b byte) [32]byte { return [32]byte(bytes.Repeat([]byte{b}, 32)) }
 // infoWithDigests reports each bucket with the given verifying-key digest.
 func infoWithDigests(digests map[uint32][32]byte) func(int) (*proverpb.InfoResponse, error) {
 	return func(int) (*proverpb.InfoResponse, error) {
-		resp := &proverpb.InfoResponse{}
+		resp := &proverpb.InfoResponse{Curve: Curve}
 		for bucket, d := range digests {
 			resp.Buckets = append(resp.Buckets, &proverpb.BucketInfo{Bucket: bucket, VkSha256: append([]byte(nil), d[:]...)})
 		}

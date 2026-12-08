@@ -21,7 +21,7 @@
 // about to prove, not only the one that answered at startup.
 //
 // A proof is never trusted until it is well formed: GetProof refuses to return a result
-// whose element counts or widths are wrong, because the relayer would send it on-chain.
+// whose proof has the wrong length, because the relayer would send it on-chain.
 
 package proverclient
 
@@ -31,7 +31,6 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"math/big"
 	"regexp"
 	"sort"
 	"strconv"
@@ -49,9 +48,8 @@ import (
 )
 
 const (
-	proofIDLen      = 32
-	fieldElementLen = 32
-	pubKeyLen       = 32
+	proofIDLen = 32
+	pubKeyLen  = 32
 
 	defaultCallTimeout  = 30 * time.Second
 	defaultPollInterval = 200 * time.Millisecond
@@ -163,12 +161,20 @@ func New(ctx context.Context, conn *grpc.ClientConn, opts ...Option) (*Client, e
 	return c, nil
 }
 
-// applyInfo checks what the prover reports (some bucket, keys matching the pins) and
-// takes the bucket ceiling from it. On a failed check nothing changes, so the next
-// SubmitProof checks again. The full vk digests are logged when the client connects and
-// whenever they change, so an operator without pins can compare them with
+// applyInfo checks what the prover reports (the curve, some bucket, keys matching the
+// pins) and takes the bucket ceiling from it. On a failed check nothing changes, so the
+// next SubmitProof checks again. The full vk digests are logged when the client connects
+// and whenever they change, so an operator without pins can compare them with
 // provenance.json.
 func (c *Client) applyInfo(info *proverpb.InfoResponse) error {
+	if got := info.GetCurve(); got != Curve {
+		if got == "" {
+			return fmt.Errorf("%w: the prover at %s does not report its curve, so it is a proverd from before %s; upgrade it",
+				ErrCurveMismatch, c.target, Curve)
+		}
+		return fmt.Errorf("%w: the prover at %s proves on %s, the contracts this relayer submits to verify %s",
+			ErrCurveMismatch, c.target, got, Curve)
+	}
 	buckets := info.GetBuckets()
 	if len(buckets) == 0 {
 		return fmt.Errorf("prover at %s reports no buckets: it has no circuit artifacts loaded", c.target)
@@ -302,10 +308,10 @@ func (c *Client) callContext(parent context.Context) (context.Context, context.C
 // deterministic proof id, and enqueues. A duplicate submit returns the same id. When
 // ctx ends first, the error is ctx's own, not a prover failure.
 //
-// It re-reads Info first. A prover whose keys no longer match the pins is refused
-// (ErrVKMismatch) before it proves anything; one that no longer serves a bucket large
-// enough for sigs gets ErrNoBucketFits, after MaxBucket has been lowered for the next
-// selection.
+// It re-reads Info first. A prover on another curve (ErrCurveMismatch), or whose keys no
+// longer match the pins (ErrVKMismatch), is refused before it proves anything; one that
+// no longer serves a bucket large enough for sigs gets ErrNoBucketFits, after MaxBucket
+// has been lowered for the next selection.
 func (c *Client) SubmitProof(ctx context.Context, sigs []ValidatorSignature) (ProofID, error) {
 	req := &proverpb.SubmitProofRequest{Signatures: make([]*proverpb.ValidatorSignature, len(sigs))}
 	for i, s := range sigs {
@@ -474,7 +480,7 @@ func mapStatus(err error) error {
 }
 
 // resultFromWire decodes a finished proof, refusing anything the verifier contract could
-// not take: a wrong element count, a wrong width, or a padded-signer list that does not
+// not take: a proof that is not ProofLen bytes, or a padded-signer list that does not
 // match the bucket.
 func resultFromWire(r *proverpb.ProofResult) (ProofResult, error) {
 	if r == nil {
@@ -498,27 +504,9 @@ func resultFromWire(r *proverpb.ProofResult) (ProofResult, error) {
 			Active:    s.GetActive(),
 		}
 	}
-	if err := elementsFromWire("proof", r.GetProof(), out.Proof[:]); err != nil {
-		return ProofResult{}, err
+	if got := len(r.GetProof()); got != ProofLen {
+		return ProofResult{}, fmt.Errorf("proof is %d bytes, want %d", got, ProofLen)
 	}
-	if err := elementsFromWire("commitments", r.GetCommitments(), out.Commitments[:]); err != nil {
-		return ProofResult{}, err
-	}
-	if err := elementsFromWire("commitment_pok", r.GetCommitmentPok(), out.CommitmentPok[:]); err != nil {
-		return ProofResult{}, err
-	}
+	out.Proof = append([]byte(nil), r.GetProof()...)
 	return out, nil
-}
-
-func elementsFromWire(name string, in [][]byte, out []*big.Int) error {
-	if len(in) != len(out) {
-		return fmt.Errorf("%s has %d elements, want %d", name, len(in), len(out))
-	}
-	for i, b := range in {
-		if len(b) != fieldElementLen {
-			return fmt.Errorf("%s[%d] is %d bytes, want %d", name, i, len(b), fieldElementLen)
-		}
-		out[i] = new(big.Int).SetBytes(b)
-	}
-	return nil
 }

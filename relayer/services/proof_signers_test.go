@@ -2,7 +2,6 @@ package services
 
 import (
 	"bytes"
-	"math/big"
 	"strings"
 	"testing"
 
@@ -32,6 +31,16 @@ func proofSignerFixture() (submitted []proverclient.ValidatorSignature, pinned p
 	return submitted, pinned, keys
 }
 
+// testProofBytes is proverclient.ProofLen bytes that all differ from their neighbours.
+// No verifier accepts it; the tests only check that it is carried over unchanged.
+func testProofBytes() []byte {
+	proof := make([]byte, proverclient.ProofLen)
+	for i := range proof {
+		proof[i] = byte(i + 1)
+	}
+	return proof
+}
+
 // resultWith is a bucket-4 proof result whose three active slots carry the given
 // indices, followed by one padding slot.
 func resultWith(keys [3][32]byte, indices [3]int, paddingIndex int) proverclient.ProofResult {
@@ -43,9 +52,7 @@ func resultWith(keys [3][32]byte, indices [3]int, paddingIndex int) proverclient
 			{Index: indices[2], PublicKey: keys[2][:], Active: true},
 			{Index: paddingIndex, PublicKey: make([]byte, 32), Active: false},
 		},
-		Proof:         [8]*big.Int{big.NewInt(1), big.NewInt(2), big.NewInt(3), big.NewInt(4), big.NewInt(5), big.NewInt(6), big.NewInt(7), big.NewInt(8)},
-		Commitments:   [4]*big.Int{big.NewInt(9), big.NewInt(10), big.NewInt(13), big.NewInt(14)},
-		CommitmentPok: [2]*big.Int{big.NewInt(11), big.NewInt(12)},
+		Proof: testProofBytes(),
 	}
 }
 
@@ -168,7 +175,7 @@ func TestMisbehaviourBatchProof_UsesTheSubmittedIndices(t *testing.T) {
 	if idx := got.SignerIndices; len(idx) != 4 || idx[0] != 10 || idx[1] != 11 || idx[2] != 12 || idx[3] != 0 {
 		t.Fatalf("signer indices = %v, want the submitted [10 11 12] and 0 for the padding slot", idx)
 	}
-	if got.Bucket != 4 || got.Proof[0].Int64() != 1 {
-		t.Fatalf("the proof itself was not carried over: bucket=%d proof[0]=%v", got.Bucket, got.Proof[0])
+	if got.Bucket != 4 || !bytes.Equal(got.Proof, testProofBytes()) {
+		t.Fatalf("the proof itself was not carried over: bucket=%d proof=%x", got.Bucket, got.Proof)
 	}
 }

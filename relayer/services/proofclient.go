@@ -29,7 +29,8 @@ type awaitProofFunc func(context.Context, Prover, []proverclient.ValidatorSignat
 //	ErrQueueFull         → backoff and resubmit
 //	ErrStoreUnavailable  → backoff and resubmit
 //	ErrNoBucketFits,     → return, not permanent: the next attempt selects
-//	ErrVKMismatch          again, or finds the prover fixed
+//	ErrVKMismatch,         again, or finds the prover fixed or replaced
+//	ErrCurveMismatch
 //	failed{transient}    → resubmit (deterministic id, no duplicate prove)
 //	failed{internal}     → permanent: circuit/artifact bug, a human must look
 //	not_found            → resubmit (TTL collected it, or the prover restarted)
@@ -216,7 +217,8 @@ func submitProofWithBackoffTiming(
 		case errors.As(err, &invalid):
 			// Deterministic rejection — retrying the same input is useless.
 			return proverclient.ProofID{}, fmt.Errorf("submit proof: %v: %w", err, ErrPermanentRelayFailure)
-		case errors.Is(err, proverclient.ErrNoBucketFits), errors.Is(err, proverclient.ErrVKMismatch):
+		case errors.Is(err, proverclient.ErrNoBucketFits), errors.Is(err, proverclient.ErrVKMismatch),
+			errors.Is(err, proverclient.ErrCurveMismatch):
 			// The prover changed under a running relayer (SubmitProof re-reads Info).
 			// The same signatures fail the same way, so do not loop here; nor is
 			// anything wrong with the packets. The caller's next attempt selects under

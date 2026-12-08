@@ -1,10 +1,10 @@
 package proverclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log"
-	"math/big"
 	"net"
 	"os"
 	"strings"
@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"relayer/proverclient/proverpb"
@@ -61,7 +62,7 @@ func (f *fakeProver) GetProof(_ context.Context, req *proverpb.GetProofRequest) 
 
 func infoWith(buckets ...uint32) func(int) (*proverpb.InfoResponse, error) {
 	return func(int) (*proverpb.InfoResponse, error) {
-		resp := &proverpb.InfoResponse{}
+		resp := &proverpb.InfoResponse{Curve: Curve}
 		for _, b := range buckets {
 			resp.Buckets = append(resp.Buckets, &proverpb.BucketInfo{Bucket: b, VkSha256: make([]byte, 32)})
 		}
@@ -179,6 +180,79 @@ func TestNew_NoBucketsIsAnError(t *testing.T) {
 	}
 }
 
+// infoOnCurve reports bucket 4 and the given curve, as a proverd built for it would.
+func infoOnCurve(curve string) func(int) (*proverpb.InfoResponse, error) {
+	return func(int) (*proverpb.InfoResponse, error) {
+		return &proverpb.InfoResponse{
+			Curve:   curve,
+			Buckets: []*proverpb.BucketInfo{{Bucket: 4, VkSha256: make([]byte, 32)}},
+		}, nil
+	}
+}
+
+// The verifiers this relayer submits to check BLS12-381 proofs only. A prover on another
+// curve is refused when the relayer connects, and at once: waiting does not change it.
+func TestNew_RefusesAProverOnAnotherCurve(t *testing.T) {
+	f := &fakeProver{info: infoOnCurve("bn254")}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := New(ctx, connect(t, f))
+	if !errors.Is(err, ErrCurveMismatch) {
+		t.Fatalf("err = %v, want ErrCurveMismatch", err)
+	}
+	for _, want := range []string{"prover.test", "bn254", Curve} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to contain %q", err, want)
+		}
+	}
+	if time.Since(start) > 2*time.Second || f.infoCalls != 1 {
+		t.Fatalf("took %s and %d Info calls: a prover on another curve must not be waited out", time.Since(start), f.infoCalls)
+	}
+}
+
+// A proverd from before the move to BLS12-381 does not know the curve field, so its
+// Info leaves it empty. It proves on BN254.
+func TestNew_RefusesAProverThatDoesNotReportItsCurve(t *testing.T) {
+	f := &fakeProver{info: infoOnCurve("")}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := New(ctx, connect(t, f))
+	if !errors.Is(err, ErrCurveMismatch) {
+		t.Fatalf("err = %v, want ErrCurveMismatch", err)
+	}
+	if !strings.Contains(err.Error(), "does not report its curve") || !strings.Contains(err.Error(), "upgrade") {
+		t.Fatalf("err = %v, want it to say the prover is too old", err)
+	}
+}
+
+// The curve is checked against the prover that is about to prove, like the key pins:
+// a proverd replaced under a running relayer is refused before it is sent anything.
+func TestSubmitProof_RefusesAProverReplacedByOneOnAnotherCurve(t *testing.T) {
+	f := &fakeProver{
+		info: func(n int) (*proverpb.InfoResponse, error) {
+			if n == 1 {
+				return infoOnCurve(Curve)(n)
+			}
+			return infoOnCurve("bn254")(n)
+		},
+		submit: func(*proverpb.SubmitProofRequest) (*proverpb.SubmitProofResponse, error) {
+			return &proverpb.SubmitProofResponse{ProofId: make([]byte, 32)}, nil
+		},
+	}
+	c := newClient(t, f)
+	_, err := c.SubmitProof(context.Background(), []ValidatorSignature{{Index: 1, Active: true}})
+	if !errors.Is(err, ErrCurveMismatch) {
+		t.Fatalf("err = %v, want ErrCurveMismatch", err)
+	}
+	if f.lastSubmit != nil {
+		t.Error("the signatures were sent to a prover on another curve")
+	}
+	if c.MaxBucket() != 4 {
+		t.Errorf("MaxBucket = %d after a refused Info, want it unchanged (4)", c.MaxBucket())
+	}
+}
+
 // ---- SubmitProof -----------------------------------------------------------
 
 func TestSubmitProof_SendsRealSignaturesAndReturnsTheID(t *testing.T) {
@@ -279,21 +353,23 @@ func TestSubmitProof_ABadProofIDLengthIsAnError(t *testing.T) {
 
 // ---- GetProof --------------------------------------------------------------
 
-func be32(n int64) []byte { return new(big.Int).SetInt64(n).FillBytes(make([]byte, 32)) }
+// proofBytes is ProofLen bytes that all differ from their neighbours. No verifier
+// accepts it; the client only has to carry every byte over.
+func proofBytes() []byte {
+	b := make([]byte, ProofLen)
+	for i := range b {
+		b[i] = byte(i + 1)
+	}
+	return b
+}
 
 func goodResult(bucket int) *proverpb.ProofResult {
-	r := &proverpb.ProofResult{Bucket: uint32(bucket)}
+	r := &proverpb.ProofResult{Bucket: uint32(bucket), Proof: proofBytes()}
 	for i := 0; i < bucket; i++ {
 		pk := make([]byte, 32)
 		pk[0] = byte(i + 1)
 		r.PaddedSigners = append(r.PaddedSigners, &proverpb.PaddedSigner{Index: uint32(i), PublicKey: pk, Active: i < bucket-1})
 	}
-	for i := int64(0); i < 8; i++ {
-		r.Proof = append(r.Proof, be32(100+i))
-	}
-	// C0 then C1, each an (x, y) pair.
-	r.Commitments = [][]byte{be32(7), append([]byte{0x80}, make([]byte, 31)...), be32(10), be32(11)}
-	r.CommitmentPok = [][]byte{be32(8), be32(9)}
 	return r
 }
 
@@ -329,14 +405,8 @@ func TestGetProof_DoneDecodesTheFullProof(t *testing.T) {
 	if job.Status != StatusDone || r == nil || r.Bucket != 4 || len(r.PaddedSigs) != 4 {
 		t.Fatalf("job = %+v", job)
 	}
-	if r.Proof[3].Int64() != 103 {
-		t.Errorf("proof[3] = %v, want 103", r.Proof[3])
-	}
-	if want := new(big.Int).Lsh(big.NewInt(1), 255); r.Commitments[1].Cmp(want) != 0 {
-		t.Errorf("commitments[1] = %v, want 2^255: all 32 bytes must be read", r.Commitments[1])
-	}
-	if r.CommitmentPok[1].Int64() != 9 {
-		t.Errorf("commitment_pok[1] = %v, want 9", r.CommitmentPok[1])
+	if !bytes.Equal(r.Proof, proofBytes()) {
+		t.Errorf("proof = %x, want the %d bytes the prover sent", r.Proof, ProofLen)
 	}
 	if s := r.PaddedSigs[2]; s.Index != 2 || s.PublicKey[0] != 3 || !s.Active {
 		t.Errorf("padded signer 2 = %+v", s)
@@ -357,13 +427,11 @@ func TestGetProof_NeverReturnsAMalformedProof(t *testing.T) {
 		"zero bucket":            mutate(func(r *proverpb.ProofResult) { r.Bucket = 0 }),
 		"too few padded signers": mutate(func(r *proverpb.ProofResult) { r.PaddedSigners = r.PaddedSigners[:3] }),
 		"short public key":       mutate(func(r *proverpb.ProofResult) { r.PaddedSigners[1].PublicKey = []byte{1} }),
-		"seven proof elements":   mutate(func(r *proverpb.ProofResult) { r.Proof = r.Proof[:7] }),
-		"one commitment":         mutate(func(r *proverpb.ProofResult) { r.Commitments = r.Commitments[:1] }),
-		// A prover built before the two-commitment circuit (#582) sends one (x, y) pair.
-		"one commitment point":   mutate(func(r *proverpb.ProofResult) { r.Commitments = r.Commitments[:2] }),
-		"three pok elements":     mutate(func(r *proverpb.ProofResult) { r.CommitmentPok = append(r.CommitmentPok, be32(1)) }),
-		"31-byte element":        mutate(func(r *proverpb.ProofResult) { r.Proof[5] = make([]byte, 31) }),
-		"33-byte element":        mutate(func(r *proverpb.ProofResult) { r.CommitmentPok[0] = make([]byte, 33) }),
+		"no proof":               mutate(func(r *proverpb.ProofResult) { r.Proof = nil }),
+		"one byte short":         mutate(func(r *proverpb.ProofResult) { r.Proof = r.Proof[:ProofLen-1] }),
+		"one byte long":          mutate(func(r *proverpb.ProofResult) { r.Proof = append(r.Proof, 0) }),
+		// The BN254 layout the verifiers took before the move to BLS12-381.
+		"448-byte proof":         mutate(func(r *proverpb.ProofResult) { r.Proof = make([]byte, 448) }),
 		"unspecified job status": {Status: proverpb.JobStatus_JOB_STATUS_UNSPECIFIED},
 	}
 	for name, resp := range cases {
@@ -377,6 +445,45 @@ func TestGetProof_NeverReturnsAMalformedProof(t *testing.T) {
 				t.Fatalf("a protocol violation must not read as a retryable condition: %v", err)
 			}
 		})
+	}
+}
+
+// A proverd from before the move to BLS12-381 sent the proof in fields 3 to 5, as
+// 32-byte words. Those numbers are retired, so this client reads such a result as
+// having no proof and refuses it instead of sending a misread one on-chain. (The curve
+// check refuses that prover first; this is what holds if it is ever reached.)
+func TestResultFromWire_AResultInTheBN254FieldsHasNoProof(t *testing.T) {
+	var wire []byte
+	wire = protowire.AppendTag(wire, 1, protowire.VarintType) // bucket
+	wire = protowire.AppendVarint(wire, 4)
+	for i := 0; i < 4; i++ { // padded_signers
+		signer, err := proto.Marshal(&proverpb.PaddedSigner{Index: uint32(i), PublicKey: make([]byte, 32), Active: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire = protowire.AppendTag(wire, 2, protowire.BytesType)
+		wire = protowire.AppendBytes(wire, signer)
+	}
+	word := bytes.Repeat([]byte{0x11}, 32)
+	for field, words := range map[protowire.Number]int{3: 8, 4: 4, 5: 2} { // proof, commitments, commitment_pok
+		for i := 0; i < words; i++ {
+			wire = protowire.AppendTag(wire, field, protowire.BytesType)
+			wire = protowire.AppendBytes(wire, word)
+		}
+	}
+
+	var result proverpb.ProofResult
+	if err := proto.Unmarshal(wire, &result); err != nil {
+		t.Fatalf("unmarshal the old layout: %v", err)
+	}
+	if result.GetBucket() != 4 || len(result.GetPaddedSigners()) != 4 {
+		t.Fatalf("the fields both layouts share were not read: %+v", &result)
+	}
+	if len(result.GetProof()) != 0 {
+		t.Fatalf("read %d proof bytes out of the retired fields", len(result.GetProof()))
+	}
+	if _, err := resultFromWire(&result); err == nil || !strings.Contains(err.Error(), "proof is 0 bytes") {
+		t.Fatalf("err = %v, want the proof refused as 0 bytes", err)
 	}
 }
 

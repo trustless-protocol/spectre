@@ -12,6 +12,10 @@ import { IGroth16Verifier } from "contracts/light-clients/spectre/interfaces/IGr
 ///         supported bucket via `setBucket` before `verifyBatchProof` can succeed
 ///         for that size.
 ///
+///         The proofs are Groth16 over BLS12-381 and the verifiers check them with the
+///         EIP-2537 precompiles, so this contract only deploys on a chain that has them
+///         (see the constructor).
+///
 ///         As of #199 the witness commitment binds only the common-prefix fields
 ///         (Type|Height), the vote round, the 32-byte block hash, and the
 ///         per-slot pubkey + active flag — instead of rebuilding
@@ -37,11 +41,15 @@ contract SignatureVerifier is ISignatureVerifier {
     uint256 internal constant WITNESS_HEAD_LEN = PREFIX_HEAD_LEN + ROUND_LEN + 32; // + round + blockHash = 51
     uint256 internal constant WITNESS_SLOT_LEN = 1 + 32; // active + pubkey
 
-    /// Length of the proof blob `IGroth16Verifier.verifyProof` takes:
-    /// proof(256) || commitments(2 * 64) || commitmentPok(64). The circuit has two BSB22
-    /// commitments, one for the ECIP challenge and one for gnark's emulated arithmetic,
-    /// and a single folded proof of knowledge.
-    uint256 internal constant PROOF_BYTES_LEN = 448;
+    /// Length of the proof `IGroth16Verifier.verifyProof` takes, BLS12-381 uncompressed:
+    /// Ar(96) || Bs(192) || Krs(96) || commitments(2 * 96) || commitmentPok(96). The circuit
+    /// has two BSB22 commitments, one for the ECIP challenge and one for gnark's emulated
+    /// arithmetic, and a single folded proof of knowledge.
+    uint256 internal constant PROOF_BYTES_LEN = 672;
+
+    /// EIP-2537 precompiles the generated verifiers call.
+    address private constant BLS12_G1MSM = address(0x0c);
+    address private constant BLS12_PAIRING_CHECK = address(0x0f);
 
     address public immutable OWNER;
     /// @notice Per-bucket gnark-generated Groth16 verifier, always called through
@@ -59,9 +67,15 @@ contract SignatureVerifier is ISignatureVerifier {
     error NoVerifierCode(address verifier);
     error VerifierAcceptsJunkProof(address verifier);
     error ZeroOwner();
+    error MissingBLS12Precompiles();
 
+    /// @dev Refuses to deploy on a chain without the EIP-2537 precompiles: no proof can be checked
+    ///      there. A call to an address with no code succeeds and returns nothing, and a verifier
+    ///      that does not check how much came back reads its own input as the result and accepts
+    ///      forged proofs. These precompiles arrived with Pectra, so a chain may not have them.
     constructor(address owner) {
         if (owner == address(0)) revert ZeroOwner();
+        if (!_hasBLS12Precompiles()) revert MissingBLS12Precompiles();
         OWNER = owner;
     }
 
@@ -82,9 +96,7 @@ contract SignatureVerifier is ISignatureVerifier {
     /// @inheritdoc ISignatureVerifier
     function verifyBatchProof(
         uint16 bucket,
-        uint256[8] calldata proof,
-        uint256[4] calldata commitments,
-        uint256[2] calldata commitmentPok,
+        bytes calldata proof,
         bytes32[] calldata pubkeys,
         bool[] calldata active,
         ISignatureVerifier.SharedBlock calldata shared
@@ -104,7 +116,16 @@ contract SignatureVerifier is ISignatureVerifier {
 
         uint256[2] memory publicInputs = _digestPublicInputs(h);
 
-        return _callVerifier(verifier, abi.encodePacked(proof, commitments, commitmentPok), publicInputs);
+        return _callVerifier(verifier, proof, publicInputs);
+    }
+
+    /// @dev True iff both precompiles answer as EIP-2537 specifies on the cheapest inputs: zero times
+    ///      the point at infinity is a point (128 bytes), and the pairing of two points at infinity is 1.
+    function _hasBLS12Precompiles() private view returns (bool) {
+        (bool ok, bytes memory out) = BLS12_G1MSM.staticcall(new bytes(160));
+        if (!ok || out.length != 128) return false;
+        (ok, out) = BLS12_PAIRING_CHECK.staticcall(new bytes(384));
+        return ok && out.length == 32 && uint256(bytes32(out)) == 1;
     }
 
     /// @dev True iff `verifier.verifyProof(proofBytes, inputs)` does not revert.
