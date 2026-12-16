@@ -49,7 +49,7 @@ Details are in the [Spectre documentation](https://docs.trustless.link/docs/spec
 | [Foundry](https://getfoundry.sh/) | | Contracts |
 | [Bun](https://bun.sh/) | | Solidity dependencies (never npm or yarn) |
 | [Just](https://github.com/casey/just) | | Build recipes |
-| A [spectre-prover](https://github.com/decentrio/spectre-prover) checkout | | The prover service and the prover artifacts; see [Prover service](#prover-service) |
+| A [spectre-prover](https://github.com/decentrio/spectre-prover) checkout | `v0.2.0` | The prover service and the prover artifacts; see [Prover service](#prover-service) |
 
 ### Prover service
 
