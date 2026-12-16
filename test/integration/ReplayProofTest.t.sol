@@ -4,12 +4,14 @@ pragma solidity ^0.8.28;
 import { Test } from "forge-std/Test.sol";
 import { Groth16Verifier_N4 } from "contracts/verifiers/Groth16Verifier_N4.sol";
 
-/// Replays a historical relayer proof against the locally-compiled verifier. The proof was made for an
-/// older circuit: one BSB22 commitment (a 384-byte proof) and another verifying key. The regenerated
-/// verifier must reject it, and each test pins the reason, so the proof cannot be rejected by accident:
-///   - as recorded, it is refused for its length before any curve arithmetic;
-///   - padded to the current 448-byte layout with a second commitment, it reaches the commitment check
-///     and fails it.
+/// Replays a historical relayer proof against the locally-compiled verifier. The proof was made on
+/// BN254, for an older circuit with one BSB22 commitment and another verifying key: 12 coordinates of
+/// 32 bytes. The verifier checks BLS12-381 proofs of 672 bytes and must reject it, and each test pins
+/// the reason, so the proof cannot be rejected by accident:
+///   - as recorded (384 bytes), and in the last BN254 layout with two commitments (448 bytes), it is
+///     refused for its length before any curve arithmetic;
+///   - with every coordinate widened to 48 bytes it has the right length, and its commitments are not
+///     points of BLS12-381.
 contract ReplayProofTest is Test {
     Groth16Verifier_N4 internal verifier;
 
@@ -26,12 +28,29 @@ contract ReplayProofTest is Test {
         verifier.verifyProof(proofBytes, _legacyPublicInputs());
     }
 
-    function test_LegacyProofPaddedToTwoCommitmentsFailsTheCommitmentCheck() public {
+    function test_LegacyProofInTheLastBN254LayoutIsRejectedForItsLength() public {
         (uint256[8] memory proof, uint256[2] memory commitment, uint256[2] memory commitmentPok) = _legacyProof();
-        // The legacy commitment is a curve point, so repeating it as C1 gives a well-formed proof of the
-        // current layout.
         bytes memory proofBytes = abi.encodePacked(proof, commitment, commitment, commitmentPok);
-        assertEq(proofBytes.length, 448, "the current layout carries two commitments");
+        assertEq(proofBytes.length, 448, "the last BN254 layout carried two commitments");
+
+        vm.expectRevert(bytes("invalid proof length"));
+        verifier.verifyProof(proofBytes, _legacyPublicInputs());
+    }
+
+    function test_LegacyProofWidenedTo672BytesFailsTheCommitmentCheck() public {
+        (uint256[8] memory proof, uint256[2] memory commitment, uint256[2] memory commitmentPok) = _legacyProof();
+        bytes memory proofBytes;
+        for (uint256 i = 0; i < 8; i++) {
+            proofBytes = abi.encodePacked(proofBytes, bytes16(0), proof[i]);
+        }
+        // The legacy commitment stands for both C0 and C1.
+        proofBytes = abi.encodePacked(
+            proofBytes, bytes16(0), commitment[0], bytes16(0), commitment[1], bytes16(0), commitment[0]
+        );
+        proofBytes = abi.encodePacked(
+            proofBytes, bytes16(0), commitment[1], bytes16(0), commitmentPok[0], bytes16(0), commitmentPok[1]
+        );
+        assertEq(proofBytes.length, 672, "14 coordinates of 48 bytes");
 
         vm.expectRevert(Groth16Verifier_N4.CommitmentInvalid.selector);
         verifier.verifyProof(proofBytes, _legacyPublicInputs());

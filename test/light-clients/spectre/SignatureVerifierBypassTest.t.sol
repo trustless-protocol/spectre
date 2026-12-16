@@ -34,6 +34,51 @@ contract SignatureVerifierBypassTest is Test {
     }
 
     // ------------------------------------------------------------------
+    // The constructor refuses a chain without the EIP-2537 precompiles. There a call to their
+    // addresses succeeds and returns nothing, which `mockCall` with empty return data reproduces.
+    // ------------------------------------------------------------------
+
+    address internal constant BLS12_G1MSM = address(0x0c);
+    address internal constant BLS12_PAIRING_CHECK = address(0x0f);
+
+    /// @notice Control for the tests below: this EVM has both precompiles, and they answer what the
+    ///         constructor expects.
+    function test_precompilesAnswerTheProbe() public view {
+        (bool ok, bytes memory out) = BLS12_G1MSM.staticcall(new bytes(160));
+        assertTrue(ok, "BLS12_G1MSM");
+        assertEq(out.length, 128, "BLS12_G1MSM returns a point");
+        (ok, out) = BLS12_PAIRING_CHECK.staticcall(new bytes(384));
+        assertTrue(ok, "BLS12_PAIRING_CHECK");
+        assertEq(out, abi.encode(uint256(1)), "the pairing of two points at infinity is 1");
+    }
+
+    function test_constructor_revertsWithoutThePrecompiles() public {
+        vm.mockCall(BLS12_G1MSM, bytes(""), bytes(""));
+        vm.mockCall(BLS12_PAIRING_CHECK, bytes(""), bytes(""));
+        vm.expectRevert(SignatureVerifier.MissingBLS12Precompiles.selector);
+        new SignatureVerifierHarness(address(this));
+    }
+
+    function test_constructor_revertsWithoutTheMsmPrecompile() public {
+        vm.mockCall(BLS12_G1MSM, bytes(""), bytes(""));
+        vm.expectRevert(SignatureVerifier.MissingBLS12Precompiles.selector);
+        new SignatureVerifierHarness(address(this));
+    }
+
+    function test_constructor_revertsWithoutThePairingPrecompile() public {
+        vm.mockCall(BLS12_PAIRING_CHECK, bytes(""), bytes(""));
+        vm.expectRevert(SignatureVerifier.MissingBLS12Precompiles.selector);
+        new SignatureVerifierHarness(address(this));
+    }
+
+    /// @notice Something else answering at the pairing address is not the precompile either.
+    function test_constructor_revertsWhenThePairingAddressAnswersSomethingElse() public {
+        vm.mockCall(BLS12_PAIRING_CHECK, bytes(""), abi.encode(uint256(0)));
+        vm.expectRevert(SignatureVerifier.MissingBLS12Precompiles.selector);
+        new SignatureVerifierHarness(address(this));
+    }
+
+    // ------------------------------------------------------------------
     // Layer 1: `setBucket` rejects code-less addresses.
     // ------------------------------------------------------------------
 
@@ -117,15 +162,7 @@ contract SignatureVerifierBypassTest is Test {
             ISignatureVerifier.SharedBlock({ height: 1, round: 0, blockIDHash: bytes32(uint256(0x3333)) });
 
         vm.expectRevert(abi.encodeWithSelector(SignatureVerifier.NoVerifierCode.selector, codeless));
-        wrapper.verifyBatchProof(
-            bucket,
-            _zeroProof(),
-            _zeroCommitments(),
-            _zeroCommitmentPok(),
-            _zeroPubkeys(bucket),
-            _zeroActive(bucket),
-            shared
-        );
+        wrapper.verifyBatchProof(bucket, _zeroProof(), _zeroPubkeys(bucket), _zeroActive(bucket), shared);
     }
 
     // ------------------------------------------------------------------
@@ -141,15 +178,7 @@ contract SignatureVerifierBypassTest is Test {
             ISignatureVerifier.SharedBlock({ height: 1, round: 0, blockIDHash: bytes32(uint256(0x5555)) });
 
         vm.expectRevert(abi.encodeWithSelector(SignatureVerifier.UnknownBucket.selector, bucket));
-        wrapper.verifyBatchProof(
-            bucket,
-            _zeroProof(),
-            _zeroCommitments(),
-            _zeroCommitmentPok(),
-            _zeroPubkeys(bucket),
-            _zeroActive(bucket),
-            shared
-        );
+        wrapper.verifyBatchProof(bucket, _zeroProof(), _zeroPubkeys(bucket), _zeroActive(bucket), shared);
     }
 
     // ------------------------------------------------------------------
@@ -163,21 +192,9 @@ contract SignatureVerifierBypassTest is Test {
         return keccak256(abi.encode(uint16(bucket), uint256(0)));
     }
 
-    function _zeroProof() private pure returns (uint256[8] memory p) {
-        for (uint256 i = 0; i < 8; i++) {
-            p[i] = 0;
-        }
-    }
-
-    function _zeroCommitments() private pure returns (uint256[4] memory c) {
-        for (uint256 i = 0; i < 4; i++) {
-            c[i] = 0;
-        }
-    }
-
-    function _zeroCommitmentPok() private pure returns (uint256[2] memory p) {
-        p[0] = 0;
-        p[1] = 0;
+    /// @dev A proof of the length the verifiers take, all zero.
+    function _zeroProof() private pure returns (bytes memory) {
+        return new bytes(672);
     }
 
     function _zeroPubkeys(uint16 n) private pure returns (bytes32[] memory p) {

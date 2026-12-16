@@ -172,13 +172,7 @@ contract UpdateClient is IUpdateClient {
 
         require(
             SIGNATURE_VERIFIER.verifyBatchProof(
-                proof_.bucket,
-                proof_.proof,
-                proof_.commitments,
-                proof_.commitmentPok,
-                proof_.signerPubkeys,
-                proof_.active,
-                shared
+                proof_.bucket, proof_.proof, proof_.signerPubkeys, proof_.active, shared
             ),
             ISpectreClientErrors.ProofVerificationFailed()
         );

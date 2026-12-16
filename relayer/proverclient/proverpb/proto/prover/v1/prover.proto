@@ -41,6 +41,11 @@ message InfoRequest {}
 message InfoResponse {
   // Ascending by bucket.
   repeated BucketInfo buckets = 1;
+  // The pairing curve of the Groth16 proofs: "bls12-381". The proof bytes, the
+  // keys and the on-chain verifiers are this curve's, so a caller built for
+  // another curve must refuse this prover. A prover from before the move away
+  // from BN254 leaves it empty.
+  string curve = 2;
 }
 
 message BucketInfo {
@@ -114,13 +119,16 @@ message ProofResult {
   // Exactly `bucket` entries: the real signers followed by deterministic dummy
   // padding (active = false), in the slot order the circuit committed to.
   repeated PaddedSigner padded_signers = 2;
-  // 8 field elements, each 32 bytes big-endian.
-  repeated bytes proof = 3;
-  // 4 field elements, each 32 bytes big-endian: the circuit's two BSB22
-  // commitments C0 then C1, each as (x, y).
-  repeated bytes commitments = 4;
-  // 2 field elements, each 32 bytes big-endian.
-  repeated bytes commitment_pok = 5;
+  // Fields 3 to 5 carried the BN254 proof as 32-byte words (proof, commitments,
+  // commitment_pok). A BLS12-381 coordinate is 48 bytes, so they are retired
+  // rather than widened: a peer from before the change reads an empty proof.
+  reserved 3, 4, 5;
+  reserved "commitments", "commitment_pok";
+  // The `proof` argument of Groth16Verifier_N{bucket}.verifyProof, byte for
+  // byte: 672 bytes, Ar (96) ‖ Bs (192) ‖ Krs (96) ‖ C0 (96) ‖ C1 (96) ‖ PoK (96)
+  // as uncompressed BLS12-381 points. C0 and C1 are the circuit's two BSB22
+  // commitments, PoK their folded proof of knowledge.
+  bytes proof = 6;
 }
 
 // PaddedSigner is the per-slot metadata that travels with the proof as calldata.

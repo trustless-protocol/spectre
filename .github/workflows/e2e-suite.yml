@@ -30,7 +30,7 @@ on:
         type: string
         default: groth16
       prover_ref:
-        description: Branch/tag/SHA of decentrio/spectre-prover to run against (default main).
+        description: Branch/tag/SHA of decentrio/spectre-prover to run against (default v0.2.0, the release this relayer pairs with).
         required: false
         type: string
       max_parallel:
@@ -118,7 +118,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: decentrio/spectre-prover
-          ref: ${{ inputs.prover_ref || 'main' }}
+          ref: ${{ inputs.prover_ref || 'v0.2.0' }}
           token: ${{ secrets.SUBMODULE_TOKEN }}
           path: spectre-prover
 

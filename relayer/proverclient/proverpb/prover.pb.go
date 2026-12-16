@@ -174,7 +174,12 @@ func (*InfoRequest) Descriptor() ([]byte, []int) {
 type InfoResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Ascending by bucket.
-	Buckets       []*BucketInfo `protobuf:"bytes,1,rep,name=buckets,proto3" json:"buckets,omitempty"`
+	Buckets []*BucketInfo `protobuf:"bytes,1,rep,name=buckets,proto3" json:"buckets,omitempty"`
+	// The pairing curve of the Groth16 proofs: "bls12-381". The proof bytes, the
+	// keys and the on-chain verifiers are this curve's, so a caller built for
+	// another curve must refuse this prover. A prover from before the move away
+	// from BN254 leaves it empty.
+	Curve         string `protobuf:"bytes,2,opt,name=curve,proto3" json:"curve,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -214,6 +219,13 @@ func (x *InfoResponse) GetBuckets() []*BucketInfo {
 		return x.Buckets
 	}
 	return nil
+}
+
+func (x *InfoResponse) GetCurve() string {
+	if x != nil {
+		return x.Curve
+	}
+	return ""
 }
 
 type BucketInfo struct {
@@ -573,13 +585,11 @@ type ProofResult struct {
 	// Exactly `bucket` entries: the real signers followed by deterministic dummy
 	// padding (active = false), in the slot order the circuit committed to.
 	PaddedSigners []*PaddedSigner `protobuf:"bytes,2,rep,name=padded_signers,json=paddedSigners,proto3" json:"padded_signers,omitempty"`
-	// 8 field elements, each 32 bytes big-endian.
-	Proof [][]byte `protobuf:"bytes,3,rep,name=proof,proto3" json:"proof,omitempty"`
-	// 4 field elements, each 32 bytes big-endian: the circuit's two BSB22
-	// commitments C0 then C1, each as (x, y).
-	Commitments [][]byte `protobuf:"bytes,4,rep,name=commitments,proto3" json:"commitments,omitempty"`
-	// 2 field elements, each 32 bytes big-endian.
-	CommitmentPok [][]byte `protobuf:"bytes,5,rep,name=commitment_pok,json=commitmentPok,proto3" json:"commitment_pok,omitempty"`
+	// The `proof` argument of Groth16Verifier_N{bucket}.verifyProof, byte for
+	// byte: 672 bytes, Ar (96) ‖ Bs (192) ‖ Krs (96) ‖ C0 (96) ‖ C1 (96) ‖ PoK (96)
+	// as uncompressed BLS12-381 points. C0 and C1 are the circuit's two BSB22
+	// commitments, PoK their folded proof of knowledge.
+	Proof         []byte `protobuf:"bytes,6,opt,name=proof,proto3" json:"proof,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -628,23 +638,9 @@ func (x *ProofResult) GetPaddedSigners() []*PaddedSigner {
 	return nil
 }
 
-func (x *ProofResult) GetProof() [][]byte {
+func (x *ProofResult) GetProof() []byte {
 	if x != nil {
 		return x.Proof
-	}
-	return nil
-}
-
-func (x *ProofResult) GetCommitments() [][]byte {
-	if x != nil {
-		return x.Commitments
-	}
-	return nil
-}
-
-func (x *ProofResult) GetCommitmentPok() [][]byte {
-	if x != nil {
-		return x.CommitmentPok
 	}
 	return nil
 }
@@ -717,9 +713,10 @@ var File_prover_v1_prover_proto protoreflect.FileDescriptor
 const file_prover_v1_prover_proto_rawDesc = "" +
 	"\n" +
 	"\x16prover/v1/prover.proto\x12\tprover.v1\"\r\n" +
-	"\vInfoRequest\"?\n" +
+	"\vInfoRequest\"U\n" +
 	"\fInfoResponse\x12/\n" +
-	"\abuckets\x18\x01 \x03(\v2\x15.prover.v1.BucketInfoR\abuckets\"A\n" +
+	"\abuckets\x18\x01 \x03(\v2\x15.prover.v1.BucketInfoR\abuckets\x12\x14\n" +
+	"\x05curve\x18\x02 \x01(\tR\x05curve\"A\n" +
 	"\n" +
 	"BucketInfo\x12\x16\n" +
 	"\x06bucket\x18\x01 \x01(\rR\x06bucket\x12\x1b\n" +
@@ -744,13 +741,11 @@ const file_prover_v1_prover_proto_rawDesc = "" +
 	"\x06status\x18\x02 \x01(\x0e2\x14.prover.v1.JobStatusR\x06status\x12.\n" +
 	"\x06result\x18\x03 \x01(\v2\x16.prover.v1.ProofResultR\x06result\x12<\n" +
 	"\rfailure_class\x18\x04 \x01(\x0e2\x17.prover.v1.FailureClassR\ffailureClass\x12#\n" +
-	"\rfailure_cause\x18\x05 \x01(\tR\ffailureCause\"\xc4\x01\n" +
+	"\rfailure_cause\x18\x05 \x01(\tR\ffailureCause\"\xaa\x01\n" +
 	"\vProofResult\x12\x16\n" +
 	"\x06bucket\x18\x01 \x01(\rR\x06bucket\x12>\n" +
 	"\x0epadded_signers\x18\x02 \x03(\v2\x17.prover.v1.PaddedSignerR\rpaddedSigners\x12\x14\n" +
-	"\x05proof\x18\x03 \x03(\fR\x05proof\x12 \n" +
-	"\vcommitments\x18\x04 \x03(\fR\vcommitments\x12%\n" +
-	"\x0ecommitment_pok\x18\x05 \x03(\fR\rcommitmentPok\"[\n" +
+	"\x05proof\x18\x06 \x01(\fR\x05proofJ\x04\b\x03\x10\x04J\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\vcommitmentsR\x0ecommitment_pok\"[\n" +
 	"\fPaddedSigner\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\rR\x05index\x12\x1d\n" +
 	"\n" +

@@ -35,14 +35,19 @@ const DefaultProofTimeout = 15 * time.Minute
 // defaultProofTimeouts is what DefaultProofTimeouts returns, a variable so tests do not
 // wait it out.
 //
-// Measured with spectre-prover 4b46fe2's BenchmarkProve on an Apple M2 Pro (10 cores,
-// 16 GB), a full bucket of real signers, prove plus local verify, 5 samples each, keys
-// for 4, 8 and 16 loaded together as proverd loads them: N=4 6.8-7.8 s (3.8-4.0 s with
-// only its own keys loaded), N=8 10.8-11.9 s, N=16 18.6-20.8 s. Each budget is about
-// twenty times the slowest sample, rounded up to a minute. That factor is reasoned,
-// not measured: a job can queue behind the two other relay paths of its process and
-// behind the job it timed out on, a second relayer process can share the prover, and
-// the production host may be slower than this one.
+// Measured with BenchmarkProve of spectre-prover v0.2.0 (BLS12-381) on an Apple M2 Pro
+// (10 cores, 16 GB), a full bucket of real signers, prove plus local verify, 5 samples
+// each, keys for 4, 8 and 16 loaded together as proverd loads them: N=4 5.4-6.0 s, N=8
+// 8.7-9.3 s, N=16 15.0-15.5 s. The same benchmark on the BN254 release (v0.1.0), the
+// same day on the same host: 3.5-3.6 s, 5.7-5.9 s, 9.5-9.7 s.
+//
+// Each budget is at least twenty times the slowest sample: 26 to 30 times. The table
+// is the one the BN254 build shipped, set as twenty times its slowest samples at the
+// time (7.8 s, 11.9 s and 20.8 s, slower than BN254 measures now), rounded up to a
+// minute. It was kept for BLS12-381, not lowered to the new samples. The factor is
+// reasoned, not measured: a job can queue behind the two other relay paths of its
+// process and behind the job it timed out on, a second relayer process can share the
+// prover, and the production host may be slower than this one.
 var defaultProofTimeouts = ProofTimeouts{
 	ByBucket: map[int]time.Duration{
 		4:  3 * time.Minute,

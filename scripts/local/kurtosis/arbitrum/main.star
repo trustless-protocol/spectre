@@ -80,7 +80,10 @@ def _l2_chain_config(config):
             "EnableArbOS": True,
             "AllowDebugPrecompiles": True,
             "DataAvailabilityCommittee": False,
-            "InitialArbOSVersion": 40,
+            # ArbOS 51 (Dia) is the first that enables the EIP-2537 precompiles, without which
+            # SignatureVerifier refuses to deploy (MissingBLS12Precompiles). Nitro supports it
+            # from v3.9.6; the validation machine is the image's latest, which covers it.
+            "InitialArbOSVersion": 51,
             "InitialChainOwner": config["owner_address"],
             "GenesisBlockNum": 0,
         },

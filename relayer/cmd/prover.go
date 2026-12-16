@@ -33,10 +33,15 @@ const (
 )
 
 // proverDialBudget is how long a command waits for the prover to answer Info before it
-// gives up. Long enough for a prover started alongside the relayer to load its
-// circuit artifacts; short enough that a wrong address is reported while the operator
-// is still looking at the terminal. A variable so tests do not wait it out.
-var proverDialBudget = 30 * time.Second
+// gives up. It must outlast a prover started alongside the relayer: proverd listens only
+// once every bucket's keys are loaded. Measured with spectre-prover v0.2.0's proverd on an
+// Apple M2 Pro (10 cores, 16 GB), from "loading" to "listening", 2 samples each: bucket 4
+// alone 56.4 s and 56.8 s, buckets 4, 8 and 16 together 275.7 s and 274.7 s. Ten minutes
+// is about twice the second, for a slower host. More buckets take longer still: start
+// the prover first then. A wrong address is not hidden by the wait: every failed attempt
+// is logged as it happens (proverclient.Client.waitForInfo). A variable so tests do not
+// wait it out.
+var proverDialBudget = 10 * time.Minute
 
 // proverClient is what a command holds on to: the prover the services prove through,
 // and the connection to close when the command is done.
@@ -134,6 +139,9 @@ func dialProver(ctx context.Context, cmd *cobra.Command, logger *zap.Logger) (pr
 	if errors.Is(err, proverclient.ErrVKMismatch) {
 		return nil, fmt.Errorf("refusing the prover at %s (pins from --%s / %s): %w",
 			addr, flagProverVKSHA256, envProverVKSHA256, err)
+	}
+	if errors.Is(err, proverclient.ErrCurveMismatch) {
+		return nil, fmt.Errorf("refusing the prover at %s: %w", addr, err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to reach prover: %w", err)

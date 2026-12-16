@@ -462,8 +462,6 @@ func misbehaviourBatchProof(
 	}
 	return misbehaviourContract.ISpectreClientMsgsBatchProof{
 		Proof:                  headerProof.Proof,
-		Commitments:            headerProof.Commitments,
-		CommitmentPok:          headerProof.CommitmentPok,
 		Bucket:                 uint16(headerProof.Bucket),
 		SignerIndices:          signers.signerIndices,
 		PinnedValidatorIndices: signers.pinnedValidatorIndices,

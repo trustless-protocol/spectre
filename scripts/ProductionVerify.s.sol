@@ -299,7 +299,7 @@ contract ProductionVerify is Script {
         // Same junk proof SignatureVerifier.setBucket refuses (#604): a verifier accepting it checks nothing.
         uint256[2] memory zeroInputs;
         (bool accepted,) =
-            implementation.staticcall(abi.encodeCall(IGroth16Verifier.verifyProof, (new bytes(448), zeroInputs)));
+            implementation.staticcall(abi.encodeCall(IGroth16Verifier.verifyProof, (new bytes(672), zeroInputs)));
         require(!accepted, "bucket verifier accepts a junk proof");
     }
 

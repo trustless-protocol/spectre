@@ -20,16 +20,7 @@ import (
 )
 
 func TestEncodeMisbehaviourContractMsg(t *testing.T) {
-	proof := misbehaviourContract.ISpectreClientMsgsBatchProof{}
-	for i := range proof.Proof {
-		proof.Proof[i] = big.NewInt(0)
-	}
-	for i := range proof.Commitments {
-		proof.Commitments[i] = big.NewInt(0)
-	}
-	for i := range proof.CommitmentPok {
-		proof.CommitmentPok[i] = big.NewInt(0)
-	}
+	proof := misbehaviourContract.ISpectreClientMsgsBatchProof{Proof: make([]byte, 672)}
 	header := misbehaviourContract.ISpectreTendermintMsgsHeader{}
 	header.SignedHeader.Header.Time = big.NewInt(0)
 	msg := misbehaviourContract.ISpectreClientMsgsMsgSubmitMisbehaviour{

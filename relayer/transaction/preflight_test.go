@@ -235,15 +235,9 @@ func clientUpdateMsg(kind services.ClientUpdateKind) services.CosmosClientUpdate
 	msg.AppMsg.TrustedConsensusState.Timestamp = big.NewInt(1_699_999_000)
 	msg.AppMsg.ProposedHeader.SignedHeader.Header.Height = 42
 	msg.AppMsg.ProposedHeader.SignedHeader.Header.Time = big.NewInt(1_700_000_000)
-	proof := &msg.AppMsg.Proof
-	for i := range proof.Proof {
-		proof.Proof[i] = big.NewInt(int64(i + 1))
-	}
-	for i := range proof.Commitments {
-		proof.Commitments[i] = big.NewInt(int64(i + 11))
-	}
-	for i := range proof.CommitmentPok {
-		proof.CommitmentPok[i] = big.NewInt(int64(i + 21))
+	msg.AppMsg.Proof.Proof = make([]byte, 672)
+	for i := range msg.AppMsg.Proof.Proof {
+		msg.AppMsg.Proof.Proof[i] = byte(i + 1)
 	}
 	return msg
 }

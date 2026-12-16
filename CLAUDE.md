@@ -89,7 +89,7 @@ ICS26Router (UUPS) ← main IBC entry point
           └─ Groth16Verifier_N{N}.sol ← GENERATED, one per N ∈ {4,8,16,32,64,128}, vk baked as constants
 ```
 
-ZK flow: top-N validator Ed25519 sigs (>⅔ voting power), then padded to nearest bucket with deterministic dummy keypairs, then circuit hashes the witness into a single SHA-256 public input + ECIP batch verify, then per-bucket verifier checks the proof. **Pubkeys (A) are committed into the witness hash** so the on-chain pinned-set lookup is honest; **R/S are deliberately NOT in calldata or the hash** (bound by the Ed25519 verify itself). The witness layout must match byte-for-byte between spectre-prover's `witness/witness.go` and `contracts/light-clients/spectre/SignatureVerifier.sol`.
+ZK flow: top-N validator Ed25519 sigs (>⅔ voting power), then padded to nearest bucket with deterministic dummy keypairs, then circuit hashes the witness into a single SHA-256 public input + ECIP batch verify, then per-bucket verifier checks the proof. The proof is Groth16 over BLS12-381 (672 bytes, `BatchProof.proof`) and the generated verifiers call the EIP-2537 precompiles, so `SignatureVerifier` refuses to deploy on a chain without them. **Pubkeys (A) are committed into the witness hash** so the on-chain pinned-set lookup is honest; **R/S are deliberately NOT in calldata or the hash** (bound by the Ed25519 verify itself). The witness layout must match byte-for-byte between spectre-prover's `witness/witness.go` and `contracts/light-clients/spectre/SignatureVerifier.sol`.
 
 ```
 relayer/
@@ -175,6 +175,7 @@ Docs can lag the code (they have before: "cache"/"planned" wording for features 
 15. **Chat language leaking into GitHub**: non-English chat bleeds into an issue or commit. Rule: *Hard limit 5.*
 16. **Misreading the permissionless escape hatch**: flags `hasRole(ROLE, address(0))` as a vulnerability. Rule: *It's the documented permissionless mode; report it as design context, not a finding.*
 17. **Weakening witness binding**: moves a field out of the witness hash "to save gas", or adds R/S to calldata "for clarity". Rule: *The hashed-field set in spectre-prover's `witness/witness.go` is a security boundary; any change needs an explicit binding argument for both the before and after states.*
+18. **Assuming every EVM chain can verify a proof**: the verifiers need the EIP-2537 precompiles, and a call to a missing precompile succeeds with no return data. Rule: *A chain is a deployment target only after both `cast call` checks in the README ("Chains that can verify a proof") pass on it; a `forge script` dry run proves nothing here, it runs forge's own precompiles.*
 
 ## Quality bar per deliverable: checkable, not adjectives
 
