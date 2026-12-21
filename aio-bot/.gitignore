@@ -1,0 +1,4 @@
+# Bot state (alerts, cursors): local to each running bot.
+state.json
+# Built binary.
+/aio-bot

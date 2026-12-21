@@ -1,0 +1,74 @@
+syntax = "proto3";
+
+package aiobot.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "aio-bot/grpcapi/aiobotpb";
+
+// AioBotService is read-only: it reports what the bot sees.
+service AioBotService {
+  // Status returns the bot's info and every check's last result.
+  rpc Status(StatusRequest) returns (StatusResponse);
+  // ListAlerts returns the alerts firing now.
+  rpc ListAlerts(ListAlertsRequest) returns (ListAlertsResponse);
+  // GetCheck returns one check by name; NOT_FOUND for an unknown name.
+  rpc GetCheck(GetCheckRequest) returns (CheckStatus);
+}
+
+message StatusRequest {}
+
+message StatusResponse {
+  string version = 1;
+  string config_path = 2;
+  string config_sha256 = 3;
+  // The relay path watched, "<cosmos_wasm_client_id> <-> <ics26_client_id>".
+  string relay_path = 4;
+  google.protobuf.Timestamp started_at = 5;
+  // Unset before the first round ends.
+  google.protobuf.Timestamp last_round = 6;
+  uint64 rounds = 7;
+  repeated CheckStatus checks = 8;
+}
+
+message Finding {
+  string key = 1;
+  // OK | INFO | WARN | CRIT
+  string severity = 2;
+  string message = 3;
+  bool once = 4;
+}
+
+message CheckStatus {
+  string name = 1;
+  // ok | firing | skipped | error | disabled | blocked | pending (on, not run yet)
+  string state = 2;
+  // Highest severity firing for this check; empty when none.
+  string severity = 3;
+  // Findings of the last round the check ran without error.
+  repeated Finding findings = 4;
+  google.protobuf.Timestamp last_run = 5;
+  string skip_reason = 6;
+  // Set when state is error; for blocked, the endpoints that are down.
+  string error = 7;
+}
+
+message ListAlertsRequest {}
+
+message ListAlertsResponse {
+  repeated Alert alerts = 1;
+}
+
+message Alert {
+  string check = 1;
+  string key = 2;
+  string severity = 3;
+  string message = 4;
+  google.protobuf.Timestamp since = 5;
+  // Unset when no send has succeeded yet.
+  google.protobuf.Timestamp last_sent = 6;
+}
+
+message GetCheckRequest {
+  string name = 1;
+}
