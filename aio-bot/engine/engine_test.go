@@ -428,6 +428,22 @@ func TestDailySummary(t *testing.T) {
 	expectNone(t, h2.round(0))
 }
 
+// The summary shows the round it is sent in. On the first round after a
+// restart past the summary time, it once showed the snapshot New made: every
+// check pending, no status line, 0 rounds.
+func TestDailySummaryAfterRestart(t *testing.T) {
+	c := &fakeCheck{name: "spectre_client_expiry"}
+	c.set(nil, checks.Finding{Key: "spectre", Severity: checks.OK, Message: "9h of trust left"})
+	alerts := `{"notify":{"startup_message":false}}`
+	h := newHarness(t, alerts, c) // 01:00, summary at 08:00
+	expectNone(t, h.round(0))
+	expectOne(t, h.round(7*time.Hour), "daily summary") // day 1, 08:00
+
+	h.now = h.now.Add(25 * time.Hour) // day 2, 09:00
+	h.start(alerts, c)
+	expectOne(t, h.round(0), "daily summary", "9h of trust left", ", 1 rounds")
+}
+
 func TestPanicIsAnError(t *testing.T) {
 	c := &fakeCheck{name: "c", panics: true}
 	h := newHarness(t, quiet, c)

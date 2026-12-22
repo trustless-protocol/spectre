@@ -275,12 +275,15 @@ func (e *Engine) Round(ctx context.Context) {
 	lines, commits := e.process(now)
 	if !e.opts.DryRun {
 		e.send(ctx, now, lines, commits)
-		e.dailySummary(ctx, now)
 	}
 	e.rounds++
 	e.lastRound = now
+	// Before the daily summary, which is built from the snapshot: else it
+	// shows the previous round, and on the first round after a restart the
+	// snapshot New made (every check pending, no status, 0 rounds).
 	e.updateSnapshot()
 	if !e.opts.DryRun {
+		e.dailySummary(ctx, now)
 		if err := e.opts.State.Commit(now); err != nil {
 			e.log.Error("state file not written", "err", err)
 		}
