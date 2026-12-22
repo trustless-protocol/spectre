@@ -35,7 +35,7 @@ SLACK_APP_TOKEN=xapp-...               # optional: app-level token (connections:
 ```
 
 - The Slack app needs the `chat:write` scope. Invite the app to each channel (`/invite @<app name>`).
-- The bot posts with `chat.postMessage`. Every channel receives every message.
+- The bot posts with `chat.postMessage`. Every channel receives every message. A message that reached at least one channel counts as sent: a channel that refused it is logged and misses it, it is not retried.
 - With `SLACK_APP_TOKEN` set, the bot answers mentions over Socket Mode: it opens a WebSocket to Slack, so it needs no public URL.
   - In the Slack app: turn on Socket Mode, then subscribe to the bot event `app_mention` (scope `app_mentions:read`).
   - Commands: `help`, `status`, `alerts`, `checks`, `check <name>`. A mention with no command is `help`.

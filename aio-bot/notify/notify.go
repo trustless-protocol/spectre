@@ -37,7 +37,25 @@ func (m Message) Text() string {
 // App delivers messages to one chat service.
 type App interface {
 	Name() string // "slack"; same as its key in notify
+	// Send delivers msg to each of the app's destinations (Slack: channels).
+	// When some got it and others did not, it returns a *PartialError.
 	Send(ctx context.Context, msg Message) error
+}
+
+// PartialError: the message reached some destinations but not all. It counts
+// as delivered. Sending it again would repeat it, every round, to the
+// destinations that already have it, for as long as a broken one keeps
+// refusing (a channel the app was never invited to).
+type PartialError struct{ Err error }
+
+func (e *PartialError) Error() string { return "delivered in part: " + e.Err.Error() }
+func (e *PartialError) Unwrap() error { return e.Err }
+
+// Delivered reports whether a Send that returned err reached at least one
+// destination: no error, or a *PartialError.
+func Delivered(err error) bool {
+	var partial *PartialError
+	return err == nil || errors.As(err, &partial)
 }
 
 // sendTimeout bounds one message to one app, retries included.
@@ -63,19 +81,29 @@ func (n *Notifier) Apps() []string {
 	return names
 }
 
-// Send logs msg and delivers it to every app. It fails when any app fails;
-// the caller then retries the whole message, so an app that already got it may
-// get it twice (at least once, never zero).
+// Send logs msg and delivers it to every app. The error names each app that
+// failed. When at least one destination got the message, the error is a
+// *PartialError: the caller counts the message as sent and does not retry it,
+// so a destination that failed misses this one message. When none got it, the
+// caller retries the whole message next round.
 func (n *Notifier) Send(ctx context.Context, msg Message) error {
 	n.log.Info("message", "text", msg.Text())
 	var errs []error
+	delivered := false
 	for _, a := range n.apps {
 		sctx, cancel := context.WithTimeout(ctx, sendTimeout)
 		err := a.Send(sctx, msg)
 		cancel()
+		if Delivered(err) {
+			delivered = true
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", a.Name(), err))
 		}
 	}
-	return errors.Join(errs...)
+	err := errors.Join(errs...)
+	if err != nil && delivered {
+		return &PartialError{Err: err}
+	}
+	return err
 }

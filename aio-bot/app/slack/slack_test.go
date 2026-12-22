@@ -92,6 +92,14 @@ func TestSlackErrorNamesChannel(t *testing.T) {
 	if len(f.posts) != 2 {
 		t.Fatalf("a failed channel stopped the others: %d posts", len(f.posts))
 	}
+	if !notify.Delivered(err) {
+		t.Fatalf("C1 got it, want a partial error: %v", err)
+	}
+
+	all := &fakeSlack{errorFor: map[string]string{"C1": "not_in_channel", "C2": "not_in_channel"}}
+	if err := newApp(t, all, "C1", "C2").Send(context.Background(), notify.Message{Title: "t"}); err == nil || notify.Delivered(err) {
+		t.Fatalf("no channel got it, want a plain error: %v", err)
+	}
 }
 
 func TestRateLimitRetried(t *testing.T) {

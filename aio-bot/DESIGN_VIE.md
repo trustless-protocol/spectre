@@ -35,7 +35,7 @@ SLACK_APP_TOKEN=xapp-...               # không bắt buộc: token app-level (c
 ```
 
 - Slack app cần scope `chat:write`. Invite app vào từng channel (`/invite @<tên app>`).
-- Bot gửi bằng `chat.postMessage`. Mọi channel nhận mọi tin.
+- Bot gửi bằng `chat.postMessage`. Mọi channel nhận mọi tin. Tin đến được ít nhất một channel là đã gửi: channel từ chối thì bot ghi log, channel đó mất tin này, bot không gửi lại.
 - Có `SLACK_APP_TOKEN` thì bot trả lời khi được mention, qua Socket Mode: bot tự mở WebSocket tới Slack, không cần URL public.
   - Trong Slack app: bật Socket Mode, rồi thêm bot event `app_mention` (scope `app_mentions:read`).
   - Lệnh: `help`, `status`, `alerts`, `checks`, `check <tên>`. Chỉ mention mà không có lệnh = `help`.

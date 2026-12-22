@@ -518,8 +518,7 @@ func (e *Engine) send(ctx context.Context, now time.Time, lines []notify.Line, c
 	}
 	st := e.opts.State
 	for _, chunk := range notify.AlertMessages("aio-bot · "+e.label(), lines, now, e.notify.MentionHereOnCrit) {
-		if err := e.opts.Notifier.Send(ctx, chunk.Message); err != nil {
-			e.log.Error("alert message not delivered, retrying next round", "err", e.redactErr(err))
+		if !e.deliver(ctx, chunk.Message, "alert message") {
 			continue
 		}
 		st.mu.Lock()
@@ -570,13 +569,30 @@ func (e *Engine) dailySummary(ctx context.Context, now time.Time) {
 	if done {
 		return
 	}
-	if err := e.opts.Notifier.Send(ctx, e.summaryMessage(now)); err != nil {
-		e.log.Error("daily summary not delivered, retrying next round", "err", e.redactErr(err))
+	if !e.deliver(ctx, e.summaryMessage(now), "daily summary") {
 		return
 	}
 	st.mu.Lock()
 	st.f.LastDailySummary = day
 	st.mu.Unlock()
+}
+
+// deliver sends msg and reports whether it counts as sent: true when at least
+// one destination got it. A destination that failed while another got it is
+// logged, not retried: a retry would repeat the message every round to the
+// destinations that already have it.
+func (e *Engine) deliver(ctx context.Context, msg notify.Message, what string) bool {
+	err := e.opts.Notifier.Send(ctx, msg)
+	switch {
+	case err == nil:
+		return true
+	case notify.Delivered(err):
+		e.log.Error(what+" not delivered everywhere, not retried", "err", e.redactErr(err))
+		return true
+	default:
+		e.log.Error(what+" not delivered, retrying next round", "err", e.redactErr(err))
+		return false
+	}
 }
 
 func (e *Engine) startupMessage() notify.Message {

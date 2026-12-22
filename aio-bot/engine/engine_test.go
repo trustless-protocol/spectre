@@ -59,9 +59,10 @@ type fakeProber struct {
 func (p *fakeProber) DownEndpoints() []chain.Endpoint { return p.down }
 
 type fakeApp struct {
-	mu   sync.Mutex
-	fail bool
-	msgs []notify.Message
+	mu      sync.Mutex
+	fail    bool
+	partial bool // delivered, but one destination refused it
+	msgs    []notify.Message
 }
 
 func (a *fakeApp) Name() string { return "fake" }
@@ -72,6 +73,9 @@ func (a *fakeApp) Send(_ context.Context, m notify.Message) error {
 		return errors.New("app down")
 	}
 	a.msgs = append(a.msgs, m)
+	if a.partial {
+		return &notify.PartialError{Err: errors.New("channel C2: not_in_channel")}
+	}
 	return nil
 }
 
@@ -218,6 +222,26 @@ func TestFailedSendIsRetried(t *testing.T) {
 	expectNone(t, h.round(time.Minute))
 	h.app.fail = false
 	expectOne(t, h.round(time.Minute), "RESOLVED [c] bad")
+}
+
+// A destination that keeps refusing (a channel the app was never invited to)
+// must not make the others get the same alert and summary every round.
+func TestPartialSendIsNotRetried(t *testing.T) {
+	c := &fakeCheck{name: "c"}
+	h := newHarness(t, `{"notify":{"startup_message":false}}`, c) // 01:00, summary at 08:00
+	h.app.partial = true
+	c.set(nil, checks.Finding{Key: "k", Severity: checks.CRIT, Message: "bad"})
+	expectOne(t, h.round(0), "CRIT [c] bad")
+	if a := h.eng.Snapshot().Alerts; len(a) != 1 || a[0].LastSent.IsZero() {
+		t.Fatalf("alert not recorded as sent: %+v", a)
+	}
+	expectNone(t, h.round(time.Minute))
+	// 08:01: the 2 h repeat and the daily summary, each once.
+	msgs := h.round(7 * time.Hour)
+	if len(msgs) != 2 || !strings.Contains(msgs[0], "CRIT [c] bad (firing for") || !strings.Contains(msgs[1], "daily summary") {
+		t.Fatalf("messages %q", msgs)
+	}
+	expectNone(t, h.round(time.Minute))
 }
 
 func TestResolvedNeverSentIsDropped(t *testing.T) {

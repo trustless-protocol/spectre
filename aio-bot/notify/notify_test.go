@@ -141,8 +141,22 @@ func TestNotifierFansOut(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "bad: down") {
 		t.Fatalf("err = %v", err)
 	}
+	var partial *PartialError
+	if !errors.As(err, &partial) || !Delivered(err) {
+		t.Fatalf("one app got it, want a partial error: %v", err)
+	}
 	if len(ok.got) != 1 || len(bad.got) != 1 {
 		t.Fatal("not every app got the message")
+	}
+
+	// An app that delivered in part counts as delivered.
+	part := &fakeApp{name: "part", err: &PartialError{Err: errors.New("channel C2: not_in_channel")}}
+	if err := New(slog.New(slog.NewTextHandler(io.Discard, nil)), part, bad).Send(context.Background(), Message{}); !Delivered(err) {
+		t.Fatalf("partial app + failed app = %v, want delivered", err)
+	}
+	// No app got it: not delivered, the caller retries.
+	if err := New(slog.New(slog.NewTextHandler(io.Discard, nil)), bad).Send(context.Background(), Message{}); Delivered(err) {
+		t.Fatalf("failed app only = %v, want not delivered", err)
 	}
 	if got := New(slog.New(slog.NewTextHandler(io.Discard, nil))).Send(context.Background(), Message{}); got != nil {
 		t.Fatalf("log-only send = %v", got)

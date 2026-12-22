@@ -55,7 +55,8 @@ func (a *App) Name() string { return "slack" }
 func (a *App) Channels() []string { return append([]string(nil), a.channels...) }
 
 // Send posts msg to every channel. A channel that fails does not stop the
-// others; the error names each failed channel.
+// others; the error names each failed channel. When some channels got the
+// message, the error is a *notify.PartialError: the message counts as sent.
 func (a *App) Send(ctx context.Context, msg notify.Message) error {
 	text := Render(msg)
 	var errs []error
@@ -64,7 +65,11 @@ func (a *App) Send(ctx context.Context, msg notify.Message) error {
 			errs = append(errs, fmt.Errorf("channel %s: %w", ch, err))
 		}
 	}
-	return errors.Join(errs...)
+	err := errors.Join(errs...)
+	if err != nil && len(errs) < len(a.channels) {
+		return &notify.PartialError{Err: err}
+	}
+	return err
 }
 
 // Reply posts msg in one channel, in the thread whose first message is
