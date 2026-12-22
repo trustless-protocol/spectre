@@ -198,13 +198,16 @@ func (e *Env) trackCosmosPackets(ctx context.Context, st *packetState) ([]Packet
 	}
 	present := make(map[uint64]bool, len(seqs))
 	var open []Packet
+	now := e.Now().UTC()
 	for _, seq := range seqs {
 		present[seq] = true
 		info, known := st.CosmosOpen[seq]
-		if !known {
-			if info, err = e.cosmosSend(ctx, seq); err != nil {
+		if needsSendLookup(info, known, now) {
+			found, err := e.cosmosSend(ctx, seq)
+			if err != nil {
 				return nil, err
 			}
+			info = mergeSend(info, known, found)
 			st.CosmosOpen[seq] = info
 		}
 		receipt, err := e.RouterCommitment(ctx, CommitmentKey(info.DestClient, PacketReceipt, seq))
@@ -219,6 +222,28 @@ func (e *Env) trackCosmosPackets(ctx context.Context, st *packetState) ([]Packet
 		}
 	}
 	return open, nil
+}
+
+// sendLookupWindow: how long after first seeing a Cosmos packet the bot looks
+// again for its send_packet event. The commitment query reads committed state,
+// the tx index catches up a little later, so a packet seen in between is not
+// found at first. Without its timeout packet_timeout_unrefunded can never fire
+// for it. Past the window the index is taken as pruned.
+const sendLookupWindow = time.Hour
+
+// needsSendLookup: a packet not seen before, or one whose send event was not
+// found yet and that was first seen within sendLookupWindow.
+func needsSendLookup(info packetInfo, known bool, now time.Time) bool {
+	return !known || (!info.SentAtKnown && now.Sub(info.SentAt) < sendLookupWindow)
+}
+
+// mergeSend keeps the first-seen time while the send event stays unfound, so a
+// retry does not make the packet look younger.
+func mergeSend(old packetInfo, known bool, found packetInfo) packetInfo {
+	if known && !found.SentAtKnown {
+		return old
+	}
+	return found
 }
 
 // cosmosSend finds a Cosmos packet's send_packet event for its time, timeout

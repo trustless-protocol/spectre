@@ -69,3 +69,39 @@ func TestMemoOncePerRound(t *testing.T) {
 		t.Fatalf("round 2 value = %d after %d calls, want 2 after 2", v, calls)
 	}
 }
+
+// A Cosmos packet whose send tx was not indexed yet is looked up again, within
+// sendLookupWindow, keeping its first-seen time until the send is found.
+func TestSendLookup(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	unfound := packetInfo{SentAt: now.Add(-5 * time.Minute), DestClient: "client-0"}
+	found := packetInfo{SentAt: now.Add(-6 * time.Minute), SentAtKnown: true, Timeout: 1, DestClient: "client-0"}
+
+	cases := []struct {
+		name  string
+		info  packetInfo
+		known bool
+		want  bool
+	}{
+		{"new packet", packetInfo{}, false, true},
+		{"send not found yet", unfound, true, true},
+		{"send found", found, true, false},
+		{"not found past the window", packetInfo{SentAt: now.Add(-sendLookupWindow)}, true, false},
+	}
+	for _, c := range cases {
+		if got := needsSendLookup(c.info, c.known, now); got != c.want {
+			t.Errorf("%s: needsSendLookup = %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	retry := packetInfo{SentAt: now, DestClient: "client-0"} // not found again
+	if got := mergeSend(unfound, true, retry); got != unfound {
+		t.Errorf("not found again: %+v, want the first-seen info %+v", got, unfound)
+	}
+	if got := mergeSend(unfound, true, found); got != found {
+		t.Errorf("found on retry: %+v, want %+v", got, found)
+	}
+	if got := mergeSend(packetInfo{}, false, retry); got != retry {
+		t.Errorf("new packet: %+v, want %+v", got, retry)
+	}
+}
