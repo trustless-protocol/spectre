@@ -56,8 +56,12 @@ func (c *spectreClientExpiry) Init(env *chain.Env, params json.RawMessage) error
 	return c.init(env, c, params)
 }
 
+// Needs is ETH only. A Cosmos outage is when the relayer cannot refresh this
+// client, so the expiry alert must keep running then. Only a pre-#541 client
+// (no getPinnedSnapshot) reads Cosmos; it then fails on its own and, after a
+// few rounds, raises check_error.
 func (c *spectreClientExpiry) Needs() []chain.Endpoint {
-	return []chain.Endpoint{chain.EthRPC, chain.CosmosRPC}
+	return []chain.Endpoint{chain.EthRPC}
 }
 
 func (c *spectreClientExpiry) Run(ctx context.Context) []Finding {

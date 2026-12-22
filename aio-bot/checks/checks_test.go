@@ -305,3 +305,12 @@ func TestAdminDetail(t *testing.T) {
 		t.Errorf("IBCAppAdded detail = %q", got)
 	}
 }
+
+// The SpectreClient expiry check must keep running while tm_rpc_url is down:
+// that is when the relayer cannot refresh the client.
+func TestSpectreExpiryNeedsOnlyEth(t *testing.T) {
+	got := (&spectreClientExpiry{}).Needs()
+	if !reflect.DeepEqual(got, []chain.Endpoint{chain.EthRPC}) {
+		t.Fatalf("Needs = %v, want only %v", got, chain.EthRPC)
+	}
+}
