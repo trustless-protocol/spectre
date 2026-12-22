@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"testing"
 	"time"
+
+	spectreContract "relayer/bindings/SpectreClient"
 )
 
 // Vectors from `cast keccak` over abi.encodePacked(clientId, uint8(kind),
@@ -103,5 +105,21 @@ func TestSendLookup(t *testing.T) {
 	}
 	if got := mergeSend(packetInfo{}, false, retry); got != retry {
 		t.Errorf("new packet: %+v, want %+v", got, retry)
+	}
+}
+
+// duplicate_update watches the event updateConsensusState emits; the topic
+// must match the SpectreClient ABI the relayer is built from.
+func TestConsensusStateUpdatedTopic(t *testing.T) {
+	parsed, err := spectreContract.ContractSpectreClientMetaData.GetAbi()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, ok := parsed.Events["ConsensusStateUpdated"]
+	if !ok {
+		t.Fatal("SpectreClient ABI has no ConsensusStateUpdated")
+	}
+	if ev.ID != TopicConsensusStateUpdated {
+		t.Fatalf("topic %s, ABI %s", TopicConsensusStateUpdated, ev.ID)
 	}
 }

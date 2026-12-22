@@ -124,7 +124,7 @@ Adding a check = one new file + one row in the table below. Nothing else changes
 | `escrow_rate_limit` | WARN | Escrow `getDailyUsage / getRateLimit` for a token >= X%. Over the cap, receives back to ETH revert | `warn_percent: 80` |
 | `supply_mismatch` | CRIT | Amount minted on the other chain > amount escrowed on the home chain, both directions | `confirm_rounds: 2` |
 | `wasm_checksum_changed` | WARN, once | 08-wasm client `checksum` differs from the last value (or from `expected_checksum` when set) | `expected_checksum: ""` |
-| `duplicate_update` | INFO, once | Two updates of one client within <= N blocks: ETH two `ClientUpdated`, Cosmos two `update_client` for the 08-wasm client. Wastes a proof and gas | `window_blocks: 2` |
+| `duplicate_update` | INFO, once | Two updates of one client within <= N blocks: ETH two `ConsensusStateUpdated` (refreshes; the per-packet `updateApplicationState` does not count), Cosmos two `update_client` for the 08-wasm client. Wastes a proof and gas | `window_blocks: 2` |
 
 Notes:
 

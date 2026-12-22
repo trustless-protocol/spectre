@@ -361,7 +361,8 @@ func topicDetail(l types.Log) string {
 }
 
 // duplicateUpdate: the same client updated twice within window_blocks
-// blocks, which pays for a second proof and tx for nothing.
+// blocks, which pays for a second proof and tx for nothing. On ETH it counts
+// SpectreClient refreshes only; on Cosmos every update of the 08-wasm client.
 type duplicateUpdate struct {
 	base
 	p struct {
@@ -398,9 +399,11 @@ func (c *duplicateUpdate) Run(ctx context.Context) []Finding {
 	if err := c.load(&st); err != nil {
 		return c.fail(err)
 	}
+	// Refreshes only (updateConsensusState). The per-packet
+	// updateApplicationState is not a duplicate: each batch needs its own.
 	q := ethereum.FilterQuery{
 		Addresses: []common.Address{c.env.Cfg.SpectreClient},
-		Topics:    [][]common.Hash{{chain.TopicClientUpdated}},
+		Topics:    [][]common.Hash{{chain.TopicConsensusStateUpdated}},
 	}
 	logs, ethNext, err := c.env.ScanLogs(ctx, st.EthNext, q, eventBlocksPerRound)
 	if err != nil {
@@ -410,7 +413,7 @@ func (c *duplicateUpdate) Run(ctx context.Context) []Finding {
 	for _, l := range logs {
 		if st.LastEthBlock != 0 && l.BlockNumber-st.LastEthBlock <= c.p.WindowBlocks {
 			out = append(out, Finding{Key: logKey(l), Severity: INFO, Once: true, Message: fmt.Sprintf(
-				"SpectreClient updated twice within %d blocks (block %d tx %s, block %d tx %s): the second proof and tx were probably not needed",
+				"SpectreClient refreshed (updateConsensusState) twice within %d blocks (block %d tx %s, block %d tx %s): the second proof and tx were probably not needed",
 				c.p.WindowBlocks, st.LastEthBlock, st.LastEthTx, l.BlockNumber, l.TxHash.Hex())})
 		}
 		st.LastEthBlock, st.LastEthTx = l.BlockNumber, l.TxHash.Hex()

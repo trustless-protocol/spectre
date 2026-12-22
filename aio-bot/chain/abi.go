@@ -67,7 +67,10 @@ var (
 	TopicPaused           = EventTopic("Paused(address)")
 	TopicUnpaused         = EventTopic("Unpaused(address)")
 	TopicClientFrozen     = EventTopic("ClientFrozen()")
-	TopicClientUpdated    = EventTopic("ClientUpdated(uint64)")
+	// TopicConsensusStateUpdated: SpectreClient updateConsensusState, the
+	// refresh, on both its Update and NoOp branches. ClientUpdated is not
+	// used: every per-packet updateApplicationState emits it too.
+	TopicConsensusStateUpdated = EventTopic("ConsensusStateUpdated(uint64,bytes32)")
 )
 
 func topicNames(signatures ...string) map[common.Hash]string {

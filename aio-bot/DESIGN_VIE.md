@@ -124,7 +124,7 @@ Thêm một check = thêm một file + một dòng trong bảng dưới. Không 
 | `escrow_rate_limit` | WARN | `getDailyUsage / getRateLimit` của escrow cho một token >= X%. Vượt cap thì nhận token về ETH bị revert | `warn_percent: 80` |
 | `supply_mismatch` | CRIT | Lượng mint ở chain bên kia lớn hơn lượng escrow ở chain gốc, cả hai chiều | `confirm_rounds: 2` |
 | `wasm_checksum_changed` | WARN, 1 lần | `checksum` của client 08-wasm khác giá trị lần trước (hoặc khác `expected_checksum` nếu có đặt) | `expected_checksum: ""` |
-| `duplicate_update` | INFO, 1 lần | Hai lần update cùng một client trong <= N block: ETH 2 event `ClientUpdated`, Cosmos 2 event `update_client` của client 08-wasm. Tốn thêm proof và gas | `window_blocks: 2` |
+| `duplicate_update` | INFO, 1 lần | Hai lần update cùng một client trong <= N block: ETH 2 event `ConsensusStateUpdated` (refresh; `updateApplicationState` cho từng packet không tính), Cosmos 2 event `update_client` của client 08-wasm. Tốn thêm proof và gas | `window_blocks: 2` |
 
 Ghi chú:
 
