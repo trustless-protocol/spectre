@@ -1,6 +1,7 @@
 // Package slack is the Slack app: it posts each message to every configured
 // channel with chat.postMessage. The Slack app needs the chat:write scope and
-// must be invited to each channel.
+// must be invited to each channel. With an app-level token, Listener also
+// answers @mentions over Socket Mode (socket.go).
 package slack
 
 import (
@@ -59,11 +60,17 @@ func (a *App) Send(ctx context.Context, msg notify.Message) error {
 	text := Render(msg)
 	var errs []error
 	for _, ch := range a.channels {
-		if err := a.post(ctx, ch, text); err != nil {
+		if err := a.post(ctx, postRequest{Channel: ch, Text: text}); err != nil {
 			errs = append(errs, fmt.Errorf("channel %s: %w", ch, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Reply posts msg in one channel, in the thread whose first message is
+// threadTS.
+func (a *App) Reply(ctx context.Context, channel, threadTS string, msg notify.Message) error {
+	return a.post(ctx, postRequest{Channel: channel, Text: Render(msg), ThreadTS: threadTS})
 }
 
 // Render turns a message into Slack mrkdwn. Text is escaped, so a "<->" in a
@@ -92,31 +99,52 @@ func escape(s string) string { return escaper.Replace(s) }
 type postRequest struct {
 	Channel     string `json:"channel"`
 	Text        string `json:"text"`
+	ThreadTS    string `json:"thread_ts,omitempty"`
 	UnfurlLinks bool   `json:"unfurl_links"`
 	UnfurlMedia bool   `json:"unfurl_media"`
 }
 
-type postResponse struct {
+// apiResponse is the part every Web API answer has.
+type apiResponse struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error"`
 }
 
-func (a *App) post(ctx context.Context, channel, text string) error {
-	body, err := json.Marshal(postRequest{Channel: channel, Text: text})
-	if err != nil {
-		return fmt.Errorf("encode: %w", err)
-	}
-	url := strings.TrimRight(a.BaseURL, "/") + "/chat.postMessage"
-	for attempt := 1; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-		if err != nil {
-			return fmt.Errorf("build request: %w", err)
+// apiError is an answer with "ok": false.
+type apiError struct {
+	method string
+	code   string // e.g. not_in_channel, invalid_auth
+}
+
+func (e *apiError) Error() string { return e.method + ": " + e.code }
+
+func (a *App) post(ctx context.Context, req postRequest) error {
+	return a.call(ctx, "chat.postMessage", a.token, req, nil)
+}
+
+// call runs one Web API method with token. body, when not nil, is sent as
+// JSON; out, when not nil, receives the whole answer. HTTP 429 is retried.
+func (a *App) call(ctx context.Context, method, token string, body, out any) error {
+	var payload []byte
+	contentType := "application/x-www-form-urlencoded"
+	if body != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
+			return fmt.Errorf("%s: encode: %w", method, err)
 		}
-		req.Header.Set("Content-Type", "application/json; charset=utf-8")
-		req.Header.Set("Authorization", "Bearer "+a.token)
+		contentType = "application/json; charset=utf-8"
+	}
+	url := strings.TrimRight(a.BaseURL, "/") + "/" + method
+	for attempt := 1; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+		if err != nil {
+			return fmt.Errorf("%s: build request: %w", method, err)
+		}
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Authorization", "Bearer "+token)
 		resp, err := a.HTTP.Do(req)
 		if err != nil {
-			return fmt.Errorf("chat.postMessage: %w", err)
+			return fmt.Errorf("%s: %w", method, err)
 		}
 		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
@@ -125,23 +153,28 @@ func (a *App) post(ctx context.Context, channel, text string) error {
 			wait := retryAfter(resp.Header.Get("Retry-After"))
 			select {
 			case <-ctx.Done():
-				return fmt.Errorf("chat.postMessage: rate limited, gave up: %w", ctx.Err())
+				return fmt.Errorf("%s: rate limited, gave up: %w", method, ctx.Err())
 			case <-time.After(wait):
 			}
 			continue
 		}
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("chat.postMessage: HTTP %d", resp.StatusCode)
+			return fmt.Errorf("%s: HTTP %d", method, resp.StatusCode)
 		}
 		if readErr != nil {
-			return fmt.Errorf("chat.postMessage: read response: %w", readErr)
+			return fmt.Errorf("%s: read response: %w", method, readErr)
 		}
-		var r postResponse
+		var r apiResponse
 		if err := json.Unmarshal(data, &r); err != nil {
-			return fmt.Errorf("chat.postMessage: decode response: %w", err)
+			return fmt.Errorf("%s: decode response: %w", method, err)
 		}
 		if !r.OK {
-			return fmt.Errorf("chat.postMessage: %s", r.Error)
+			return &apiError{method: method, code: r.Error}
+		}
+		if out != nil {
+			if err := json.Unmarshal(data, out); err != nil {
+				return fmt.Errorf("%s: decode response: %w", method, err)
+			}
 		}
 		return nil
 	}

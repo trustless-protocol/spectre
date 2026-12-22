@@ -7,6 +7,7 @@ import (
 
 	"aio-bot/chain"
 	"aio-bot/checks"
+	"aio-bot/notify"
 )
 
 // Snapshot is what the bot sees after its last round, for gRPC and the
@@ -15,7 +16,9 @@ type Snapshot struct {
 	Version      string
 	ConfigPath   string
 	ConfigSHA256 string
-	RelayPath    string
+	RelayPath    string // the two client ids, "<cosmos_wasm_client_id> <-> <ics26_client_id>"
+	Label        string // the two chains once read, else RelayPath: what messages show
+	Clients      string // on which chain each client id lives
 	StartedAt    time.Time
 	LastRound    time.Time // zero before the first round
 	Rounds       uint64
@@ -42,6 +45,33 @@ type AlertView struct {
 	Message  string
 	Since    time.Time
 	LastSent time.Time // zero: no send succeeded yet
+}
+
+// SummaryInfo is the snapshot as the daily summary shows it.
+func (s Snapshot) SummaryInfo() notify.SummaryInfo {
+	in := notify.SummaryInfo{
+		Version:   s.Version,
+		Label:     s.Label,
+		Clients:   s.Clients,
+		StartedAt: s.StartedAt,
+		Rounds:    s.Rounds,
+	}
+	for _, a := range s.Alerts {
+		in.Firing = append(in.Firing, notify.FiringAlert{Check: a.Check, Severity: a.Severity, Message: a.Message, Since: a.Since})
+	}
+	for _, c := range s.Checks {
+		detail := c.SkipReason
+		if c.Error != "" {
+			detail = c.Error
+		}
+		in.Checks = append(in.Checks, notify.CheckLine{Name: c.Name, State: c.State, Detail: detail})
+		for _, f := range c.Findings {
+			if f.Severity == checks.OK {
+				in.Status = append(in.Status, notify.StatusLine{Check: c.Name, Message: f.Message})
+			}
+		}
+	}
+	return in
 }
 
 // Snapshot returns the state after the last round.
@@ -120,6 +150,8 @@ func (e *Engine) updateSnapshot() {
 		ConfigPath:   e.opts.Relayer.Path,
 		ConfigSHA256: e.opts.Relayer.SHA256,
 		RelayPath:    e.opts.Relayer.PathLabel(),
+		Label:        e.label(),
+		Clients:      e.clients(),
 		StartedAt:    e.startedAt,
 		LastRound:    e.lastRound,
 		Rounds:       e.rounds,

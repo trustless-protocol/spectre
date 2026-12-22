@@ -10,7 +10,9 @@ import (
 	relayerclient "relayer/client"
 
 	coretypes "github.com/cometbft/cometbft/rpc/core/types"
+	"github.com/cosmos/cosmos-sdk/types/bech32"
 	"github.com/cosmos/cosmos-sdk/types/query"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	"github.com/cosmos/gogoproto/proto"
 	ibcwasmtypes "github.com/cosmos/ibc-go/modules/light-clients/08-wasm/v10/types"
@@ -189,15 +191,38 @@ func (e *Env) Denoms(ctx context.Context) ([]transfertypes.Denom, error) {
 	return nil, fmt.Errorf("denoms: more than %d pages", maxPages)
 }
 
-// EscrowAddress is the transfer module's escrow account for a client.
+// EscrowAddress is the transfer module's escrow account for a client. The
+// chain's EscrowAddress query answers for IBC v1 channels only, so the address
+// is derived here the way transfer v2 derives it: GetEscrowAddress with the
+// client id in the channel's place.
 func (e *Env) EscrowAddress(ctx context.Context, clientID string) (string, error) {
-	var resp transfertypes.QueryEscrowAddressResponse
-	err := e.abciQuery(ctx, "/ibc.applications.transfer.v1.Query/EscrowAddress",
-		&transfertypes.QueryEscrowAddressRequest{PortId: TransferPort, ChannelId: clientID}, &resp)
+	prefix, err := e.Bech32Prefix(ctx)
 	if err != nil {
 		return "", err
 	}
-	return resp.EscrowAddress, nil
+	addr, err := bech32.ConvertAndEncode(prefix, transfertypes.GetEscrowAddress(TransferPort, clientID))
+	if err != nil {
+		return "", fmt.Errorf("escrow address of %s/%s: %w", TransferPort, clientID, err)
+	}
+	return addr, nil
+}
+
+// Bech32Prefix is the chain's account address prefix, read once.
+func (e *Env) Bech32Prefix(ctx context.Context) (string, error) {
+	e.prefixMu.Lock()
+	defer e.prefixMu.Unlock()
+	if e.prefix != "" {
+		return e.prefix, nil
+	}
+	var resp authtypes.Bech32PrefixResponse
+	if err := e.abciQuery(ctx, "/cosmos.auth.v1beta1.Query/Bech32Prefix", &authtypes.Bech32PrefixRequest{}, &resp); err != nil {
+		return "", err
+	}
+	if resp.Bech32Prefix == "" {
+		return "", fmt.Errorf("query /cosmos.auth.v1beta1.Query/Bech32Prefix: empty prefix")
+	}
+	e.prefix = resp.Bech32Prefix
+	return e.prefix, nil
 }
 
 // SupplyOf is the bank supply of a denom.

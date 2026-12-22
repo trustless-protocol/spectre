@@ -64,6 +64,9 @@ type Env struct {
 	tokenMu  sync.Mutex // guards the token tracker's persisted state
 
 	blockTimes blockTimeCache
+
+	prefixMu sync.Mutex
+	prefix   string // the Cosmos bech32 account prefix, once read
 }
 
 // NewEnv dials nothing: the HTTP clients connect on first use.

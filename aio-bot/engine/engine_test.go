@@ -436,6 +436,47 @@ func TestStartupMessage(t *testing.T) {
 	expectOne(t, h.app.take(), "started", "Checks on (1): a", "b: no prover_addr")
 }
 
+func TestChainNamesInMessages(t *testing.T) {
+	sepolia := chain.Names{Cosmos: "cosmos-1", ETH: "Sepolia (11155111)"}
+	c := &fakeCheck{name: "c"}
+	h := newHarness(t, quiet, c)
+	calls := 0
+	h.eng.opts.PathNames = func(context.Context) (chain.Names, error) {
+		calls++
+		if calls == 1 {
+			return chain.Names{}, errors.New("dial " + testURL)
+		}
+		return sepolia, nil
+	}
+
+	// The read fails: messages keep the client ids.
+	c.set(nil, checks.Finding{Key: "k", Severity: checks.WARN, Message: "low"})
+	expectOne(t, h.round(0), "aio-bot · 08-wasm-1 <-> client-0")
+
+	// Read: titles and the snapshot name the chains; gRPC keeps the client ids.
+	c.set(nil, checks.Finding{Key: "k2", Severity: checks.WARN, Message: "lower"})
+	expectOne(t, h.round(time.Minute), "aio-bot · cosmos-1 <-> Sepolia (11155111)")
+	snap := h.eng.Snapshot()
+	if snap.Label != "cosmos-1 <-> Sepolia (11155111)" || snap.Clients != "08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)" ||
+		snap.RelayPath != "08-wasm-1 <-> client-0" {
+		t.Errorf("snapshot label %q, clients %q, relay path %q", snap.Label, snap.Clients, snap.RelayPath)
+	}
+	h.round(time.Minute)
+	if calls != 2 {
+		t.Errorf("names read %d times, want 2: once known they are not read again", calls)
+	}
+
+	// Read before the startup message.
+	h2 := newHarness(t, `{"notify":{"daily_summary":false}}`, &fakeCheck{name: "a"})
+	h2.eng.opts.PathNames = func(context.Context) (chain.Names, error) { return sepolia, nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := h2.eng.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expectOne(t, h2.app.take(), "aio-bot test started · cosmos-1 <-> Sepolia (11155111)\nClients: 08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)\n")
+}
+
 func TestStateFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	st, err := LoadState(path, false)

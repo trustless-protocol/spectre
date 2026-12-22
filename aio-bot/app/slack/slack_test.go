@@ -42,10 +42,10 @@ func (f *fakeSlack) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.posts = append(f.posts, req)
 	f.auth = append(f.auth, r.Header.Get("Authorization"))
 	if e := f.errorFor[req.Channel]; e != "" {
-		json.NewEncoder(w).Encode(postResponse{OK: false, Error: e})
+		json.NewEncoder(w).Encode(apiResponse{OK: false, Error: e})
 		return
 	}
-	json.NewEncoder(w).Encode(postResponse{OK: true})
+	json.NewEncoder(w).Encode(apiResponse{OK: true})
 }
 
 func newApp(t *testing.T, f *fakeSlack, channels ...string) *App {

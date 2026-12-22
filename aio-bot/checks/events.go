@@ -4,16 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"sort"
 
 	"aio-bot/chain"
 
+	contractICS20Transfer "relayer/bindings/ICS20Transfer"
 	contractICS26Router "relayer/bindings/ICS26Router"
+	spectreContract "relayer/bindings/SpectreClient"
 
 	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts/abi"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // eventBlocksPerRound bounds one round's log scan for the event checks.
@@ -45,6 +51,15 @@ type eventCursor struct {
 func logKey(l types.Log) string {
 	return fmt.Sprintf("eth/%s/%d", l.TxHash.Hex(), l.Index)
 }
+
+// routerEvents is the router ABI, for decoding event data.
+var routerEvents = func() *abi.ABI {
+	parsed, err := contractICS26Router.ContractICS26RouterMetaData.GetAbi()
+	if err != nil {
+		panic(err)
+	}
+	return parsed
+}()
 
 var routerABI = func() *routerMeta {
 	parsed, err := contractICS26Router.ContractICS26RouterMetaData.GetAbi()
@@ -314,7 +329,7 @@ func (c *adminEvents) Run(ctx context.Context) []Finding {
 				}
 			}
 			out = append(out, Finding{Key: logKey(l), Severity: WARN, Once: true, Message: fmt.Sprintf(
-				"%s %s %s in block %d, tx %s%s", where, l.Address.Hex(), event, l.BlockNumber, l.TxHash.Hex(), topicDetail(l))})
+				"%s %s %s%s (block %d, tx %s)", where, l.Address.Hex(), event, adminDetail(l, names), l.BlockNumber, l.TxHash.Hex())})
 		}
 	}
 	if err := c.save(eventCursor{EthNext: next}); err != nil {
@@ -357,7 +372,9 @@ type duplicateUpdate struct {
 type duplicateUpdateState struct {
 	eventCursor
 	LastEthBlock     uint64 `json:"last_eth_block"`
+	LastEthTx        string `json:"last_eth_tx"`
 	LastCosmosHeight int64  `json:"last_cosmos_height"`
+	LastCosmosTx     string `json:"last_cosmos_tx"`
 }
 
 func (c *duplicateUpdate) Init(env *chain.Env, params json.RawMessage) error {
@@ -393,10 +410,10 @@ func (c *duplicateUpdate) Run(ctx context.Context) []Finding {
 	for _, l := range logs {
 		if st.LastEthBlock != 0 && l.BlockNumber-st.LastEthBlock <= c.p.WindowBlocks {
 			out = append(out, Finding{Key: logKey(l), Severity: INFO, Once: true, Message: fmt.Sprintf(
-				"SpectreClient updated twice within %d blocks (blocks %d and %d, second tx %s): a proof and a tx paid for nothing",
-				c.p.WindowBlocks, st.LastEthBlock, l.BlockNumber, l.TxHash.Hex())})
+				"SpectreClient updated twice within %d blocks (block %d tx %s, block %d tx %s): the second proof and tx were probably not needed",
+				c.p.WindowBlocks, st.LastEthBlock, st.LastEthTx, l.BlockNumber, l.TxHash.Hex())})
 		}
-		st.LastEthBlock = l.BlockNumber
+		st.LastEthBlock, st.LastEthTx = l.BlockNumber, l.TxHash.Hex()
 	}
 
 	from, to, cosmosNext, ok, err := c.env.CosmosRange(ctx, st.CosmosNext)
@@ -412,10 +429,10 @@ func (c *duplicateUpdate) Run(ctx context.Context) []Finding {
 		for _, tx := range txs {
 			if st.LastCosmosHeight != 0 && tx.Height-st.LastCosmosHeight <= int64(c.p.WindowBlocks) {
 				out = append(out, Finding{Key: "cosmos/" + tx.Hash.String(), Severity: INFO, Once: true, Message: fmt.Sprintf(
-					"ETH client %s updated twice within %d blocks (heights %d and %d, second tx %s)",
-					c.env.Cfg.CosmosWasmClientID, c.p.WindowBlocks, st.LastCosmosHeight, tx.Height, tx.Hash)})
+					"ETH client %s updated twice within %d blocks (height %d tx %s, height %d tx %s): the second update was probably not needed",
+					c.env.Cfg.CosmosWasmClientID, c.p.WindowBlocks, st.LastCosmosHeight, st.LastCosmosTx, tx.Height, tx.Hash)})
 			}
-			st.LastCosmosHeight = tx.Height
+			st.LastCosmosHeight, st.LastCosmosTx = tx.Height, tx.Hash.String()
 		}
 	}
 	st.EthNext, st.CosmosNext = ethNext, cosmosNext
@@ -423,4 +440,118 @@ func (c *duplicateUpdate) Run(ctx context.Context) []Finding {
 		return c.fail(err)
 	}
 	return out
+}
+
+// roleNames are the AccessManager role ids of
+// contracts/shared/access/IBCRolesLib.sol.
+var roleNames = map[uint64]string{
+	0:              "ADMIN_ROLE",
+	1:              "RELAYER_ROLE",
+	2:              "PAUSER_ROLE",
+	3:              "UNPAUSER_ROLE",
+	4:              "DELEGATE_SENDER_ROLE",
+	5:              "RATE_LIMITER_ROLE",
+	6:              "ID_CUSTOMIZER_ROLE",
+	7:              "ERC20_CUSTOMIZER_ROLE",
+	8:              "MISBEHAVIOUR_SUBMITTER_ROLE",
+	9:              "UPGRADER_ROLE",
+	10:             "UPGRADE_GUARDIAN_ROLE",
+	math.MaxUint64: "PUBLIC_ROLE",
+}
+
+func roleName(id uint64) string {
+	if n, ok := roleNames[id]; ok {
+		return fmt.Sprintf("%s (%d)", n, id)
+	}
+	return fmt.Sprintf("role %d", id)
+}
+
+// bytes32Roles are the OpenZeppelin AccessControl roles of SpectreClient.
+var bytes32Roles = map[common.Hash]string{
+	{}: "DEFAULT_ADMIN_ROLE",
+	crypto.Keccak256Hash([]byte("PROOF_SUBMITTER_ROLE")):        "PROOF_SUBMITTER_ROLE",
+	crypto.Keccak256Hash([]byte("MISBEHAVIOUR_SUBMITTER_ROLE")): "MISBEHAVIOUR_SUBMITTER_ROLE",
+}
+
+func bytes32Role(h common.Hash) string {
+	if n, ok := bytes32Roles[h]; ok {
+		return n
+	}
+	return h.Hex()
+}
+
+// methodNames maps a selector to its function name, over the contracts whose
+// functions the AccessManager guards.
+var methodNames = func() map[[4]byte]string {
+	out := map[[4]byte]string{}
+	for _, meta := range []*bind.MetaData{
+		contractICS26Router.ContractICS26RouterMetaData,
+		contractICS20Transfer.ContractICS20TransferMetaData,
+		spectreContract.ContractSpectreClientMetaData,
+	} {
+		parsed, err := meta.GetAbi()
+		if err != nil {
+			panic(err)
+		}
+		for _, m := range parsed.Methods {
+			var sel [4]byte
+			copy(sel[:], m.ID)
+			out[sel] = m.RawName
+		}
+	}
+	return out
+}()
+
+var (
+	topicAMRoleGranted    = chain.EventTopic("RoleGranted(uint64,address,uint32,uint48,bool)")
+	topicAMRoleRevoked    = chain.EventTopic("RoleRevoked(uint64,address)")
+	topicAMTargetFunction = chain.EventTopic("TargetFunctionRoleUpdated(address,bytes4,uint64)")
+)
+
+func topicUint64(h common.Hash) uint64 { return new(big.Int).SetBytes(h[:]).Uint64() }
+
+func topicAddress(h common.Hash) common.Address { return common.BytesToAddress(h[12:]) }
+
+// adminDetail decodes the events admin_events reads into words: role names,
+// function names, the new implementation or authority.
+func adminDetail(l types.Log, names map[common.Address]string) string {
+	t := l.Topics
+	switch {
+	case t[0] == topicAMRoleGranted && len(t) >= 3:
+		return fmt.Sprintf(": %s granted to %s", roleName(topicUint64(t[1])), topicAddress(t[2]).Hex())
+	case t[0] == topicAMRoleRevoked && len(t) >= 3:
+		return fmt.Sprintf(": %s revoked from %s", roleName(topicUint64(t[1])), topicAddress(t[2]).Hex())
+	case t[0] == topicAMTargetFunction && len(t) >= 3 && len(l.Data) >= 4:
+		target := topicAddress(t[1])
+		where := names[target]
+		if where == "" {
+			where = target.Hex()
+		}
+		var sel [4]byte
+		copy(sel[:], l.Data[:4])
+		method, ok := methodNames[sel]
+		if !ok {
+			method = fmt.Sprintf("0x%x", sel)
+		}
+		return fmt.Sprintf(": %s.%s needs %s", where, method, roleName(topicUint64(t[2])))
+	case t[0] == chain.TopicRoleGranted && len(t) >= 3:
+		return fmt.Sprintf(": %s granted to %s", bytes32Role(t[1]), topicAddress(t[2]).Hex())
+	case t[0] == chain.TopicRoleRevoked && len(t) >= 3:
+		return fmt.Sprintf(": %s revoked from %s", bytes32Role(t[1]), topicAddress(t[2]).Hex())
+	case t[0] == chain.TopicUpgraded && len(t) >= 2:
+		return ": implementation " + topicAddress(t[1]).Hex()
+	case t[0] == chain.TopicAuthorityUpdated && len(l.Data) >= 32:
+		return ": authority " + common.BytesToAddress(l.Data[12:32]).Hex()
+	case t[0] == chain.TopicIBCAppAdded:
+		if vals, err := routerEvents.Events["IBCAppAdded"].Inputs.NonIndexed().Unpack(l.Data); err == nil && len(vals) == 2 {
+			if port, ok := vals[0].(string); ok {
+				if app, ok := vals[1].(common.Address); ok {
+					return fmt.Sprintf(": port %q app %s", port, app.Hex())
+				}
+			}
+		}
+	case t[0] == chain.TopicBucketSet && len(t) >= 2 && len(l.Data) >= 32:
+		return fmt.Sprintf(": bucket %d verifier %s", topicUint64(t[1]), common.BytesToAddress(l.Data[12:32]).Hex())
+	}
+	return topicDetail(l)
 }

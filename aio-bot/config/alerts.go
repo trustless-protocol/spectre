@@ -48,6 +48,7 @@ type CheckEntry struct {
 // Notify holds the delivery options. Every one is on by default.
 type Notify struct {
 	Slack                    bool   `json:"slack"`
+	SlackMentions            bool   `json:"slack_mentions"`
 	RepeatSeconds            uint64 `json:"repeat_seconds"`
 	ResolvedMessage          bool   `json:"resolved_message"`
 	MentionHereOnCrit        bool   `json:"mention_here_on_crit"`
@@ -62,6 +63,7 @@ type Notify struct {
 func DefaultNotify() Notify {
 	return Notify{
 		Slack:                    true,
+		SlackMentions:            true,
 		RepeatSeconds:            7200,
 		ResolvedMessage:          true,
 		MentionHereOnCrit:        true,

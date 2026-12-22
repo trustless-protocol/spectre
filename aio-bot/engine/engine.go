@@ -52,7 +52,10 @@ type Options struct {
 	Notifier *notify.Notifier
 	Log      *slog.Logger
 	Version  string
-	Now      func() time.Time // default time.Now
+	// PathNames reads the two chains, for message titles; nil keeps the
+	// client ids.
+	PathNames func(ctx context.Context) (chain.Names, error)
+	Now       func() time.Time // default time.Now
 	// DryRun is the check command: run the checks, send nothing, write nothing.
 	DryRun bool
 }
@@ -97,8 +100,8 @@ type Engine struct {
 	slots        []*slot
 	redact       *strings.Replacer
 	checkTimeout time.Duration
-	title        string
 	startedAt    time.Time
+	names        chain.Names // read once; until then messages show the client ids
 
 	rounds    uint64
 	lastRound time.Time
@@ -132,7 +135,6 @@ func New(opts Options, all []checks.Check) (*Engine, error) {
 		now:          opts.Now,
 		redact:       newRedactor(opts.Relayer.EthRPCURL, opts.Relayer.EthWSURL, opts.Relayer.BeaconURL, opts.Relayer.TmRPCURL),
 		checkTimeout: max(2*opts.Alerts.Interval, 30*time.Second),
-		title:        "aio-bot · " + opts.Relayer.PathLabel(),
 		startedAt:    opts.Now(),
 	}
 	for _, c := range all {
@@ -203,6 +205,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	if err := e.opts.State.Commit(e.now()); err != nil {
 		return err
 	}
+	e.resolveNames(ctx)
 	if e.notify.StartupMessage {
 		if err := e.opts.Notifier.Send(ctx, e.startupMessage()); err != nil {
 			e.log.Error("startup message not delivered", "err", e.redactErr(err))
@@ -267,6 +270,7 @@ func (e *Engine) Round(ctx context.Context) {
 		// state, so whatever this round read is read again after restart.
 		return
 	}
+	e.resolveNames(ctx) // after the checks: their reads are cached
 
 	lines, commits := e.process(now)
 	if !e.opts.DryRun {
@@ -513,7 +517,7 @@ func (e *Engine) send(ctx context.Context, now time.Time, lines []notify.Line, c
 		return
 	}
 	st := e.opts.State
-	for _, chunk := range notify.AlertMessages(e.title, lines, now, e.notify.MentionHereOnCrit) {
+	for _, chunk := range notify.AlertMessages("aio-bot · "+e.label(), lines, now, e.notify.MentionHereOnCrit) {
 		if err := e.opts.Notifier.Send(ctx, chunk.Message); err != nil {
 			e.log.Error("alert message not delivered, retrying next round", "err", e.redactErr(err))
 			continue
@@ -579,7 +583,8 @@ func (e *Engine) startupMessage() notify.Message {
 	snap := e.Snapshot()
 	in := notify.StartupInfo{
 		Version:    e.opts.Version,
-		RelayPath:  e.opts.Relayer.PathLabel(),
+		Label:      e.label(),
+		Clients:    e.clients(),
 		ConfigPath: e.opts.Relayer.Path,
 		ConfigSHA:  e.opts.Relayer.SHA256,
 		Apps:       e.opts.Notifier.Apps(),
@@ -590,30 +595,34 @@ func (e *Engine) startupMessage() notify.Message {
 	return notify.Startup(in)
 }
 
+// namesTimeout bounds reading the chain names; at start it delays the startup
+// message, so it is short. A failure is retried next round.
+const namesTimeout = 10 * time.Second
+
+// resolveNames reads the two chain names until it succeeds once: they do not
+// change while the bot runs.
+func (e *Engine) resolveNames(ctx context.Context) {
+	if e.opts.PathNames == nil || e.names.Cosmos != "" {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, namesTimeout)
+	defer cancel()
+	names, err := e.opts.PathNames(cctx)
+	if err != nil {
+		e.log.Debug("chain names not read yet, messages show the client ids", "err", e.redactErr(err))
+		return
+	}
+	e.names = names
+	e.log.Info("relay path", "chains", e.label(), "clients", e.clients())
+}
+
+// label is what messages call the path; clients maps each client id to its
+// chain. Both run on the engine goroutine, which alone writes e.names.
+func (e *Engine) label() string   { return e.names.Label(e.opts.Relayer) }
+func (e *Engine) clients() string { return e.names.Clients(e.opts.Relayer) }
+
 func (e *Engine) summaryMessage(now time.Time) notify.Message {
-	snap := e.Snapshot()
-	in := notify.SummaryInfo{
-		Version:   e.opts.Version,
-		RelayPath: e.opts.Relayer.PathLabel(),
-		StartedAt: e.startedAt,
-		Rounds:    snap.Rounds,
-	}
-	for _, a := range snap.Alerts {
-		in.Firing = append(in.Firing, notify.FiringAlert{Check: a.Check, Severity: a.Severity, Message: a.Message, Since: a.Since})
-	}
-	for _, c := range snap.Checks {
-		detail := c.SkipReason
-		if c.Error != "" {
-			detail = c.Error
-		}
-		in.Checks = append(in.Checks, notify.CheckLine{Name: c.Name, State: c.State, Detail: detail})
-		for _, f := range c.Findings {
-			if f.Severity == checks.OK {
-				in.Status = append(in.Status, notify.StatusLine{Check: c.Name, Message: f.Message})
-			}
-		}
-	}
-	return notify.DailySummary(in, now)
+	return notify.DailySummary(e.Snapshot().SummaryInfo(), now)
 }
 
 func (e *Engine) redactErr(err error) error {

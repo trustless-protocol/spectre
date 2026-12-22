@@ -12,6 +12,7 @@ import (
 const (
 	EnvSlackOAuthToken = "SLACK_OAUTH_TOKEN"
 	EnvSlackChannels   = "SLACK_CHANNELS"
+	EnvSlackAppToken   = "SLACK_APP_TOKEN"
 )
 
 // LoadEnvFile copies KEY=VALUE pairs from path into the process environment.
@@ -37,11 +38,18 @@ func LoadEnvFile(path string) error {
 type Slack struct {
 	Token    string
 	Channels []string
+	// AppToken is the app-level token (xapp-...) that opens the Socket Mode
+	// connection for mention replies. Optional.
+	AppToken string
 }
 
-// SlackFromEnv reads the Slack app settings. Both are required when Slack is on.
+// SlackFromEnv reads the Slack app settings. Token and channels are required
+// when Slack is on; the app token is optional.
 func SlackFromEnv() (Slack, error) {
-	s := Slack{Token: strings.TrimSpace(os.Getenv(EnvSlackOAuthToken))}
+	s := Slack{
+		Token:    strings.TrimSpace(os.Getenv(EnvSlackOAuthToken)),
+		AppToken: strings.TrimSpace(os.Getenv(EnvSlackAppToken)),
+	}
 	for _, ch := range strings.Split(os.Getenv(EnvSlackChannels), ",") {
 		if ch = strings.TrimSpace(ch); ch != "" {
 			s.Channels = append(s.Channels, ch)
@@ -56,6 +64,9 @@ func SlackFromEnv() (Slack, error) {
 	}
 	if len(missing) > 0 {
 		return Slack{}, fmt.Errorf("notify.slack is on but %s is not set (pass --env-file or export it)", strings.Join(missing, " and "))
+	}
+	if s.AppToken != "" && !strings.HasPrefix(s.AppToken, "xapp-") {
+		return Slack{}, fmt.Errorf("%s must be an app-level token (xapp-...), not a bot or user token", EnvSlackAppToken)
 	}
 	return s, nil
 }

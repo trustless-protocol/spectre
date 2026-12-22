@@ -88,8 +88,12 @@ func TestStartupAndSummary(t *testing.T) {
 		{Name: "c", State: "disabled"},
 		{Name: "d", State: "error", Detail: "rpc down"},
 	}
-	m := Startup(StartupInfo{Version: "v1", RelayPath: "p", ConfigPath: "cfg", ConfigSHA: strings.Repeat("ab", 32), Checks: checks})
+	m := Startup(StartupInfo{Version: "v1", Label: "cosmos-1 <-> Sepolia (11155111)", Clients: "08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)",
+		ConfigPath: "cfg", ConfigSHA: strings.Repeat("ab", 32), Checks: checks})
 	text := m.Text()
+	if m.Title != "aio-bot v1 started · cosmos-1 <-> Sepolia (11155111)" || m.Lines[0] != "Clients: 08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)" {
+		t.Errorf("startup title %q, first line %q", m.Title, m.Lines[0])
+	}
 	for _, want := range []string{"Checks on (2): a, d", "Skipped (1):", "b: no wallet", "Disabled (1): c", "none (log only)", "abababababab"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("startup lacks %q:\n%s", want, text)
@@ -97,12 +101,16 @@ func TestStartupAndSummary(t *testing.T) {
 	}
 
 	s := DailySummary(SummaryInfo{
-		Version: "v1", RelayPath: "p", StartedAt: now.Add(-time.Hour), Rounds: 60,
+		Version: "v1", Label: "cosmos-1 <-> Sepolia (11155111)", Clients: "08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)",
+		StartedAt: now.Add(-time.Hour), Rounds: 60,
 		Firing: []FiringAlert{{Check: "w", Severity: SevWarn, Message: "warn", Since: now}, {Check: "x", Severity: SevCrit, Message: "crit", Since: now}},
 		Status: []StatusLine{{Check: "spectre_client_expiry", Message: "15h of trust left"}},
 		Checks: checks,
 	}, now)
 	text = s.Text()
+	if s.Title != "aio-bot daily summary · cosmos-1 <-> Sepolia (11155111)" || s.Lines[0] != "Clients: 08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)" {
+		t.Errorf("summary title %q, first line %q", s.Title, s.Lines[0])
+	}
 	if strings.Index(text, "crit") > strings.Index(text, "warn") {
 		t.Errorf("CRIT not first:\n%s", text)
 	}

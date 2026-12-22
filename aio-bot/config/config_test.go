@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +171,7 @@ func TestLoadAlertsMissingFile(t *testing.T) {
 }
 
 func TestEnvFileAndSlack(t *testing.T) {
+	t.Setenv(EnvSlackAppToken, "")
 	path := filepath.Join(t.TempDir(), ".env")
 	if err := os.WriteFile(path, []byte("SLACK_OAUTH_TOKEN=xoxb-file\nSLACK_CHANNELS= C1 , ,C2\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -190,5 +194,92 @@ func TestEnvFileAndSlack(t *testing.T) {
 	t.Setenv(EnvSlackChannels, "")
 	if _, err := SlackFromEnv(); err == nil || !strings.Contains(err.Error(), EnvSlackOAuthToken) || !strings.Contains(err.Error(), EnvSlackChannels) {
 		t.Errorf("missing both: %v", err)
+	}
+
+	// The app token is optional, but a bot token there is refused at start.
+	t.Setenv(EnvSlackOAuthToken, "xoxb-env")
+	t.Setenv(EnvSlackChannels, "C1")
+	t.Setenv(EnvSlackAppToken, "xoxb-wrong")
+	if _, err := SlackFromEnv(); err == nil || !strings.Contains(err.Error(), EnvSlackAppToken) || strings.Contains(err.Error(), "xoxb-wrong") {
+		t.Errorf("bot token as app token: %v", err)
+	}
+	t.Setenv(EnvSlackAppToken, " xapp-1 ")
+	if s, err := SlackFromEnv(); err != nil || s.AppToken != "xapp-1" {
+		t.Errorf("app token: %+v, %v", s, err)
+	}
+}
+
+// alerts.example.json and both design docs show every notify option, at its
+// default, and the docs' example is alerts.example.json.
+func TestNotifyExampleAndDesign(t *testing.T) {
+	data, err := os.ReadFile("../alerts.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := ParseAlerts(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Notify != DefaultNotify() {
+		t.Errorf("alerts.example.json notify = %+v\ndefaults = %+v", a.Notify, DefaultNotify())
+	}
+	var keys []string
+	typ := reflect.TypeOf(Notify{})
+	for i := range typ.NumField() {
+		keys = append(keys, strings.Split(typ.Field(i).Tag.Get("json"), ",")[0])
+	}
+	sort.Strings(keys)
+	var example struct {
+		Notify map[string]json.RawMessage `json:"notify"`
+	}
+	if err := json.Unmarshal(data, &example); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range keys {
+		if _, ok := example.Notify[k]; !ok {
+			t.Errorf("alerts.example.json notify has no %s", k)
+		}
+	}
+	var want any
+	if err := json.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
+
+	row := regexp.MustCompile("^\\| `([a-z_]+)` \\|")
+	for _, doc := range []string{"../DESIGN.md", "../DESIGN_VIE.md"} {
+		text, err := os.ReadFile(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []string
+		var block []string
+		section, inBlock, blocks := "", false, 0
+		for _, line := range strings.Split(string(text), "\n") {
+			switch {
+			case strings.HasPrefix(line, "## "):
+				section = line
+			case section == "## Notify":
+				if m := row.FindStringSubmatch(line); m != nil {
+					rows = append(rows, m[1])
+				}
+			case strings.Contains(section, "alerts.json") && line == "```json":
+				inBlock, blocks = true, blocks+1
+			case inBlock && line == "```":
+				inBlock = false
+			case inBlock:
+				block = append(block, line)
+			}
+		}
+		sort.Strings(rows)
+		if !reflect.DeepEqual(rows, keys) {
+			t.Errorf("%s notify table = %v\nNotify = %v", doc, rows, keys)
+		}
+		var got any
+		if err := json.Unmarshal([]byte(strings.Join(block, "\n")), &got); err != nil || blocks != 1 {
+			t.Fatalf("%s: alerts.json example (%d blocks): %v", doc, blocks, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: alerts.json example differs from alerts.example.json", doc)
+		}
 	}
 }

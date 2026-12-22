@@ -31,10 +31,15 @@ Bản đầu chỉ có Slack. Discord và Telegram thêm sau, mỗi app một th
 # aio-bot/.env  (git đã bỏ qua *.env; bản mẫu là aio-bot/.env.example)
 SLACK_OAUTH_TOKEN=xoxb-...             # Bot User OAuth Token của Slack app
 SLACK_CHANNELS=C0123ABCD,C0456EFGH     # channel ID, cách nhau bằng dấu phẩy
+SLACK_APP_TOKEN=xapp-...               # không bắt buộc: token app-level (connections:write), để trả lời mention
 ```
 
 - Slack app cần scope `chat:write`. Invite app vào từng channel (`/invite @<tên app>`).
 - Bot gửi bằng `chat.postMessage`. Mọi channel nhận mọi tin.
+- Có `SLACK_APP_TOKEN` thì bot trả lời khi được mention, qua Socket Mode: bot tự mở WebSocket tới Slack, không cần URL public.
+  - Trong Slack app: bật Socket Mode, rồi thêm bot event `app_mention` (scope `app_mentions:read`).
+  - Lệnh: `help`, `status`, `alerts`, `checks`, `check <tên>`. Chỉ mention mà không có lệnh = `help`.
+  - Bot trả lời trong thread của tin mention, và chỉ trả lời trong các channel của `SLACK_CHANNELS`.
 - `notify.slack` là `true` mà thiếu `SLACK_OAUTH_TOKEN` hoặc `SLACK_CHANNELS` thì bot báo lỗi lúc khởi động. Không để cảnh báo đi vào chỗ không ai đọc.
 - App sau này dùng cùng interface:
 
@@ -162,6 +167,7 @@ Mọi tuỳ chọn mặc định đều bật. Tắt từng cái trong `alerts.j
 | Key | Mặc định | Hoạt động |
 | --- | --- | --- |
 | `slack` | `true` | Gửi qua Slack app; `false` = tắt Slack. Tắt hết app = chỉ ghi log. Sau này thêm `discord`, `telegram` |
+| `slack_mentions` | `true` | Trả lời khi được mention trên Slack (cần `SLACK_APP_TOKEN`; thiếu token thì bot chỉ ghi warning) |
 | `repeat_seconds` | `7200` | Gửi lại cảnh báo nếu lỗi vẫn còn; `0` = không gửi lại |
 | `resolved_message` | `true` | Gửi tin "đã ổn" khi hết lỗi |
 | `mention_here_on_crit` | `true` | Thêm `@here` cho CRIT |
@@ -214,6 +220,7 @@ Mọi tuỳ chọn mặc định đều bật. Tắt từng cái trong `alerts.j
   },
   "notify": {
     "slack": true,
+    "slack_mentions": true,
     "repeat_seconds": 7200,
     "resolved_message": true,
     "mention_here_on_crit": true,
@@ -267,8 +274,9 @@ aio-bot/
 ├── checks/            # registry.go + mỗi check một file
 ├── engine/            # vòng lặp, trạng thái cảnh báo, gửi lại, chặn báo, state file
 ├── notify/            # tin khởi động, tin tóm tắt hằng ngày, gửi tới mọi app đang bật
+├── commands/          # trả lời mention: help, status, alerts, checks, check <tên>
 ├── app/
-│   └── slack/         # Slack app: chat.postMessage (sau này thêm app/discord/, app/telegram/)
+│   └── slack/         # Slack app: chat.postMessage, trả lời mention qua Socket Mode (sau này thêm app/discord/, app/telegram/)
 ├── grpcapi/           # proto aiobot.v1 (sinh code bằng aiobotpb/generate.sh) + server
 ├── alerts.example.json
 └── .env.example

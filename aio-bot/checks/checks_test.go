@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"math/big"
 	"os"
 	"reflect"
@@ -15,6 +16,10 @@ import (
 
 	"aio-bot/chain"
 	"aio-bot/config"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // The registry, alerts.example.json and both design tables must list the same
@@ -261,3 +266,42 @@ func TestSkipWrapsErrSkip(t *testing.T) {
 }
 
 func isSkip(err error) bool { return errors.Is(err, ErrSkip) }
+
+func TestAdminDetail(t *testing.T) {
+	router := common.HexToAddress("0x61c9a46e88904881102b8b6e241ec13a2b9cf6cb")
+	relayer := common.HexToAddress("0x9031e31F3eD8659901C2ac16483055574d8c2cBE")
+	names := map[common.Address]string{router: "router"}
+	role := func(n uint64) common.Hash { return common.BigToHash(new(big.Int).SetUint64(n)) }
+	sel := routerEvents.Methods["recvPacket"].ID
+	data := make([]byte, 32)
+	copy(data, sel)
+	cases := []struct {
+		log  types.Log
+		want string
+	}{
+		{types.Log{Topics: []common.Hash{topicAMTargetFunction, common.BytesToHash(router.Bytes()), role(1)}, Data: data},
+			": router.recvPacket needs RELAYER_ROLE (1)"},
+		{types.Log{Topics: []common.Hash{topicAMRoleGranted, role(1), common.BytesToHash(relayer.Bytes())}},
+			": RELAYER_ROLE (1) granted to " + relayer.Hex()},
+		{types.Log{Topics: []common.Hash{topicAMRoleRevoked, role(math.MaxUint64), common.BytesToHash(relayer.Bytes())}},
+			": PUBLIC_ROLE (18446744073709551615) revoked from " + relayer.Hex()},
+		{types.Log{Topics: []common.Hash{chain.TopicRoleGranted, crypto.Keccak256Hash([]byte("PROOF_SUBMITTER_ROLE")), common.BytesToHash(relayer.Bytes()), {}}},
+			": PROOF_SUBMITTER_ROLE granted to " + relayer.Hex()},
+		{types.Log{Topics: []common.Hash{chain.TopicUpgraded, common.BytesToHash(relayer.Bytes())}},
+			": implementation " + relayer.Hex()},
+		{types.Log{Topics: []common.Hash{chain.TopicBucketSet, role(4)}, Data: common.BytesToHash(relayer.Bytes()).Bytes()},
+			": bucket 4 verifier " + relayer.Hex()},
+	}
+	for _, c := range cases {
+		if got := adminDetail(c.log, names); got != c.want {
+			t.Errorf("adminDetail = %q, want %q", got, c.want)
+		}
+	}
+	packed, err := routerEvents.Events["IBCAppAdded"].Inputs.NonIndexed().Pack("transfer", router)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := adminDetail(types.Log{Topics: []common.Hash{chain.TopicIBCAppAdded}, Data: packed}, names); got != `: port "transfer" app `+router.Hex() {
+		t.Errorf("IBCAppAdded detail = %q", got)
+	}
+}

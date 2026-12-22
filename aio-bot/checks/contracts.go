@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"strings"
 
 	"aio-bot/chain"
 
@@ -143,10 +144,12 @@ func (c *escrowRateLimit) Run(ctx context.Context) []Finding {
 		return c.fail(err)
 	}
 	var out []Finding
+	ethNative, limited := 0, 0
 	for _, t := range tokens {
 		if t.Home != chain.HomeEthereum {
 			continue
 		}
+		ethNative++
 		limit, usage, err := c.env.RateLimit(ctx, contracts.Escrow, t.ERC20)
 		if err != nil {
 			return c.fail(err)
@@ -154,12 +157,15 @@ func (c *escrowRateLimit) Run(ctx context.Context) []Finding {
 		if limit.Sign() == 0 {
 			continue // no limit
 		}
+		limited++
 		if pct, over := overPercent(usage, limit, c.p.WarnPercent); over {
 			out = append(out, Finding{Key: t.ERC20.Hex(), Severity: WARN, Message: fmt.Sprintf(
 				"escrow %s rate limit for %s: %s of %s used today (%s%%); past the cap, receives to ETH revert",
 				contracts.Escrow.Hex(), t.ERC20.Hex(), usage, limit, pct)})
 		}
 	}
+	out = append(out, Finding{Key: "tokens", Severity: OK, Message: fmt.Sprintf(
+		"escrow rate limits: %d ETH-native token(s), %d with a limit", ethNative, limited)})
 	return out
 }
 
@@ -212,6 +218,7 @@ func (c *supplyMismatch) Run(ctx context.Context) []Finding {
 	}
 	var cosmosEscrow string
 	var out []Finding
+	var backed []string
 	seen := map[string]bool{}
 	for _, t := range tokens {
 		key := t.Home + "/" + t.Name
@@ -248,6 +255,7 @@ func (c *supplyMismatch) Run(ctx context.Context) []Finding {
 		}
 		if minted.Cmp(escrowed) <= 0 {
 			c.streak[key] = 0
+			backed = append(backed, fmt.Sprintf("%s minted %s <= escrowed %s", key, minted, escrowed))
 			continue
 		}
 		c.streak[key]++
@@ -261,7 +269,28 @@ func (c *supplyMismatch) Run(ctx context.Context) []Finding {
 			delete(c.streak, key)
 		}
 	}
+	out = append(out, Finding{Key: "tokens", Severity: OK, Message: supplyStatus(len(tokens), backed)})
 	return out
+}
+
+// supplyStatus is the status line: how many tokens were checked, with the
+// first few amounts.
+func supplyStatus(total int, backed []string) string {
+	if total == 0 {
+		return "supply: no bridged token found yet"
+	}
+	shown := backed
+	if len(shown) > 5 {
+		shown = shown[:5]
+	}
+	msg := fmt.Sprintf("supply: %d token(s) checked, %d backed", total, len(backed))
+	if len(shown) > 0 {
+		msg += ": " + strings.Join(shown, "; ")
+		if len(backed) > len(shown) {
+			msg += "; …"
+		}
+	}
+	return msg
 }
 
 // beaconFinalityStalled: the relayer relays finalized ETH blocks only, so a

@@ -138,7 +138,8 @@ type CheckLine struct {
 // StartupInfo feeds the startup message.
 type StartupInfo struct {
 	Version    string
-	RelayPath  string
+	Label      string // the relay path, by its chains
+	Clients    string // on which chain each client id lives
 	ConfigPath string
 	ConfigSHA  string
 	Apps       []string
@@ -147,7 +148,10 @@ type StartupInfo struct {
 
 // Startup builds the startup message: which checks run, which are skipped.
 func Startup(in StartupInfo) Message {
-	m := Message{Title: fmt.Sprintf("aio-bot %s started · %s", in.Version, in.RelayPath)}
+	m := Message{Title: fmt.Sprintf("aio-bot %s started · %s", in.Version, in.Label)}
+	if in.Clients != "" {
+		m.Lines = append(m.Lines, "Clients: "+in.Clients)
+	}
 	m.Lines = append(m.Lines, fmt.Sprintf("Config: %s (sha256 %s)", in.ConfigPath, short(in.ConfigSHA)))
 	apps := "none (log only)"
 	if len(in.Apps) > 0 {
@@ -185,6 +189,14 @@ type FiringAlert struct {
 	Since    time.Time
 }
 
+// Format prints the alert, now for its age.
+func (a FiringAlert) Format(now time.Time) string {
+	return fmt.Sprintf("%s %s [%s] %s (for %s)", icon(a.Severity), a.Severity, a.Check, a.Message, age(now.Sub(a.Since)))
+}
+
+// Age prints a duration the way alert lines do: "40s", "45m", "3h", "2h15m".
+func Age(d time.Duration) string { return age(d) }
+
 // StatusLine is one OK finding: a check's status line (e.g. trust left).
 type StatusLine struct {
 	Check   string
@@ -194,7 +206,8 @@ type StatusLine struct {
 // SummaryInfo feeds the daily summary.
 type SummaryInfo struct {
 	Version   string
-	RelayPath string
+	Label     string // the relay path, by its chains
+	Clients   string // on which chain each client id lives
 	StartedAt time.Time
 	Rounds    uint64
 	Firing    []FiringAlert
@@ -205,7 +218,10 @@ type SummaryInfo struct {
 // DailySummary builds the daily message. Its absence on a day means the bot
 // itself is dead.
 func DailySummary(in SummaryInfo, now time.Time) Message {
-	m := Message{Title: fmt.Sprintf("aio-bot daily summary · %s", in.RelayPath)}
+	m := Message{Title: fmt.Sprintf("aio-bot daily summary · %s", in.Label)}
+	if in.Clients != "" {
+		m.Lines = append(m.Lines, "Clients: "+in.Clients)
+	}
 	firing := append([]FiringAlert(nil), in.Firing...)
 	sort.SliceStable(firing, func(i, j int) bool { return rank(firing[i].Severity) > rank(firing[j].Severity) })
 	if len(firing) == 0 {
@@ -213,7 +229,7 @@ func DailySummary(in SummaryInfo, now time.Time) Message {
 	} else {
 		m.Lines = append(m.Lines, fmt.Sprintf("Firing (%d):", len(firing)))
 		for _, a := range firing {
-			m.Lines = append(m.Lines, fmt.Sprintf("  %s %s [%s] %s (for %s)", icon(a.Severity), a.Severity, a.Check, a.Message, age(now.Sub(a.Since))))
+			m.Lines = append(m.Lines, "  "+a.Format(now))
 		}
 	}
 	if len(in.Status) > 0 {
@@ -243,9 +259,9 @@ func DailySummary(in SummaryInfo, now time.Time) Message {
 }
 
 // Test is the notify-test message.
-func Test(relayPath string) Message {
+func Test(label string) Message {
 	return Message{
-		Title: "aio-bot test message · " + relayPath,
+		Title: "aio-bot test message · " + label,
 		Lines: []string{"If you can read this, aio-bot can post here."},
 	}
 }

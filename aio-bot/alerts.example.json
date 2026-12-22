@@ -33,6 +33,7 @@
   },
   "notify": {
     "slack": true,
+    "slack_mentions": true,
     "repeat_seconds": 7200,
     "resolved_message": true,
     "mention_here_on_crit": true,

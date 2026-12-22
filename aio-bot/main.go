@@ -12,11 +12,14 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"aio-bot/app/slack"
 	"aio-bot/chain"
 	"aio-bot/checks"
+	"aio-bot/commands"
 	"aio-bot/config"
 	"aio-bot/engine"
 	"aio-bot/grpcapi"
@@ -90,10 +93,12 @@ func main() {
 }
 
 type setup struct {
-	relayer *config.Relayer
-	alerts  *config.Alerts
-	apps    []notify.App
-	log     *slog.Logger
+	relayer  *config.Relayer
+	alerts   *config.Alerts
+	apps     []notify.App
+	slack    *slack.App // nil when Slack is off
+	appToken string     // SLACK_APP_TOKEN; empty = mentions get no reply
+	log      *slog.Logger
 }
 
 // load reads the env file, the relayer config and alerts.json. withApps also
@@ -122,9 +127,26 @@ func load(f *flags, withApps bool) (*setup, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.apps = append(s.apps, slack.New(sc.Token, sc.Channels))
+		s.slack = slack.New(sc.Token, sc.Channels)
+		s.appToken = sc.AppToken
+		s.apps = append(s.apps, s.slack)
 	}
 	return s, nil
+}
+
+// mentionListener answers @mentions in Slack when notify.slack_mentions is on
+// and SLACK_APP_TOKEN is set; nil otherwise.
+func mentionListener(s *setup, eng *engine.Engine) *slack.Listener {
+	switch {
+	case s.slack == nil || !s.alerts.Notify.SlackMentions:
+		return nil
+	case s.appToken == "":
+		s.log.Warn("notify.slack_mentions is on but SLACK_APP_TOKEN is not set: mentions of the bot get no reply")
+		return nil
+	}
+	return slack.NewListener(s.slack, s.appToken, func(text string) notify.Message {
+		return commands.Reply(eng.Snapshot(), text, time.Now())
+	}, s.log)
 }
 
 func runMain(ctx context.Context, f *flags) error {
@@ -146,13 +168,14 @@ func runMain(ctx context.Context, f *flags) error {
 		s.log.Warn("no app is on: alerts go to the log only")
 	}
 	eng, err := engine.New(engine.Options{
-		Relayer:  s.relayer,
-		Alerts:   s.alerts,
-		State:    st,
-		Env:      env,
-		Notifier: notifier,
-		Log:      s.log,
-		Version:  version,
+		Relayer:   s.relayer,
+		Alerts:    s.alerts,
+		State:     st,
+		Env:       env,
+		Notifier:  notifier,
+		Log:       s.log,
+		Version:   version,
+		PathNames: env.PathNames,
 	}, checks.New())
 	if err != nil {
 		return err
@@ -165,9 +188,24 @@ func runMain(ctx context.Context, f *flags) error {
 		defer stopGRPC()
 		s.log.Info("grpc query server", "addr", addr.String())
 	}
+	// The listener stops with the engine, also when Run fails at start.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var mentions sync.WaitGroup
+	listener := mentionListener(s, eng)
+	if listener != nil {
+		mentions.Add(1)
+		go func() {
+			defer mentions.Done()
+			listener.Run(ctx)
+		}()
+	}
 	s.log.Info("aio-bot started", "version", version, "path", s.relayer.PathLabel(),
-		"config", s.relayer.Path, "interval", s.alerts.Interval, "apps", strings.Join(notifier.Apps(), ","))
+		"config", s.relayer.Path, "interval", s.alerts.Interval, "apps", strings.Join(notifier.Apps(), ","),
+		"slack_mentions", listener != nil)
 	err = eng.Run(ctx)
+	cancel()
+	mentions.Wait()
 	s.log.Info("aio-bot stopped")
 	return err
 }
@@ -187,14 +225,15 @@ func runCheck(ctx context.Context, f *flags, out io.Writer) error {
 	}
 	defer env.Close()
 	eng, err := engine.New(engine.Options{
-		Relayer:  s.relayer,
-		Alerts:   s.alerts,
-		State:    st,
-		Env:      env,
-		Notifier: notify.New(s.log),
-		Log:      s.log,
-		Version:  version,
-		DryRun:   true,
+		Relayer:   s.relayer,
+		Alerts:    s.alerts,
+		State:     st,
+		Env:       env,
+		Notifier:  notify.New(s.log),
+		Log:       s.log,
+		Version:   version,
+		PathNames: env.PathNames,
+		DryRun:    true,
 	}, checks.New())
 	if err != nil {
 		return err
@@ -212,7 +251,7 @@ func runCheck(ctx context.Context, f *flags, out io.Writer) error {
 // printCheck prints one pass and reports whether anything is at WARN or
 // above, or failed.
 func printCheck(out io.Writer, snap engine.Snapshot) bool {
-	fmt.Fprintf(out, "aio-bot check · %s\nconfig %s (sha256 %.12s)\n\n", snap.RelayPath, snap.ConfigPath, snap.ConfigSHA256)
+	fmt.Fprintf(out, "aio-bot check · %s\nclients %s\nconfig %s (sha256 %.12s)\n\n", snap.Label, snap.Clients, snap.ConfigPath, snap.ConfigSHA256)
 	bad := false
 	counts := map[string]int{}
 	for _, c := range snap.Checks {
@@ -266,9 +305,27 @@ func runNotifyTest(ctx context.Context, f *flags, out io.Writer) error {
 		return errors.New("no app is on (notify.slack is false in the alerts config)")
 	}
 	n := notify.New(s.log, s.apps...)
-	if err := n.Send(ctx, notify.Test(s.relayer.PathLabel())); err != nil {
+	if err := n.Send(ctx, notify.Test(pathLabel(ctx, s))); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "test message sent to %s\n", strings.Join(n.Apps(), ", "))
 	return nil
+}
+
+// pathLabel names the two chains for the test message; when an RPC fails it
+// falls back to the client ids, as the engine does.
+func pathLabel(ctx context.Context, s *setup) string {
+	env, err := chain.NewEnv(s.relayer, s.alerts.Relayer, nil)
+	if err != nil {
+		return s.relayer.PathLabel()
+	}
+	defer env.Close()
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	names, err := env.PathNames(ctx)
+	if err != nil {
+		// The error can hold an RPC URL with its API key: keep it out.
+		s.log.Warn("chain names not read (an RPC failed): the title shows the client ids")
+	}
+	return names.Label(s.relayer)
 }
