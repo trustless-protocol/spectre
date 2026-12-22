@@ -1,0 +1,46 @@
+{
+  "interval_seconds": 60,
+  "relayer": {
+    "eth_address": "0x9031e31F3eD8659901C2ac16483055574d8c2cBE",
+    "cosmos_address": "realio13m07u0wx24pax2g7jn2fa72sqyu0mtjmghf9n7"
+  },
+  "checks": {
+    "endpoint_down":             { "enabled": true, "fails_before_alert": 3 },
+    "endpoint_stalled":          { "enabled": true, "max_head_age_seconds": 120 },
+    "wrong_network":             { "enabled": true },
+    "spectre_client_expiry":     { "enabled": true, "warn_seconds": 2700, "crit_seconds": 900 },
+    "eth_client_expiry":         { "enabled": true, "warn_seconds": 2700, "crit_seconds": 900 },
+    "client_inactive":           { "enabled": true },
+    "packet_stuck":              { "enabled": true, "max_age_seconds": 1800 },
+    "packet_timeout_unrefunded": { "enabled": true, "grace_seconds": 600 },
+    "relayer_down":              { "enabled": true, "status_address": "", "loop_silence_factor": 3 },
+    "wallet_balance":            { "enabled": true, "min_eth": "0.05", "min_cosmos": "1000000000000000000ario" },
+    "misbehaviour":              { "enabled": true },
+    "router_client_mismatch":    { "enabled": true },
+    "client_migration":          { "enabled": true },
+    "beacon_finality_stalled":   { "enabled": true, "max_finality_lag_seconds": 1800 },
+    "gas_above_cap":             { "enabled": true, "max_fee_per_gas_wei": "100000000000", "max_priority_fee_per_gas_wei": "10000000000" },
+    "tx_stuck_mempool":          { "enabled": true, "max_pending_seconds": 600 },
+    "tx_reverted":               { "enabled": true },
+    "relayer_role_lost":         { "enabled": true },
+    "prover_down":               { "enabled": true, "prover_addr": "", "fails_before_alert": 3 },
+    "paused":                    { "enabled": true },
+    "admin_events":              { "enabled": true },
+    "escrow_rate_limit":         { "enabled": true, "warn_percent": 80 },
+    "supply_mismatch":           { "enabled": true, "confirm_rounds": 2 },
+    "wasm_checksum_changed":     { "enabled": true, "expected_checksum": "" },
+    "duplicate_update":          { "enabled": true, "window_blocks": 2 }
+  },
+  "notify": {
+    "slack": true,
+    "slack_mentions": true,
+    "repeat_seconds": 7200,
+    "resolved_message": true,
+    "mention_here_on_crit": true,
+    "suppress_when_endpoint_down": true,
+    "check_error_alert": true,
+    "startup_message": true,
+    "daily_summary": true,
+    "daily_summary_utc": "08:00"
+  }
+}
