@@ -139,6 +139,7 @@ Notes:
 - `relayer_down` needs the relayer's `status_address` set and the bot on the same host.
   - `status_address` is empty in the config today, so this check is `skipped`.
   - To turn it on, set `status_address` in the relayer config.
+- `prover_down` calls `prover_addr` from the bot's host. When the relayer's `PROVER_ADDR` is `127.0.0.1:...`, the bot must run on the relayer's host too.
 - Relayer wallet addresses are set once, in the `relayer` block of `alerts.json`.
   - Used by `wallet_balance`, `tx_stuck_mempool`, `tx_reverted`, `relayer_role_lost`.
   - Empty = these checks are `skipped`.
@@ -181,6 +182,8 @@ Every option is on by default. Turn each off in `alerts.json`.
 - It is sent when it starts firing, again every `repeat_seconds`, and once when it clears.
 - A finding with `Once = true` is sent once only.
 - Alert state lives in the state file, so a restart does not re-send everything.
+- Message titles name the two chains the light clients track, e.g. `cosmoshub-4 <-> Sepolia (11155111)`; until they are read, the two client ids. gRPC `relay_path` is always the two client ids.
+- The startup message, the daily summary and `status` also have a `Clients:` line: on which chain each client id lives.
 
 ## alerts.json example
 
@@ -270,7 +273,7 @@ aio-bot/
 ├── go.mod             # module aio-bot; replace relayer => ../relayer (as attestor/ does)
 ├── main.go            # cobra: run | check | notify-test
 ├── config/            # relayer config (fields the bot needs, L1 only) + alerts.json + env
-├── chain/             # ETH/Cosmos/beacon clients, contract addresses, packets and tokens shared by checks
+├── chain/             # ETH/Cosmos/beacon clients, contract addresses, chain names, packets and tokens shared by checks
 ├── checks/            # registry.go + one file per check
 ├── engine/            # loop, alert state, repeat, suppression, state file
 ├── notify/            # startup message, daily summary, fan-out to every enabled app

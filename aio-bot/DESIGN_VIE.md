@@ -139,6 +139,7 @@ Ghi chú:
 - `relayer_down` cần relayer đặt `status_address`, và bot phải chạy cùng máy với relayer.
   - Hiện `status_address` trong config đang trống, nên check này bị `skipped`.
   - Muốn bật thì đặt `status_address` trong config relayer.
+- `prover_down` gọi `prover_addr` từ máy chạy bot. `PROVER_ADDR` của relayer là `127.0.0.1:...` thì bot cũng phải chạy cùng máy với relayer.
 - Địa chỉ ví relayer đặt một lần ở mục `relayer` của `alerts.json`.
   - Dùng cho `wallet_balance`, `tx_stuck_mempool`, `tx_reverted`, `relayer_role_lost`.
   - Trống thì các check này bị `skipped`.
@@ -181,6 +182,8 @@ Mọi tuỳ chọn mặc định đều bật. Tắt từng cái trong `alerts.j
 - Bot gửi khi cảnh báo bắt đầu, gửi lại sau mỗi `repeat_seconds`, và gửi một lần khi hết lỗi.
 - Finding có `Once = true` chỉ gửi một lần.
 - Trạng thái cảnh báo lưu trong state file. Khởi động lại không gửi lại mọi thứ.
+- Tiêu đề tin ghi tên hai chain mà hai light client theo dõi, ví dụ `cosmoshub-4 <-> Sepolia (11155111)`. Chưa đọc được thì ghi hai client ID. gRPC `relay_path` luôn là hai client ID.
+- Tin khởi động, tin tóm tắt hằng ngày và lệnh `status` có thêm dòng `Clients:`: mỗi client ID nằm trên chain nào.
 
 ## Ví dụ alerts.json
 
@@ -270,7 +273,7 @@ aio-bot/
 ├── go.mod             # module aio-bot; replace relayer => ../relayer (giống attestor/)
 ├── main.go            # cobra: run | check | notify-test
 ├── config/            # config relayer (chỉ các field bot cần, chỉ L1) + alerts.json + env
-├── chain/             # client ETH/Cosmos/beacon, địa chỉ contract, packet và token mà nhiều check dùng chung
+├── chain/             # client ETH/Cosmos/beacon, địa chỉ contract, tên hai chain, packet và token mà nhiều check dùng chung
 ├── checks/            # registry.go + mỗi check một file
 ├── engine/            # vòng lặp, trạng thái cảnh báo, gửi lại, chặn báo, state file
 ├── notify/            # tin khởi động, tin tóm tắt hằng ngày, gửi tới mọi app đang bật
