@@ -35,7 +35,10 @@ func timedOut(p chain.Packet, now time.Time, grace time.Duration) bool {
 }
 
 // packetStuck: a packet whose commitment is still on the source after
-// max_age_seconds. Timed-out packets are left to packet_timeout_unrefunded.
+// max_age_seconds. A timed-out packet stays reported, its message saying so,
+// until the source deletes the commitment: resolving it at the timeout would
+// tell the operator "RESOLVED" for a packet still stuck.
+// packet_timeout_unrefunded adds a CRIT after its grace, and may be off.
 type packetStuck struct {
 	base
 	p struct {
@@ -64,19 +67,23 @@ func (c *packetStuck) Run(ctx context.Context) []Finding {
 	if err != nil {
 		return c.fail(err)
 	}
-	now := c.env.Now()
+	return stuckFindings(packets, c.env.Now(), seconds(c.p.MaxAgeSeconds))
+}
+
+func stuckFindings(packets []chain.Packet, now time.Time, maxAge time.Duration) []Finding {
 	var out []Finding
 	counts := map[string]int{}
 	for _, p := range packets {
 		counts[p.Direction]++
-		if timedOut(p, now, 0) {
+		if now.Sub(p.SentAt) <= maxAge {
 			continue
 		}
-		if now.Sub(p.SentAt) <= seconds(c.p.MaxAgeSeconds) {
-			continue
+		stage := p.Stage()
+		if timedOut(p, now, 0) {
+			stage = fmt.Sprintf("timed out at %s, timeout not relayed yet", utc(p.Timeout))
 		}
 		out = append(out, Finding{Key: packetKey(p), Severity: WARN, Message: fmt.Sprintf(
-			"%s packet %d %s: %s", p.Direction, p.Sequence, packetSent(p, now), p.Stage())})
+			"%s packet %d %s: %s", p.Direction, p.Sequence, packetSent(p, now), stage)})
 	}
 	out = append(out, Finding{Key: "open", Severity: OK, Message: fmt.Sprintf(
 		"open packets: %d %s, %d %s", counts[chain.CosmosToEth], chain.CosmosToEth, counts[chain.EthToCosmos], chain.EthToCosmos)})

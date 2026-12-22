@@ -106,7 +106,7 @@ Adding a check = one new file + one row in the table below. Nothing else changes
 | `spectre_client_expiry` | WARN / CRIT | `getPinnedSnapshot()` time + `trustingPeriod` - now | `warn_seconds: 2700`, `crit_seconds: 900` |
 | `eth_client_expiry` | WARN / CRIT | `latest_slot` time + 1 sync-committee period - now | `warn_seconds: 2700`, `crit_seconds: 900` |
 | `client_inactive` | CRIT | SpectreClient `isFrozen`; 08-wasm client status != `Active` | none |
-| `packet_stuck` | WARN | Packet commitment still on the source after X, both directions; message names the stage (not received / ack not back) | `max_age_seconds: 1800` |
+| `packet_stuck` | WARN | Packet commitment still on the source after X, both directions; message names the stage (not received / ack not back / timed out, timeout not relayed); it keeps firing until the commitment is gone | `max_age_seconds: 1800` |
 | `packet_timeout_unrefunded` | CRIT | Commitment still on the source after the packet's timeout + grace: user funds stuck | `grace_seconds: 600` |
 | `relayer_down` | CRIT | Relayer status endpoint not answering, or a relayer loop silent for more than `factor` x its interval | `status_address: ""` (empty = config `status_address`), `loop_silence_factor: 3` |
 | `wallet_balance` | WARN | Relayer ETH or Cosmos balance below minimum | `min_eth: "0.05"`, `min_cosmos: ""` |

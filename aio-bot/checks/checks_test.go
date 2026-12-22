@@ -314,3 +314,38 @@ func TestSpectreExpiryNeedsOnlyEth(t *testing.T) {
 		t.Fatalf("Needs = %v, want only %v", got, chain.EthRPC)
 	}
 }
+
+// A stuck packet stays reported past its timeout, until the commitment is
+// gone: a resolve at the timeout would read as "relayed".
+func TestStuckFindingsKeepTimedOutPackets(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	maxAge := 30 * time.Minute
+	packets := []chain.Packet{
+		{Direction: chain.CosmosToEth, Sequence: 1, SentAt: now.Add(-10 * time.Minute), SentAtKnown: true},
+		{Direction: chain.CosmosToEth, Sequence: 2, SentAt: now.Add(-40 * time.Minute), SentAtKnown: true,
+			Timeout: now.Add(20 * time.Minute)},
+		{Direction: chain.EthToCosmos, Sequence: 3, SentAt: now.Add(-2 * time.Hour), SentAtKnown: true,
+			Timeout: now.Add(-time.Hour)},
+		{Direction: chain.EthToCosmos, Sequence: 4, SentAt: now.Add(-2 * time.Hour), SentAtKnown: true,
+			Timeout: now.Add(-time.Hour), Received: true},
+	}
+	byKey := map[string]Finding{}
+	for _, f := range stuckFindings(packets, now, maxAge) {
+		byKey[f.Key] = f
+	}
+	if _, ok := byKey[packetKey(packets[0])]; ok {
+		t.Error("a packet younger than max_age fired")
+	}
+	if f := byKey[packetKey(packets[1])]; f.Severity != WARN || !strings.Contains(f.Message, "not received on the destination") {
+		t.Errorf("stuck packet: %+v", f)
+	}
+	if f := byKey[packetKey(packets[2])]; f.Severity != WARN || !strings.Contains(f.Message, "timed out at 2026-12-22 11:00:00 UTC, timeout not relayed yet") {
+		t.Errorf("timed-out packet: %+v", f)
+	}
+	if f := byKey[packetKey(packets[3])]; f.Severity != WARN || !strings.Contains(f.Message, "ack not back") {
+		t.Errorf("received packet past its timeout: %+v", f)
+	}
+	if f := byKey["open"]; f.Severity != OK || f.Message != "open packets: 2 cosmos->eth, 2 eth->cosmos" {
+		t.Errorf("open: %+v", f)
+	}
+}

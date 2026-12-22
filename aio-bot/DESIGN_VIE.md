@@ -106,7 +106,7 @@ Thêm một check = thêm một file + một dòng trong bảng dưới. Không 
 | `spectre_client_expiry` | WARN / CRIT | Thời điểm `getPinnedSnapshot()` + `trustingPeriod` - bây giờ | `warn_seconds: 2700`, `crit_seconds: 900` |
 | `eth_client_expiry` | WARN / CRIT | Thời điểm của `latest_slot` + 1 sync-committee period - bây giờ | `warn_seconds: 2700`, `crit_seconds: 900` |
 | `client_inactive` | CRIT | SpectreClient `isFrozen`; status của client 08-wasm khác `Active` | không có |
-| `packet_stuck` | WARN | Commitment của packet vẫn còn ở chain nguồn sau X, cả hai chiều; tin báo nói rõ bước đang kẹt (chưa nhận / ack chưa về) | `max_age_seconds: 1800` |
+| `packet_stuck` | WARN | Commitment của packet vẫn còn ở chain nguồn sau X, cả hai chiều; tin báo nói rõ bước đang kẹt (chưa nhận / ack chưa về / đã quá timeout, timeout chưa được relay); cảnh báo còn bật tới khi commitment mất | `max_age_seconds: 1800` |
 | `packet_timeout_unrefunded` | CRIT | Commitment vẫn còn sau timeout của packet + grace: tiền người dùng đang kẹt | `grace_seconds: 600` |
 | `relayer_down` | CRIT | Status endpoint của relayer không trả lời, hoặc một loop của relayer im lâu hơn `factor` x chu kỳ của nó | `status_address: ""` (trống thì lấy `status_address` trong config), `loop_silence_factor: 3` |
 | `wallet_balance` | WARN | Số dư ETH hoặc Cosmos của relayer dưới mức tối thiểu | `min_eth: "0.05"`, `min_cosmos: ""` |
