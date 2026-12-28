@@ -48,7 +48,8 @@ type Finding struct {
 	Key      string // stable id inside the check, e.g. "eth_rpc_url", "cosmos->eth/42"
 	Severity Severity
 	Message  string
-	Once     bool // event: sent once, never repeated, no "resolved"
+	Once     bool   // event: sent once, never repeated, no "resolved"
+	Short    string // optional: a few words for the daily summary's OK line, e.g. "SpectreClient trust 8h21m"
 }
 
 // Check is one discrete monitoring rule.

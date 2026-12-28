@@ -67,8 +67,7 @@ func help(snap engine.Snapshot) notify.Message {
 }
 
 func status(snap engine.Snapshot, now time.Time) notify.Message {
-	m := notify.DailySummary(snap.SummaryInfo(), now)
-	m.Title = "aio-bot status · " + snap.Label
+	m := notify.Status(snap.SummaryInfo(), now)
 	if snap.LastRound.IsZero() {
 		m.Lines = append(m.Lines, "No round has run yet")
 	} else {

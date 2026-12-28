@@ -37,8 +37,9 @@ func utc(t time.Time) string {
 	return t.UTC().Format("2006-01-02 15:04:05 UTC")
 }
 
-// expiryFinding grades the time left before a client expires.
-func expiryFinding(key, what string, expiresAt, now time.Time, warn, crit time.Duration) Finding {
+// expiryFinding grades the time left before a client expires. label names
+// the client in the daily summary: "SpectreClient", "ETH client".
+func expiryFinding(key, what, label string, expiresAt, now time.Time, warn, crit time.Duration) Finding {
 	left := expiresAt.Sub(now)
 	msg := fmt.Sprintf("%s: %s of trust left (expires %s)", what, human(left), utc(expiresAt))
 	switch {
@@ -49,7 +50,7 @@ func expiryFinding(key, what string, expiresAt, now time.Time, warn, crit time.D
 	case left <= warn:
 		return Finding{Key: key, Severity: WARN, Message: msg}
 	default:
-		return Finding{Key: key, Severity: OK, Message: msg}
+		return Finding{Key: key, Severity: OK, Message: msg, Short: label + " trust " + human(left)}
 	}
 }
 

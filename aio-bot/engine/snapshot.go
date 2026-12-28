@@ -67,7 +67,7 @@ func (s Snapshot) SummaryInfo() notify.SummaryInfo {
 		in.Checks = append(in.Checks, notify.CheckLine{Name: c.Name, State: c.State, Detail: detail})
 		for _, f := range c.Findings {
 			if f.Severity == checks.OK {
-				in.Status = append(in.Status, notify.StatusLine{Check: c.Name, Message: f.Message})
+				in.Status = append(in.Status, notify.StatusLine{Check: c.Name, Message: f.Message, Short: f.Short})
 			}
 		}
 	}

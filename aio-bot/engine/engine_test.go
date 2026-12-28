@@ -412,11 +412,11 @@ func TestResolvedMessageOff(t *testing.T) {
 
 func TestDailySummary(t *testing.T) {
 	c := &fakeCheck{name: "spectre_client_expiry"}
-	c.set(nil, checks.Finding{Key: "spectre", Severity: checks.OK, Message: "9h of trust left"})
+	c.set(nil, checks.Finding{Key: "spectre", Severity: checks.OK, Message: "9h of trust left", Short: "SpectreClient trust 9h"})
 	h := newHarness(t, `{"notify":{"startup_message":false}}`, c) // 01:00, summary at 08:00
 	expectNone(t, h.round(0))
 	expectNone(t, h.round(6*time.Hour)) // 07:00
-	expectOne(t, h.round(time.Hour), "daily summary", "9h of trust left", "Firing: none")
+	expectOne(t, h.round(time.Hour), "daily summary", "✅ 1 check OK · SpectreClient trust 9h")
 	expectNone(t, h.round(time.Hour))
 	expectOne(t, h.round(23*time.Hour), "daily summary") // next day 08:00
 
@@ -433,7 +433,7 @@ func TestDailySummary(t *testing.T) {
 // check pending, no status line, 0 rounds.
 func TestDailySummaryAfterRestart(t *testing.T) {
 	c := &fakeCheck{name: "spectre_client_expiry"}
-	c.set(nil, checks.Finding{Key: "spectre", Severity: checks.OK, Message: "9h of trust left"})
+	c.set(nil, checks.Finding{Key: "spectre", Severity: checks.OK, Message: "9h of trust left", Short: "SpectreClient trust 9h"})
 	alerts := `{"notify":{"startup_message":false}}`
 	h := newHarness(t, alerts, c) // 01:00, summary at 08:00
 	expectNone(t, h.round(0))
@@ -441,7 +441,7 @@ func TestDailySummaryAfterRestart(t *testing.T) {
 
 	h.now = h.now.Add(25 * time.Hour) // day 2, 09:00
 	h.start(alerts, c)
-	expectOne(t, h.round(0), "daily summary", "9h of trust left", ", 1 rounds")
+	expectOne(t, h.round(0), "daily summary", "SpectreClient trust 9h", "· 1 round")
 }
 
 func TestPanicIsAnError(t *testing.T) {

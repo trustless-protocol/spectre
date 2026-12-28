@@ -201,9 +201,10 @@ func Age(d time.Duration) string { return age(d) }
 type StatusLine struct {
 	Check   string
 	Message string
+	Short   string // for the daily summary's ✅ line; empty = not shown there
 }
 
-// SummaryInfo feeds the daily summary.
+// SummaryInfo feeds the daily summary and the status reply.
 type SummaryInfo struct {
 	Version   string
 	Label     string // the relay path, by its chains
@@ -215,15 +216,60 @@ type SummaryInfo struct {
 	Checks    []CheckLine
 }
 
-// DailySummary builds the daily message. Its absence on a day means the bot
-// itself is dead.
+// DailySummary builds the daily message: one line per firing alert or check
+// that is not running, one ✅ line for the checks that are OK. Its absence on
+// a day means the bot itself is dead.
 func DailySummary(in SummaryInfo, now time.Time) Message {
-	m := Message{Title: fmt.Sprintf("aio-bot daily summary · %s", in.Label)}
+	m := Message{Title: "aio-bot daily summary · " + in.Label}
+	for _, a := range sortFiring(in.Firing) {
+		m.Lines = append(m.Lines, a.Format(now))
+	}
+	var ok []string
+	if n := count(in.Checks, "ok"); n > 0 {
+		ok = append(ok, fmt.Sprintf("%d %s OK", n, plural(n, "check")))
+	}
+	for _, s := range in.Status {
+		if s.Short != "" {
+			ok = append(ok, s.Short)
+		}
+	}
+	if len(ok) > 0 {
+		m.Lines = append(m.Lines, "✅ "+strings.Join(ok, " · "))
+	}
+	for _, g := range []struct{ state, head string }{
+		{"error", "❌ Error"},
+		{"blocked", "⛔ Not run, endpoint down"},
+		{"pending", "⏳ Not run yet"},
+		{"skipped", "⏸ Skipped"},
+		{"disabled", "⏹ Off"},
+	} {
+		var names []string
+		for _, c := range in.Checks {
+			if c.State != g.state {
+				continue
+			}
+			if g.state == "error" && c.Detail != "" {
+				names = append(names, fmt.Sprintf("%s (%s)", c.Name, clip(c.Detail, 120)))
+			} else {
+				names = append(names, c.Name)
+			}
+		}
+		if len(names) > 0 {
+			m.Lines = append(m.Lines, g.head+": "+strings.Join(names, ", "))
+		}
+	}
+	m.Lines = append(m.Lines, fmt.Sprintf("Bot %s · up %s · %d %s", in.Version, uptime(now.Sub(in.StartedAt)), in.Rounds, plural(int(in.Rounds), "round")))
+	return m
+}
+
+// Status builds the status reply: every status line and why each check that
+// does not run does not. Longer than the daily summary on purpose.
+func Status(in SummaryInfo, now time.Time) Message {
+	m := Message{Title: "aio-bot status · " + in.Label}
 	if in.Clients != "" {
 		m.Lines = append(m.Lines, "Clients: "+in.Clients)
 	}
-	firing := append([]FiringAlert(nil), in.Firing...)
-	sort.SliceStable(firing, func(i, j int) bool { return rank(firing[i].Severity) > rank(firing[j].Severity) })
+	firing := sortFiring(in.Firing)
 	if len(firing) == 0 {
 		m.Lines = append(m.Lines, "Firing: none")
 	} else {
@@ -264,6 +310,46 @@ func Test(label string) Message {
 		Title: "aio-bot test message · " + label,
 		Lines: []string{"If you can read this, aio-bot can post here."},
 	}
+}
+
+func sortFiring(in []FiringAlert) []FiringAlert {
+	out := append([]FiringAlert(nil), in...)
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[i].Severity) > rank(out[j].Severity) })
+	return out
+}
+
+func count(checks []CheckLine, state string) int {
+	n := 0
+	for _, c := range checks {
+		if c.State == state {
+			n++
+		}
+	}
+	return n
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return word
+	}
+	return word + "s"
+}
+
+// clip cuts s to n bytes on a rune boundary, marking the cut.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return cutUTF8(s, n) + "…"
+}
+
+// uptime prints how long the bot has run: "40m", "5h12m", "3d4h".
+func uptime(d time.Duration) string {
+	if d < 24*time.Hour {
+		return age(d)
+	}
+	d = d.Round(time.Hour)
+	return fmt.Sprintf("%dd%dh", d/(24*time.Hour), d%(24*time.Hour)/time.Hour)
 }
 
 func rank(sev string) int {

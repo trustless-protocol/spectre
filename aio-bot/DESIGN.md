@@ -175,7 +175,7 @@ Every option is on by default. Turn each off in `alerts.json`.
 | `suppress_when_endpoint_down` | `true` | While `endpoint_down` fires for an endpoint, checks that need it send nothing |
 | `check_error_alert` | `true` | WARN when a check errors 5 rounds in a row (a blind spot otherwise) |
 | `startup_message` | `true` | On start: checks on, checks `skipped` |
-| `daily_summary` | `true` | One message a day: firing alerts, `skipped` checks, both clients' trust left. No message that day = the bot is dead |
+| `daily_summary` | `true` | One short message a day: one line per firing alert or check that does not run, one ✅ line for the checks that are OK, with both clients' trust left. No message that day = the bot is dead |
 | `daily_summary_utc` | `"08:00"` | When to send the summary (UTC) |
 
 - An alert is identified by `check + Finding.Key`.
@@ -183,7 +183,7 @@ Every option is on by default. Turn each off in `alerts.json`.
 - A finding with `Once = true` is sent once only.
 - Alert state lives in the state file, so a restart does not re-send everything.
 - Message titles name the two chains the light clients track, e.g. `cosmoshub-4 <-> Sepolia (11155111)`; until they are read, the two client ids. gRPC `relay_path` is always the two client ids.
-- The startup message, the daily summary and `status` also have a `Clients:` line: on which chain each client id lives.
+- The startup message and `status` also have a `Clients:` line: on which chain each client id lives. `status` shows every check's status line; the daily summary does not.
 
 ## alerts.json example
 

@@ -174,12 +174,19 @@ func TestExpiryFinding(t *testing.T) {
 		{-time.Hour, CRIT},
 	}
 	for _, c := range cases {
-		f := expiryFinding("k", "client", now.Add(c.left), now, warn, crit)
+		f := expiryFinding("k", "client", "X", now.Add(c.left), now, warn, crit)
 		if f.Severity != c.want {
 			t.Errorf("left %s: severity %s, want %s (%s)", c.left, f.Severity, c.want, f.Message)
 		}
+		// Only an OK finding feeds the summary's ✅ line; a firing one is an alert line.
+		if (f.Short != "") != (c.want == OK) {
+			t.Errorf("left %s: short %q", c.left, f.Short)
+		}
 	}
-	if f := expiryFinding("k", "client", now.Add(-time.Hour), now, warn, crit); !strings.Contains(f.Message, "EXPIRED") {
+	if f := expiryFinding("k", "client", "X", now.Add(2*time.Hour+21*time.Minute), now, warn, crit); f.Short != "X trust 2h21m" {
+		t.Errorf("short = %q", f.Short)
+	}
+	if f := expiryFinding("k", "client", "X", now.Add(-time.Hour), now, warn, crit); !strings.Contains(f.Message, "EXPIRED") {
 		t.Errorf("expired message = %q", f.Message)
 	}
 }

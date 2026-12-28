@@ -43,8 +43,8 @@ func (c *expiry) init(env *chain.Env, self Check, params json.RawMessage) error 
 	return nil
 }
 
-func (c *expiry) grade(key, what string, expiresAt time.Time) Finding {
-	return expiryFinding(key, what, expiresAt, c.env.Now(), seconds(c.p.WarnSeconds), seconds(c.p.CritSeconds))
+func (c *expiry) grade(key, what, label string, expiresAt time.Time) Finding {
+	return expiryFinding(key, what, label, expiresAt, c.env.Now(), seconds(c.p.WarnSeconds), seconds(c.p.CritSeconds))
 }
 
 // spectreClientExpiry: the SpectreClient on ETH expires a trusting period after
@@ -80,7 +80,7 @@ func (c *spectreClientExpiry) Run(ctx context.Context) []Finding {
 		note = " (no getPinnedSnapshot: measured from the latest height)"
 	}
 	expiresAt := anchor.Add(seconds(uint64(s.ClientState.TrustingPeriod)))
-	f := c.grade("spectre", "SpectreClient "+c.env.Cfg.SpectreClient.Hex()+note, expiresAt)
+	f := c.grade("spectre", "SpectreClient "+c.env.Cfg.SpectreClient.Hex()+note, "SpectreClient", expiresAt)
 	return []Finding{f}
 }
 
@@ -108,5 +108,5 @@ func (c *ethClientExpiry) Run(ctx context.Context) []Finding {
 		return c.fail(fmt.Errorf("ETH client %s: client state numbers do not fit (slot %d)", c.env.Cfg.CosmosWasmClientID, w.State.LatestSlot))
 	}
 	what := fmt.Sprintf("ETH client %s (slot %d)", c.env.Cfg.CosmosWasmClientID, w.State.LatestSlot)
-	return []Finding{c.grade("eth_client", what, trustedAt.Add(period))}
+	return []Finding{c.grade("eth_client", what, "ETH client", trustedAt.Add(period))}
 }
