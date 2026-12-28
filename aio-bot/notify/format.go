@@ -202,6 +202,7 @@ type StatusLine struct {
 	Check   string
 	Message string
 	Short   string // for the daily summary's ✅ line; empty = not shown there
+	Order   int    // place of Short in that line, lowest first
 }
 
 // SummaryInfo feeds the daily summary and the status reply.
@@ -228,10 +229,15 @@ func DailySummary(in SummaryInfo, now time.Time) Message {
 	if n := count(in.Checks, "ok"); n > 0 {
 		ok = append(ok, fmt.Sprintf("%d %s OK", n, plural(n, "check")))
 	}
+	var shorts []StatusLine
 	for _, s := range in.Status {
 		if s.Short != "" {
-			ok = append(ok, s.Short)
+			shorts = append(shorts, s)
 		}
+	}
+	sort.SliceStable(shorts, func(i, j int) bool { return shorts[i].Order < shorts[j].Order })
+	for _, s := range shorts {
+		ok = append(ok, s.Short)
 	}
 	if len(ok) > 0 {
 		m.Lines = append(m.Lines, "✅ "+strings.Join(ok, " · "))
@@ -258,7 +264,7 @@ func DailySummary(in SummaryInfo, now time.Time) Message {
 			m.Lines = append(m.Lines, g.head+": "+strings.Join(names, ", "))
 		}
 	}
-	m.Lines = append(m.Lines, fmt.Sprintf("Bot %s · up %s · %d %s", in.Version, uptime(now.Sub(in.StartedAt)), in.Rounds, plural(int(in.Rounds), "round")))
+	m.Lines = append(m.Lines, fmt.Sprintf("Bot %s · up %s", in.Version, uptime(now.Sub(in.StartedAt))))
 	return m
 }
 

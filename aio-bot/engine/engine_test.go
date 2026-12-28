@@ -441,7 +441,7 @@ func TestDailySummaryAfterRestart(t *testing.T) {
 
 	h.now = h.now.Add(25 * time.Hour) // day 2, 09:00
 	h.start(alerts, c)
-	expectOne(t, h.round(0), "daily summary", "SpectreClient trust 9h", "· 1 round")
+	expectOne(t, h.round(0), "daily summary", "SpectreClient trust 9h", "Bot test · up 0s")
 }
 
 func TestPanicIsAnError(t *testing.T) {

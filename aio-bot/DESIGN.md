@@ -175,7 +175,7 @@ Every option is on by default. Turn each off in `alerts.json`.
 | `suppress_when_endpoint_down` | `true` | While `endpoint_down` fires for an endpoint, checks that need it send nothing |
 | `check_error_alert` | `true` | WARN when a check errors 5 rounds in a row (a blind spot otherwise) |
 | `startup_message` | `true` | On start: checks on, checks `skipped` |
-| `daily_summary` | `true` | One short message a day: one line per firing alert or check that does not run, one ✅ line for the checks that are OK, with both clients' trust left. No message that day = the bot is dead |
+| `daily_summary` | `true` | One short message a day: one line per firing alert or check that does not run, one ✅ line for the checks that are OK, with both clients' trust left, open packets and the relayer wallets' balances. No message that day = the bot is dead |
 | `daily_summary_utc` | `"08:00"` | When to send the summary (UTC) |
 
 - An alert is identified by `check + Finding.Key`.

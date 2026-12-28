@@ -175,7 +175,7 @@ Mọi tuỳ chọn mặc định đều bật. Tắt từng cái trong `alerts.j
 | `suppress_when_endpoint_down` | `true` | Khi `endpoint_down` đang báo cho một endpoint, các check cần endpoint đó không gửi gì |
 | `check_error_alert` | `true` | Báo WARN khi một check lỗi 5 vòng liên tiếp (nếu không thì đó là chỗ mù) |
 | `startup_message` | `true` | Lúc khởi động: các check đang bật, các check bị `skipped` |
-| `daily_summary` | `true` | Mỗi ngày một tin ngắn: mỗi cảnh báo đang bật hoặc check không chạy một dòng, các check bình thường gộp một dòng ✅, kèm thời gian tin cậy còn lại của hai client. Ngày nào không có tin này = bot đã chết |
+| `daily_summary` | `true` | Mỗi ngày một tin ngắn: mỗi cảnh báo đang bật hoặc check không chạy một dòng, các check bình thường gộp một dòng ✅, kèm thời gian tin cậy còn lại của hai client, số packet đang chờ và số dư hai ví relayer. Ngày nào không có tin này = bot đã chết |
 | `daily_summary_utc` | `"08:00"` | Giờ gửi tin tóm tắt (UTC) |
 
 - Mỗi cảnh báo được nhận diện bằng `check + Finding.Key`.

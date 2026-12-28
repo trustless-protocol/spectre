@@ -85,9 +85,18 @@ func stuckFindings(packets []chain.Packet, now time.Time, maxAge time.Duration) 
 		out = append(out, Finding{Key: packetKey(p), Severity: WARN, Message: fmt.Sprintf(
 			"%s packet %d %s: %s", p.Direction, p.Sequence, packetSent(p, now), stage)})
 	}
-	out = append(out, Finding{Key: "open", Severity: OK, Message: fmt.Sprintf(
-		"open packets: %d %s, %d %s", counts[chain.CosmosToEth], chain.CosmosToEth, counts[chain.EthToCosmos], chain.EthToCosmos)})
-	return out
+	open := Finding{Key: "open", Severity: OK, Message: fmt.Sprintf(
+		"open packets: %d %s, %d %s", counts[chain.CosmosToEth], chain.CosmosToEth, counts[chain.EthToCosmos], chain.EthToCosmos)}
+	open.ShortOrder = ShortPackets
+	switch n := len(packets); n {
+	case 0:
+		open.Short = "0 open packets"
+	case 1:
+		open.Short = "1 open packet (" + open.Message[len("open packets: "):] + ")"
+	default:
+		open.Short = fmt.Sprintf("%d open packets (%s)", n, open.Message[len("open packets: "):])
+	}
+	return append(out, open)
 }
 
 // packetTimeoutUnrefunded: a packet past its timeout (plus grace) that the

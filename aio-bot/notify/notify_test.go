@@ -130,15 +130,17 @@ func TestDailySummaryIsShort(t *testing.T) {
 		Version: "v1", Label: "cosmos-1 <-> Sepolia (11155111)", Clients: "08-wasm-1 on cosmos-1",
 		StartedAt: now.Add(-(3*24*time.Hour + 4*time.Hour + 10*time.Minute)), Rounds: 4500,
 		Status: []StatusLine{
-			{Check: "a", Message: "SpectreClient 0xab: 8h21m of trust left (expires …)", Short: "SpectreClient trust 8h21m"},
-			{Check: "b", Message: "open packets: 0 cosmos->eth, 0 eth->cosmos"},
+			{Check: "a", Message: "open packets: 0 cosmos->eth, 0 eth->cosmos", Short: "0 open packets", Order: 2},
+			{Check: "b", Message: "relayer ETH wallet 0xab: 1 ETH", Short: "ETH wallet 1 ETH", Order: 3},
+			{Check: "c", Message: "SpectreClient 0xab: 8h21m of trust left (expires …)", Short: "SpectreClient trust 8h21m", Order: 1},
+			{Check: "c", Message: "escrow rate limits: 0 ETH-native token(s)"},
 		},
 		Checks: all,
 	}
 	want := "aio-bot daily summary · cosmos-1 <-> Sepolia (11155111)\n" +
-		"✅ 2 checks OK · SpectreClient trust 8h21m\n" +
+		"✅ 2 checks OK · SpectreClient trust 8h21m · 0 open packets · ETH wallet 1 ETH\n" +
 		"⏸ Skipped: c\n" +
-		"Bot v1 · up 3d4h · 4500 rounds"
+		"Bot v1 · up 3d4h"
 	if got := DailySummary(in, now).Text(); got != want {
 		t.Errorf("all OK:\n%s\nwant:\n%s", got, want)
 	}
@@ -156,13 +158,13 @@ func TestDailySummaryIsShort(t *testing.T) {
 	wantLines := []string{
 		"🔴 CRIT [x] crit (for 0s)",
 		"⚠️ WARN [w] warn (for 2h)",
-		"✅ 2 checks OK · SpectreClient trust 8h21m",
+		"✅ 2 checks OK · SpectreClient trust 8h21m · 0 open packets · ETH wallet 1 ETH",
 		"❌ Error: d (" + strings.Repeat("e", 120) + "…)",
 		"⛔ Not run, endpoint down: f",
 		"⏳ Not run yet: g",
 		"⏸ Skipped: c",
 		"⏹ Off: h",
-		"Bot v1 · up 1m · 1 round",
+		"Bot v1 · up 1m",
 	}
 	if strings.Join(lines, "\n") != strings.Join(wantLines, "\n") {
 		t.Errorf("with problems:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(wantLines, "\n"))

@@ -50,7 +50,17 @@ type Finding struct {
 	Message  string
 	Once     bool   // event: sent once, never repeated, no "resolved"
 	Short    string // optional: a few words for the daily summary's OK line, e.g. "SpectreClient trust 8h21m"
+	// ShortOrder places Short in that line, lowest first: ShortTrust,
+	// ShortPackets, ShortWallet.
+	ShortOrder int
 }
+
+// Places of a Short in the daily summary's OK line.
+const (
+	ShortTrust = iota + 1
+	ShortPackets
+	ShortWallet
+)
 
 // Check is one discrete monitoring rule.
 type Check interface {
