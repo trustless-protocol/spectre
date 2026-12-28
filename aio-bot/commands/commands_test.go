@@ -68,14 +68,14 @@ func TestStatus(t *testing.T) {
 	text := m.Text()
 	for _, want := range []string{
 		"aio-bot status · cosmos-1 <-> Sepolia (11155111)",
-		"Clients: 08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)",
-		"Firing (1):",
-		"⚠️ WARN [packet_stuck] packet 7 not received after 45m (for 3h)",
-		"[eth_client_expiry] ETH client: 7h left",
-		"Skipped (1): gas_above_cap (no gas cap set)",
-		"Disabled (1): paused",
+		"• *Clients:* 08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)",
+		"• *Firing (1):*",
+		"    ◦ ⚠️ *WARN* `packet_stuck` packet 7 not received after 45m (for 3h)",
+		"    ◦ `eth_client_expiry` ETH client: 7h left",
+		"• *Skipped (1):*\n    ◦ `gas_above_cap`: no gas cap set",
+		"• *Off (1):* `paused`",
 		"1500 rounds",
-		"Last round 2026-12-22 09:59:20 UTC (40s ago)",
+		"• *Last round:* 2026-12-22 09:59:20 UTC (40s ago)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("status has no %q:\n%s", want, text)
@@ -84,14 +84,14 @@ func TestStatus(t *testing.T) {
 
 	fresh := snapshot()
 	fresh.LastRound = time.Time{}
-	if m := Reply(fresh, "status", now); !strings.Contains(m.Text(), "No round has run yet") {
+	if m := Reply(fresh, "status", now); !strings.Contains(m.Text(), "• No round has run yet") {
 		t.Errorf("before the first round: %s", m.Text())
 	}
 }
 
 func TestAlerts(t *testing.T) {
 	m := Reply(snapshot(), "alerts", now)
-	if len(m.Lines) != 2 || m.Lines[0] != "Firing (1):" || !strings.HasPrefix(m.Lines[1], "⚠️ WARN [packet_stuck]") {
+	if len(m.Lines) != 2 || m.Lines[0] != "*Firing (1):*" || !strings.HasPrefix(m.Lines[1], "⚠️ *WARN* `packet_stuck`") {
 		t.Errorf("%q", m.Lines)
 	}
 	quiet := snapshot()
@@ -103,21 +103,21 @@ func TestAlerts(t *testing.T) {
 
 func TestCheckList(t *testing.T) {
 	m := Reply(snapshot(), "checks", now)
-	if m.Lines[0] != "6 checks: 1 firing, 1 error, 2 ok, 1 skipped, 1 disabled" {
+	if m.Lines[0] != "*6 checks:* 1 firing, 1 error, 2 ok, 1 skipped, 1 disabled" {
 		t.Errorf("counts: %q", m.Lines[0])
 	}
 	text := m.Text()
 	for _, want := range []string{
-		"• packet_stuck: firing WARN",
-		"• gas_above_cap: skipped (no gas cap set)",
-		"• paused: disabled",
+		"• `packet_stuck`: firing WARN",
+		"• `gas_above_cap`: skipped (no gas cap set)",
+		"• `paused`: disabled",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("checks has no %q:\n%s", want, text)
 		}
 	}
 	for _, l := range m.Lines {
-		if strings.HasPrefix(l, "• prover_down") && len(l) > 140 {
+		if strings.HasPrefix(l, "• `prover_down`") && len(l) > 140 {
 			t.Errorf("long error not cut in the list: %d chars", len(l))
 		}
 	}
@@ -126,11 +126,11 @@ func TestCheckList(t *testing.T) {
 func TestCheckDetail(t *testing.T) {
 	m := Reply(snapshot(), "check Packet_Stuck", now)
 	want := []string{
-		"State: firing WARN",
-		"Last run 2026-12-22 09:59:20 UTC (40s ago)",
-		"Findings of its last good run:",
-		"• WARN packet 7 not received after 45m (firing for 3h)",
-		"• OK 1 open packet",
+		"• *State:* firing WARN",
+		"• *Last run:* 2026-12-22 09:59:20 UTC (40s ago)",
+		"• *Findings of its last good run:*",
+		"    ◦ *WARN* packet 7 not received after 45m (firing for 3h)",
+		"    ◦ *OK* 1 open packet",
 	}
 	if m.Title != "aio-bot check packet_stuck · cosmos-1 <-> Sepolia (11155111)" || fmt.Sprint(m.Lines) != fmt.Sprint(want) {
 		t.Errorf("%s\n%q", m.Title, m.Lines)
@@ -140,10 +140,10 @@ func TestCheckDetail(t *testing.T) {
 		"check":                     "Which check?",
 		"check packet":              "Did you mean `packet_stuck`, `packet_timeout_unrefunded`?",
 		"check nope":                "`checks` lists them all",
-		"check gas_above_cap":       "Skipped: no gas cap set",
-		"check prover_down":         "Error: dial prover: xxx",
+		"check gas_above_cap":       "• *Skipped:* no gas cap set",
+		"check prover_down":         "• *Error:* dial prover: xxx",
 		"check paused":              "Turned off in alerts.json",
-		"check `eth_client_expiry`": "• OK ETH client: 7h left",
+		"check `eth_client_expiry`": "    ◦ *OK* ETH client: 7h left",
 	} {
 		if m := Reply(snapshot(), text, now); !strings.Contains(m.Text(), want) {
 			t.Errorf("%q: no %q in\n%s", text, want, m.Text())

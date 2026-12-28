@@ -16,7 +16,7 @@ import (
 // in its own markup.
 type Message struct {
 	Title   string   // first line, shown bold where the app can
-	Lines   []string // plain text
+	Lines   []string // text with light markup: *bold*, _italic_, `code`, • and ◦ bullets
 	Mention bool     // ask for attention (Slack: @here)
 }
 

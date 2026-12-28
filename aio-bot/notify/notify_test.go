@@ -66,10 +66,10 @@ func TestLineFormat(t *testing.T) {
 		l    Line
 		want string
 	}{
-		{Line{Kind: Firing, Check: "c", Severity: SevCrit, Message: "m"}, "🔴 CRIT [c] m"},
-		{Line{Kind: Changed, Check: "c", Severity: SevCrit, Previous: SevWarn, Message: "m"}, "🔴 CRIT (was WARN) [c] m"},
-		{Line{Kind: Repeat, Check: "c", Severity: SevWarn, Message: "m", Since: since}, "⚠️ WARN [c] m (firing for 3h)"},
-		{Line{Kind: Resolved, Check: "c", Severity: SevWarn, Message: "m", Since: since}, "✅ RESOLVED [c] m (fired for 3h)"},
+		{Line{Kind: Firing, Check: "c", Severity: SevCrit, Message: "m"}, "🔴 *CRIT* `c` m"},
+		{Line{Kind: Changed, Check: "c", Severity: SevCrit, Previous: SevWarn, Message: "m"}, "🔴 *CRIT* (was WARN) `c` m"},
+		{Line{Kind: Repeat, Check: "c", Severity: SevWarn, Message: "m", Since: since}, "⚠️ *WARN* `c` m (firing for 3h)"},
+		{Line{Kind: Resolved, Check: "c", Severity: SevWarn, Message: "m", Since: since}, "✅ *RESOLVED* `c` m (fired for 3h)"},
 	}
 	for _, c := range cases {
 		if got := c.l.Format(now); got != c.want {
@@ -91,10 +91,13 @@ func TestStartupAndSummary(t *testing.T) {
 	m := Startup(StartupInfo{Version: "v1", Label: "cosmos-1 <-> Sepolia (11155111)", Clients: "08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)",
 		ConfigPath: "cfg", ConfigSHA: strings.Repeat("ab", 32), Checks: checks})
 	text := m.Text()
-	if m.Title != "aio-bot v1 started · cosmos-1 <-> Sepolia (11155111)" || m.Lines[0] != "Clients: 08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)" {
+	if m.Title != "aio-bot v1 started · cosmos-1 <-> Sepolia (11155111)" || m.Lines[0] != "• *Clients:* 08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)" {
 		t.Errorf("startup title %q, first line %q", m.Title, m.Lines[0])
 	}
-	for _, want := range []string{"Checks on (2): a, d", "Skipped (1):", "b: no wallet", "Disabled (1): c", "none (log only)", "abababababab"} {
+	if strings.Contains(text, "a, d") {
+		t.Errorf("startup lists the checks on:\n%s", text)
+	}
+	for _, want := range []string{"• *Checks on:* 2\n", "• *Skipped (1):*", "    ◦ `b`: no wallet", "• *Off (1):* c", "• *Apps:* none (log only)", "(sha256 `abababababab`)"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("startup lacks %q:\n%s", want, text)
 		}
@@ -111,13 +114,13 @@ func TestStartupAndSummary(t *testing.T) {
 	// The status reply: everything each check sees, and why a check does not run.
 	s := Status(in, now)
 	text = s.Text()
-	if s.Title != "aio-bot status · cosmos-1 <-> Sepolia (11155111)" || s.Lines[0] != "Clients: 08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)" {
+	if s.Title != "aio-bot status · cosmos-1 <-> Sepolia (11155111)" || s.Lines[0] != "• *Clients:* 08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)" {
 		t.Errorf("status title %q, first line %q", s.Title, s.Lines[0])
 	}
 	if strings.Index(text, "crit") > strings.Index(text, "warn") {
 		t.Errorf("CRIT not first:\n%s", text)
 	}
-	for _, want := range []string{"Firing (2):", "15h of trust left", "open packets: 0", "Skipped (1): b (no wallet)", "Error (1): d (rpc down)", "Disabled (1): c", "60 rounds"} {
+	for _, want := range []string{"• *Firing (2):*", "    ◦ 🔴 *CRIT* `x` crit", "• *Status:*", "    ◦ `spectre_client_expiry` SpectreClient 0xab: 15h of trust left", "open packets: 0", "• *Skipped (1):*\n    ◦ `b`: no wallet", "• *Error (1):*\n    ◦ `d`: rpc down", "• *Off (1):* `c`", "• *Bot:* v1, up since 2026-12-21 09:00 UTC, 60 rounds"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("status lacks %q:\n%s", want, text)
 		}
@@ -138,9 +141,9 @@ func TestDailySummaryIsShort(t *testing.T) {
 		Checks: all,
 	}
 	want := "aio-bot daily summary · cosmos-1 <-> Sepolia (11155111)\n" +
-		"✅ 2 checks OK · SpectreClient trust 8h21m · 0 open packets · ETH wallet 1 ETH\n" +
-		"⏸ Skipped: c\n" +
-		"Bot v1 · up 3d4h"
+		"✅ *2 checks OK* · SpectreClient trust 8h21m · 0 open packets · ETH wallet 1 ETH\n" +
+		"⏸ *Skipped:* `c`\n" +
+		"_Bot v1 · up 3d4h_"
 	if got := DailySummary(in, now).Text(); got != want {
 		t.Errorf("all OK:\n%s\nwant:\n%s", got, want)
 	}
@@ -156,15 +159,15 @@ func TestDailySummaryIsShort(t *testing.T) {
 	in.Rounds, in.StartedAt = 1, now.Add(-time.Minute)
 	lines := DailySummary(in, now).Lines
 	wantLines := []string{
-		"🔴 CRIT [x] crit (for 0s)",
-		"⚠️ WARN [w] warn (for 2h)",
-		"✅ 2 checks OK · SpectreClient trust 8h21m · 0 open packets · ETH wallet 1 ETH",
-		"❌ Error: d (" + strings.Repeat("e", 120) + "…)",
-		"⛔ Not run, endpoint down: f",
-		"⏳ Not run yet: g",
-		"⏸ Skipped: c",
-		"⏹ Off: h",
-		"Bot v1 · up 1m",
+		"🔴 *CRIT* `x` crit (for 0s)",
+		"⚠️ *WARN* `w` warn (for 2h)",
+		"✅ *2 checks OK* · SpectreClient trust 8h21m · 0 open packets · ETH wallet 1 ETH",
+		"❌ *Error:* `d` (" + strings.Repeat("e", 120) + "…)",
+		"⛔ *Not run, endpoint down:* `f`",
+		"⏳ *Not run yet:* `g`",
+		"⏸ *Skipped:* `c`",
+		"⏹ *Off:* `h`",
+		"_Bot v1 · up 1m_",
 	}
 	if strings.Join(lines, "\n") != strings.Join(wantLines, "\n") {
 		t.Errorf("with problems:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(wantLines, "\n"))

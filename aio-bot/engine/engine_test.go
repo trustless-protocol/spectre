@@ -183,20 +183,20 @@ func TestAlertLifecycle(t *testing.T) {
 	}
 
 	c.set(nil, checks.Finding{Key: "k", Severity: checks.WARN, Message: "low"})
-	expectOne(t, h.round(time.Minute), "WARN [c] low")
+	expectOne(t, h.round(time.Minute), "*WARN* `c` low")
 	if v := h.check("c"); v.State != StateFiring || v.Severity != "WARN" {
 		t.Fatalf("view %+v", v)
 	}
 	expectNone(t, h.round(time.Minute)) // still firing, before repeat_seconds
 
-	expectOne(t, h.round(2*time.Hour), "WARN [c] low (firing for 2h")
+	expectOne(t, h.round(2*time.Hour), "*WARN* `c` low (firing for 2h")
 
 	c.set(nil, checks.Finding{Key: "k", Severity: checks.CRIT, Message: "very low"})
 	msgs := h.round(time.Minute)
-	expectOne(t, msgs, "CRIT (was WARN) [c] very low", "@here")
+	expectOne(t, msgs, "*CRIT* (was WARN) `c` very low", "@here")
 
 	c.set(nil)
-	expectOne(t, h.round(time.Minute), "RESOLVED [c] very low")
+	expectOne(t, h.round(time.Minute), "*RESOLVED* `c` very low")
 	if len(h.eng.Snapshot().Alerts) != 0 {
 		t.Fatal("alert left after resolve")
 	}
@@ -213,7 +213,7 @@ func TestFailedSendIsRetried(t *testing.T) {
 		t.Fatalf("alerts %+v", a)
 	}
 	h.app.fail = false
-	expectOne(t, h.round(time.Minute), "CRIT [c] bad")
+	expectOne(t, h.round(time.Minute), "*CRIT* `c` bad")
 	expectNone(t, h.round(time.Minute))
 
 	// Resolved never told to anyone is dropped silently; one that fired is told.
@@ -221,7 +221,7 @@ func TestFailedSendIsRetried(t *testing.T) {
 	c.set(nil)
 	expectNone(t, h.round(time.Minute))
 	h.app.fail = false
-	expectOne(t, h.round(time.Minute), "RESOLVED [c] bad")
+	expectOne(t, h.round(time.Minute), "*RESOLVED* `c` bad")
 }
 
 // A destination that keeps refusing (a channel the app was never invited to)
@@ -231,14 +231,14 @@ func TestPartialSendIsNotRetried(t *testing.T) {
 	h := newHarness(t, `{"notify":{"startup_message":false}}`, c) // 01:00, summary at 08:00
 	h.app.partial = true
 	c.set(nil, checks.Finding{Key: "k", Severity: checks.CRIT, Message: "bad"})
-	expectOne(t, h.round(0), "CRIT [c] bad")
+	expectOne(t, h.round(0), "*CRIT* `c` bad")
 	if a := h.eng.Snapshot().Alerts; len(a) != 1 || a[0].LastSent.IsZero() {
 		t.Fatalf("alert not recorded as sent: %+v", a)
 	}
 	expectNone(t, h.round(time.Minute))
 	// 08:01: the 2 h repeat and the daily summary, each once.
 	msgs := h.round(7 * time.Hour)
-	if len(msgs) != 2 || !strings.Contains(msgs[0], "CRIT [c] bad (firing for") || !strings.Contains(msgs[1], "daily summary") {
+	if len(msgs) != 2 || !strings.Contains(msgs[0], "*CRIT* `c` bad (firing for") || !strings.Contains(msgs[1], "daily summary") {
 		t.Fatalf("messages %q", msgs)
 	}
 	expectNone(t, h.round(time.Minute))
@@ -267,7 +267,7 @@ func TestOnceSentOnceAndKeptUntilDelivered(t *testing.T) {
 	c.set(nil) // the check's cursor moved on: it never returns the event again
 	h.round(time.Minute)
 	h.app.fail = false
-	expectOne(t, h.round(time.Minute), "WARN [ev] reverted")
+	expectOne(t, h.round(time.Minute), "*WARN* `ev` reverted")
 
 	c.set(nil, ev) // a rescan of the same event
 	expectNone(t, h.round(time.Minute))
@@ -280,7 +280,7 @@ func TestCheckErrorAlert(t *testing.T) {
 	c := &fakeCheck{name: "c"}
 	h := newHarness(t, quiet, c)
 	c.set(nil, checks.Finding{Key: "k", Severity: checks.WARN, Message: "low"})
-	expectOne(t, h.round(0), "WARN [c] low")
+	expectOne(t, h.round(0), "*WARN* `c` low")
 
 	c.set(errors.New("rpc error calling " + testURL))
 	for i := 1; i < errorRoundsBeforeAlert; i++ {
@@ -290,7 +290,7 @@ func TestCheckErrorAlert(t *testing.T) {
 		t.Fatalf("view %+v", v)
 	}
 	msgs := h.round(time.Minute)
-	expectOne(t, msgs, "[c] check failed 5 rounds in a row", "https://eth.example")
+	expectOne(t, msgs, "`c` check failed 5 rounds in a row", "https://eth.example")
 	if strings.Contains(msgs[0], "SECRETKEY") {
 		t.Fatalf("URL key leaked: %s", msgs[0])
 	}
@@ -299,7 +299,7 @@ func TestCheckErrorAlert(t *testing.T) {
 	}
 
 	c.set(nil, checks.Finding{Key: "k", Severity: checks.WARN, Message: "low"})
-	expectOne(t, h.round(time.Minute), "RESOLVED [c] check failed")
+	expectOne(t, h.round(time.Minute), "*RESOLVED* `c` check failed")
 	if a := h.eng.Snapshot().Alerts; len(a) != 1 || a[0].Key != "k" {
 		t.Fatalf("alerts %+v", a)
 	}
@@ -312,13 +312,13 @@ func TestBlockedCheckKeepsAlerts(t *testing.T) {
 	h := newHarness(t, quiet, probe, c, other)
 
 	c.set(nil, checks.Finding{Key: "k", Severity: checks.WARN, Message: "low"})
-	expectOne(t, h.round(0), "[c] low")
+	expectOne(t, h.round(0), "`c` low")
 
 	probe.down = []chain.Endpoint{chain.EthRPC}
 	probe.set(nil, checks.Finding{Key: string(chain.EthRPC), Severity: checks.CRIT, Message: "eth down"})
 	c.set(nil) // would resolve if it ran
 	runs := c.runs
-	expectOne(t, h.round(3*time.Hour), "[endpoint_down] eth down")
+	expectOne(t, h.round(3*time.Hour), "`endpoint_down` eth down")
 	if c.runs != runs {
 		t.Fatal("blocked check ran")
 	}
@@ -332,7 +332,7 @@ func TestBlockedCheckKeepsAlerts(t *testing.T) {
 	probe.down = nil
 	probe.set(nil)
 	msgs := h.round(time.Minute)
-	expectOne(t, msgs, "RESOLVED [endpoint_down]", "RESOLVED [c] low")
+	expectOne(t, msgs, "*RESOLVED* `endpoint_down`", "*RESOLVED* `c` low")
 }
 
 func TestSuppressOff(t *testing.T) {
@@ -398,7 +398,7 @@ func TestResolvedMessageOff(t *testing.T) {
 	h := newHarness(t, `{"notify":{"startup_message":false,"daily_summary":false,"resolved_message":false,"repeat_seconds":0,"mention_here_on_crit":false}}`, c)
 	c.set(nil, checks.Finding{Key: "k", Severity: checks.CRIT, Message: "bad"})
 	msgs := h.round(0)
-	expectOne(t, msgs, "CRIT [c] bad")
+	expectOne(t, msgs, "*CRIT* `c` bad")
 	if strings.Contains(msgs[0], "@here") {
 		t.Fatal("@here with mention_here_on_crit off")
 	}
@@ -416,7 +416,7 @@ func TestDailySummary(t *testing.T) {
 	h := newHarness(t, `{"notify":{"startup_message":false}}`, c) // 01:00, summary at 08:00
 	expectNone(t, h.round(0))
 	expectNone(t, h.round(6*time.Hour)) // 07:00
-	expectOne(t, h.round(time.Hour), "daily summary", "✅ 1 check OK · SpectreClient trust 9h")
+	expectOne(t, h.round(time.Hour), "daily summary", "✅ *1 check OK* · SpectreClient trust 9h")
 	expectNone(t, h.round(time.Hour))
 	expectOne(t, h.round(23*time.Hour), "daily summary") // next day 08:00
 
@@ -441,7 +441,7 @@ func TestDailySummaryAfterRestart(t *testing.T) {
 
 	h.now = h.now.Add(25 * time.Hour) // day 2, 09:00
 	h.start(alerts, c)
-	expectOne(t, h.round(0), "daily summary", "SpectreClient trust 9h", "Bot test · up 0s")
+	expectOne(t, h.round(0), "daily summary", "SpectreClient trust 9h", "_Bot test · up 0s_")
 }
 
 func TestPanicIsAnError(t *testing.T) {
@@ -473,7 +473,7 @@ func TestStartupMessage(t *testing.T) {
 	if err := h.eng.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	expectOne(t, h.app.take(), "started", "Checks on (1): a", "b: no prover_addr")
+	expectOne(t, h.app.take(), "started", "*Checks on:* 1", "`b`: no prover_addr")
 }
 
 func TestChainNamesInMessages(t *testing.T) {
@@ -514,7 +514,7 @@ func TestChainNamesInMessages(t *testing.T) {
 	if err := h2.eng.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	expectOne(t, h2.app.take(), "aio-bot test started · cosmos-1 <-> Sepolia (11155111)\nClients: 08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)\n")
+	expectOne(t, h2.app.take(), "aio-bot test started · cosmos-1 <-> Sepolia (11155111)\n• *Clients:* 08-wasm-1 on cosmos-1, client-0 on Sepolia (11155111)\n")
 }
 
 func TestStateFile(t *testing.T) {

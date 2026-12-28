@@ -49,13 +49,13 @@ func (l Line) Urgent() bool {
 func (l Line) Format(now time.Time) string {
 	switch l.Kind {
 	case Resolved:
-		return fmt.Sprintf("✅ RESOLVED [%s] %s (fired for %s)", l.Check, l.Message, age(now.Sub(l.Since)))
+		return fmt.Sprintf("✅ *RESOLVED* %s %s (fired for %s)", Code(l.Check), l.Message, age(now.Sub(l.Since)))
 	case Changed:
-		return fmt.Sprintf("%s %s (was %s) [%s] %s", icon(l.Severity), l.Severity, l.Previous, l.Check, l.Message)
+		return fmt.Sprintf("%s *%s* (was %s) %s %s", icon(l.Severity), l.Severity, l.Previous, Code(l.Check), l.Message)
 	case Repeat:
-		return fmt.Sprintf("%s %s [%s] %s (firing for %s)", icon(l.Severity), l.Severity, l.Check, l.Message, age(now.Sub(l.Since)))
+		return fmt.Sprintf("%s *%s* %s %s (firing for %s)", icon(l.Severity), l.Severity, Code(l.Check), l.Message, age(now.Sub(l.Since)))
 	default:
-		return fmt.Sprintf("%s %s [%s] %s", icon(l.Severity), l.Severity, l.Check, l.Message)
+		return fmt.Sprintf("%s *%s* %s %s", icon(l.Severity), l.Severity, Code(l.Check), l.Message)
 	}
 }
 
@@ -150,33 +150,34 @@ type StartupInfo struct {
 func Startup(in StartupInfo) Message {
 	m := Message{Title: fmt.Sprintf("aio-bot %s started · %s", in.Version, in.Label)}
 	if in.Clients != "" {
-		m.Lines = append(m.Lines, "Clients: "+in.Clients)
+		m.Lines = append(m.Lines, Item("Clients", in.Clients))
 	}
-	m.Lines = append(m.Lines, fmt.Sprintf("Config: %s (sha256 %s)", in.ConfigPath, short(in.ConfigSHA)))
+	m.Lines = append(m.Lines, Item("Config", fmt.Sprintf("%s (sha256 %s)", Code(in.ConfigPath), Code(short(in.ConfigSHA)))))
 	apps := "none (log only)"
 	if len(in.Apps) > 0 {
 		apps = strings.Join(in.Apps, ", ")
 	}
-	m.Lines = append(m.Lines, "Apps: "+apps)
-	var on, disabled []string
-	var skipped []string
+	m.Lines = append(m.Lines, Item("Apps", apps))
+	var on int
+	var disabled, skipped []string
 	for _, c := range in.Checks {
 		switch c.State {
 		case "disabled":
 			disabled = append(disabled, c.Name)
 		case "skipped":
-			skipped = append(skipped, fmt.Sprintf("  - %s: %s", c.Name, c.Detail))
+			skipped = append(skipped, SubItem(Code(c.Name)+": "+c.Detail))
 		default:
-			on = append(on, c.Name)
+			on++
 		}
 	}
-	m.Lines = append(m.Lines, fmt.Sprintf("Checks on (%d): %s", len(on), strings.Join(on, ", ")))
+	// A count only: 25 names in a row are unreadable; `checks` lists them.
+	m.Lines = append(m.Lines, Item("Checks on", fmt.Sprint(on)))
 	if len(skipped) > 0 {
-		m.Lines = append(m.Lines, fmt.Sprintf("Skipped (%d):", len(skipped)))
+		m.Lines = append(m.Lines, Item(fmt.Sprintf("Skipped (%d)", len(skipped)), ""))
 		m.Lines = append(m.Lines, skipped...)
 	}
 	if len(disabled) > 0 {
-		m.Lines = append(m.Lines, fmt.Sprintf("Disabled (%d): %s", len(disabled), strings.Join(disabled, ", ")))
+		m.Lines = append(m.Lines, Item(fmt.Sprintf("Off (%d)", len(disabled)), strings.Join(disabled, ", ")))
 	}
 	return m
 }
@@ -191,7 +192,7 @@ type FiringAlert struct {
 
 // Format prints the alert, now for its age.
 func (a FiringAlert) Format(now time.Time) string {
-	return fmt.Sprintf("%s %s [%s] %s (for %s)", icon(a.Severity), a.Severity, a.Check, a.Message, age(now.Sub(a.Since)))
+	return fmt.Sprintf("%s *%s* %s %s (for %s)", icon(a.Severity), a.Severity, Code(a.Check), a.Message, age(now.Sub(a.Since)))
 }
 
 // Age prints a duration the way alert lines do: "40s", "45m", "3h", "2h15m".
@@ -240,14 +241,15 @@ func DailySummary(in SummaryInfo, now time.Time) Message {
 		ok = append(ok, s.Short)
 	}
 	if len(ok) > 0 {
+		ok[0] = "*" + ok[0] + "*"
 		m.Lines = append(m.Lines, "✅ "+strings.Join(ok, " · "))
 	}
 	for _, g := range []struct{ state, head string }{
-		{"error", "❌ Error"},
-		{"blocked", "⛔ Not run, endpoint down"},
-		{"pending", "⏳ Not run yet"},
-		{"skipped", "⏸ Skipped"},
-		{"disabled", "⏹ Off"},
+		{"error", "❌ *Error:*"},
+		{"blocked", "⛔ *Not run, endpoint down:*"},
+		{"pending", "⏳ *Not run yet:*"},
+		{"skipped", "⏸ *Skipped:*"},
+		{"disabled", "⏹ *Off:*"},
 	} {
 		var names []string
 		for _, c := range in.Checks {
@@ -255,16 +257,16 @@ func DailySummary(in SummaryInfo, now time.Time) Message {
 				continue
 			}
 			if g.state == "error" && c.Detail != "" {
-				names = append(names, fmt.Sprintf("%s (%s)", c.Name, clip(c.Detail, 120)))
+				names = append(names, fmt.Sprintf("%s (%s)", Code(c.Name), clip(c.Detail, 120)))
 			} else {
-				names = append(names, c.Name)
+				names = append(names, Code(c.Name))
 			}
 		}
 		if len(names) > 0 {
-			m.Lines = append(m.Lines, g.head+": "+strings.Join(names, ", "))
+			m.Lines = append(m.Lines, g.head+" "+strings.Join(names, ", "))
 		}
 	}
-	m.Lines = append(m.Lines, fmt.Sprintf("Bot %s · up %s", in.Version, uptime(now.Sub(in.StartedAt))))
+	m.Lines = append(m.Lines, fmt.Sprintf("_Bot %s · up %s_", in.Version, uptime(now.Sub(in.StartedAt))))
 	return m
 }
 
@@ -273,40 +275,43 @@ func DailySummary(in SummaryInfo, now time.Time) Message {
 func Status(in SummaryInfo, now time.Time) Message {
 	m := Message{Title: "aio-bot status · " + in.Label}
 	if in.Clients != "" {
-		m.Lines = append(m.Lines, "Clients: "+in.Clients)
+		m.Lines = append(m.Lines, Item("Clients", in.Clients))
 	}
 	firing := sortFiring(in.Firing)
 	if len(firing) == 0 {
-		m.Lines = append(m.Lines, "Firing: none")
+		m.Lines = append(m.Lines, Item("Firing", "none"))
 	} else {
-		m.Lines = append(m.Lines, fmt.Sprintf("Firing (%d):", len(firing)))
+		m.Lines = append(m.Lines, Item(fmt.Sprintf("Firing (%d)", len(firing)), ""))
 		for _, a := range firing {
-			m.Lines = append(m.Lines, "  "+a.Format(now))
+			m.Lines = append(m.Lines, SubItem(a.Format(now)))
 		}
 	}
 	if len(in.Status) > 0 {
-		m.Lines = append(m.Lines, "Status:")
+		m.Lines = append(m.Lines, Item("Status", ""))
 		for _, s := range in.Status {
-			m.Lines = append(m.Lines, fmt.Sprintf("  [%s] %s", s.Check, s.Message))
+			m.Lines = append(m.Lines, SubItem(Code(s.Check)+" "+s.Message))
 		}
 	}
-	for _, state := range []string{"skipped", "error", "blocked", "disabled"} {
-		var names []string
+	for _, g := range []struct{ state, head string }{
+		{"skipped", "Skipped"}, {"error", "Error"}, {"blocked", "Not run, endpoint down"}, {"disabled", "Off"},
+	} {
+		var sub, names []string
 		for _, c := range in.Checks {
-			if c.State != state {
-				continue
-			}
-			if c.Detail != "" && state != "disabled" {
-				names = append(names, fmt.Sprintf("%s (%s)", c.Name, c.Detail))
-			} else {
-				names = append(names, c.Name)
+			switch {
+			case c.State != g.state:
+			case c.Detail != "" && g.state != "disabled":
+				sub = append(sub, SubItem(Code(c.Name)+": "+c.Detail))
+			default:
+				names = append(names, Code(c.Name))
 			}
 		}
-		if len(names) > 0 {
-			m.Lines = append(m.Lines, fmt.Sprintf("%s%s (%d): %s", strings.ToUpper(state[:1]), state[1:], len(names), strings.Join(names, "; ")))
+		if n := len(sub) + len(names); n > 0 {
+			m.Lines = append(m.Lines, Item(fmt.Sprintf("%s (%d)", g.head, n), strings.Join(names, ", ")))
+			m.Lines = append(m.Lines, sub...)
 		}
 	}
-	m.Lines = append(m.Lines, fmt.Sprintf("Bot %s up since %s, %d rounds", in.Version, in.StartedAt.UTC().Format("2006-01-02 15:04 UTC"), in.Rounds))
+	m.Lines = append(m.Lines, Item("Bot", fmt.Sprintf("%s, up since %s, %d %s",
+		in.Version, in.StartedAt.UTC().Format("2006-01-02 15:04 UTC"), in.Rounds, plural(int(in.Rounds), "round"))))
 	return m
 }
 
@@ -317,6 +322,21 @@ func Test(label string) Message {
 		Lines: []string{"If you can read this, aio-bot can post here."},
 	}
 }
+
+// Item is a top-level line: a bullet and a bold label. An empty value leaves
+// the label alone, as the head of SubItem lines.
+func Item(label, value string) string {
+	if value == "" {
+		return "• *" + label + ":*"
+	}
+	return "• *" + label + ":* " + value
+}
+
+// SubItem is a line under an Item.
+func SubItem(text string) string { return "    ◦ " + text }
+
+// Code marks a name (a check, a path) as code.
+func Code(s string) string { return "`" + s + "`" }
 
 func sortFiring(in []FiringAlert) []FiringAlert {
 	out := append([]FiringAlert(nil), in...)
