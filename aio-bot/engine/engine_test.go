@@ -444,6 +444,30 @@ func TestDailySummaryAfterRestart(t *testing.T) {
 	expectOne(t, h.round(0), "daily summary", "SpectreClient trust 9h", "_Bot test · up 0s_")
 }
 
+// A check that fails keeps its last good findings. Their Short must not reach
+// the summary's ✅ line as if it were current: the client may have expired
+// since.
+func TestSummaryShortOnlyFromThisRound(t *testing.T) {
+	c := &fakeCheck{name: "spectre_client_expiry"}
+	c.set(nil, checks.Finding{Key: "spectre", Severity: checks.OK, Message: "20h of trust left (expires D 04:00 UTC)", Short: "SpectreClient trust 20h"})
+	h := newHarness(t, quiet, c)
+	h.round(0)
+	in := h.eng.Snapshot().SummaryInfo()
+	if len(in.Status) != 1 || in.Status[0].Short != "SpectreClient trust 20h" {
+		t.Fatalf("good round: %+v", in.Status)
+	}
+
+	c.set(errors.New("rpc down"))
+	h.round(time.Minute)
+	in = h.eng.Snapshot().SummaryInfo()
+	if len(in.Status) != 1 || in.Status[0].Short != "" || in.Status[0].Message != "20h of trust left (expires D 04:00 UTC)" {
+		t.Fatalf("failed round: %+v", in.Status)
+	}
+	if text := notify.DailySummary(in, h.now).Text(); strings.Contains(text, "trust 20h") || !strings.Contains(text, "❌ *Error:* `spectre_client_expiry`") {
+		t.Errorf("summary after a failed round:\n%s", text)
+	}
+}
+
 func TestPanicIsAnError(t *testing.T) {
 	c := &fakeCheck{name: "c", panics: true}
 	h := newHarness(t, quiet, c)
