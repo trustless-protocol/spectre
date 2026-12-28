@@ -174,12 +174,19 @@ func TestExpiryFinding(t *testing.T) {
 		{-time.Hour, CRIT},
 	}
 	for _, c := range cases {
-		f := expiryFinding("k", "client", now.Add(c.left), now, warn, crit)
+		f := expiryFinding("k", "client", "X", now.Add(c.left), now, warn, crit)
 		if f.Severity != c.want {
 			t.Errorf("left %s: severity %s, want %s (%s)", c.left, f.Severity, c.want, f.Message)
 		}
+		// Only an OK finding feeds the summary's ✅ line; a firing one is an alert line.
+		if (f.Short != "") != (c.want == OK) {
+			t.Errorf("left %s: short %q", c.left, f.Short)
+		}
 	}
-	if f := expiryFinding("k", "client", now.Add(-time.Hour), now, warn, crit); !strings.Contains(f.Message, "EXPIRED") {
+	if f := expiryFinding("k", "client", "X", now.Add(2*time.Hour+21*time.Minute), now, warn, crit); f.Short != "X trust 2h21m" || f.ShortOrder != ShortTrust {
+		t.Errorf("short = %q", f.Short)
+	}
+	if f := expiryFinding("k", "client", "X", now.Add(-time.Hour), now, warn, crit); !strings.Contains(f.Message, "EXPIRED") {
 		t.Errorf("expired message = %q", f.Message)
 	}
 }
@@ -204,6 +211,24 @@ func TestEther(t *testing.T) {
 		v, _ := new(big.Int).SetString(in, 10)
 		if got := formatEther(v); got != want {
 			t.Errorf("formatEther(%s) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestFormatCoin(t *testing.T) {
+	cases := []struct{ amount, denom, want string }{
+		{"999999999948100000000", "ario", "1000 RIO"},
+		{"1234567890000000000", "ario", "1.234568 RIO"},
+		{"12500000", "uatom", "12.5 ATOM"},
+		{"0", "uatom", "0 ATOM"},
+		{"42", "stake", "42stake"},
+		{"42", "ua", "42ua"},
+		{"42", "aXYZ", "42aXYZ"},
+	}
+	for _, c := range cases {
+		v, _ := new(big.Int).SetString(c.amount, 10)
+		if got := formatCoin(v, c.denom); got != c.want {
+			t.Errorf("formatCoin(%s, %s) = %q, want %q", c.amount, c.denom, got, c.want)
 		}
 	}
 }
@@ -345,7 +370,14 @@ func TestStuckFindingsKeepTimedOutPackets(t *testing.T) {
 	if f := byKey[packetKey(packets[3])]; f.Severity != WARN || !strings.Contains(f.Message, "ack not back") {
 		t.Errorf("received packet past its timeout: %+v", f)
 	}
-	if f := byKey["open"]; f.Severity != OK || f.Message != "open packets: 2 cosmos->eth, 2 eth->cosmos" {
+	if f := byKey["open"]; f.Severity != OK || f.Message != "open packets: 2 cosmos->eth, 2 eth->cosmos" ||
+		f.Short != "4 open packets (2 cosmos->eth, 2 eth->cosmos)" || f.ShortOrder != ShortPackets {
 		t.Errorf("open: %+v", f)
+	}
+	for n, want := range map[int]string{0: "0 open packets", 1: "1 open packet (1 cosmos->eth, 0 eth->cosmos)"} {
+		f := stuckFindings(packets[:n], now, maxAge)
+		if got := f[len(f)-1].Short; got != want {
+			t.Errorf("%d packets: short %q, want %q", n, got, want)
+		}
 	}
 }

@@ -65,10 +65,19 @@ func (s Snapshot) SummaryInfo() notify.SummaryInfo {
 			detail = c.Error
 		}
 		in.Checks = append(in.Checks, notify.CheckLine{Name: c.Name, State: c.State, Detail: detail})
+		// A failed or blocked round keeps the last good run's findings. Their
+		// Short ("trust 20h") carries no time of its own, so only a check that
+		// ran this round feeds the summary's ✅ line.
+		fresh := c.State == StateOK || c.State == StateFiring
 		for _, f := range c.Findings {
-			if f.Severity == checks.OK {
-				in.Status = append(in.Status, notify.StatusLine{Check: c.Name, Message: f.Message})
+			if f.Severity != checks.OK {
+				continue
 			}
+			line := notify.StatusLine{Check: c.Name, Message: f.Message}
+			if fresh {
+				line.Short, line.Order = f.Short, f.ShortOrder
+			}
+			in.Status = append(in.Status, line)
 		}
 	}
 	return in

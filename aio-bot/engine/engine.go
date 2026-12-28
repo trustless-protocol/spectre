@@ -331,6 +331,7 @@ func (e *Engine) runOne(ctx context.Context, s *slot) {
 	}
 	for i := range findings {
 		findings[i].Message = e.redact.Replace(findings[i].Message)
+		findings[i].Short = e.redact.Replace(findings[i].Short)
 	}
 	s.outcome = ran
 	s.roundFindings = findings

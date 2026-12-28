@@ -67,12 +67,11 @@ func help(snap engine.Snapshot) notify.Message {
 }
 
 func status(snap engine.Snapshot, now time.Time) notify.Message {
-	m := notify.DailySummary(snap.SummaryInfo(), now)
-	m.Title = "aio-bot status · " + snap.Label
+	m := notify.Status(snap.SummaryInfo(), now)
 	if snap.LastRound.IsZero() {
-		m.Lines = append(m.Lines, "No round has run yet")
+		m.Lines = append(m.Lines, "• No round has run yet")
 	} else {
-		m.Lines = append(m.Lines, "Last round "+when(snap.LastRound, now))
+		m.Lines = append(m.Lines, notify.Item("Last round", when(snap.LastRound, now)))
 	}
 	return m
 }
@@ -83,7 +82,7 @@ func alerts(snap engine.Snapshot, now time.Time) notify.Message {
 		m.Lines = []string{"No alert firing"}
 		return m
 	}
-	m.Lines = append(m.Lines, fmt.Sprintf("Firing (%d):", len(snap.Alerts)))
+	m.Lines = append(m.Lines, fmt.Sprintf("*Firing (%d):*", len(snap.Alerts)))
 	for _, a := range snap.Alerts { // CRIT first
 		f := notify.FiringAlert{Check: a.Check, Severity: a.Severity, Message: a.Message, Since: a.Since}
 		m.Lines = append(m.Lines, f.Format(now))
@@ -102,7 +101,7 @@ func checkList(snap engine.Snapshot) notify.Message {
 	var lines []string
 	for _, c := range snap.Checks {
 		counts[c.State]++
-		line := "• " + c.Name + ": " + state(c)
+		line := "• " + notify.Code(c.Name) + ": " + state(c)
 		if d := detail(c); d != "" {
 			line += " (" + clip(d, listErrorChars) + ")"
 		}
@@ -114,7 +113,7 @@ func checkList(snap engine.Snapshot) notify.Message {
 			parts = append(parts, fmt.Sprintf("%d %s", counts[st], st))
 		}
 	}
-	m.Lines = append([]string{fmt.Sprintf("%d checks: %s", len(snap.Checks), strings.Join(parts, ", "))}, lines...)
+	m.Lines = append([]string{fmt.Sprintf("*%d checks:* %s", len(snap.Checks), strings.Join(parts, ", "))}, lines...)
 	return m
 }
 
@@ -150,19 +149,19 @@ func checkDetail(snap engine.Snapshot, args []string, now time.Time) notify.Mess
 	}
 
 	m.Title = fmt.Sprintf("aio-bot check %s · %s", c.Name, snap.Label)
-	m.Lines = append(m.Lines, "State: "+state(*c))
+	m.Lines = append(m.Lines, notify.Item("State", state(*c)))
 	switch {
 	case c.State == engine.StateDisabled:
-		m.Lines = append(m.Lines, "Turned off in alerts.json")
+		m.Lines = append(m.Lines, "• Turned off in alerts.json")
 	case c.State == engine.StatePending:
-		m.Lines = append(m.Lines, "Not run yet")
+		m.Lines = append(m.Lines, "• Not run yet")
 	case c.SkipReason != "":
-		m.Lines = append(m.Lines, "Skipped: "+c.SkipReason)
+		m.Lines = append(m.Lines, notify.Item("Skipped", c.SkipReason))
 	case c.Error != "":
-		m.Lines = append(m.Lines, "Error: "+c.Error)
+		m.Lines = append(m.Lines, notify.Item("Error", c.Error))
 	}
 	if !c.LastRun.IsZero() {
-		m.Lines = append(m.Lines, "Last run "+when(c.LastRun, now))
+		m.Lines = append(m.Lines, notify.Item("Last run", when(c.LastRun, now)))
 	}
 	if len(c.Findings) == 0 {
 		return m
@@ -173,9 +172,9 @@ func checkDetail(snap engine.Snapshot, args []string, now time.Time) notify.Mess
 			since[a.Key] = a.Since
 		}
 	}
-	m.Lines = append(m.Lines, "Findings of its last good run:")
+	m.Lines = append(m.Lines, notify.Item("Findings of its last good run", ""))
 	for _, f := range c.Findings {
-		line := fmt.Sprintf("• %s %s", f.Severity, f.Message)
+		line := notify.SubItem(fmt.Sprintf("*%s* %s", f.Severity, f.Message))
 		if s, ok := since[f.Key]; ok && f.Severity != checks.OK {
 			line += " (firing for " + notify.Age(now.Sub(s)) + ")"
 		}

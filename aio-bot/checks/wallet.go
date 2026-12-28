@@ -84,7 +84,8 @@ func (c *walletBalance) Run(ctx context.Context) []Finding {
 		if err != nil {
 			return c.fail(fmt.Errorf("eth balance of %s: %w", c.ethAddr.Hex(), err))
 		}
-		f := Finding{Key: "eth", Severity: OK, Message: fmt.Sprintf("relayer ETH wallet %s: %s", c.ethAddr.Hex(), formatEther(bal))}
+		f := Finding{Key: "eth", Severity: OK, Message: fmt.Sprintf("relayer ETH wallet %s: %s", c.ethAddr.Hex(), formatEther(bal)),
+			Short: "ETH wallet " + formatEther(bal), ShortOrder: ShortWallet}
 		if bal.Cmp(c.minEth) < 0 {
 			f.Severity = WARN
 			f.Message = fmt.Sprintf("relayer ETH wallet %s balance %s is below %s", c.ethAddr.Hex(), formatEther(bal), formatEther(c.minEth))
@@ -97,7 +98,8 @@ func (c *walletBalance) Run(ctx context.Context) []Finding {
 		if err != nil {
 			return c.fail(fmt.Errorf("cosmos balance of %s: %w", addr, err))
 		}
-		f := Finding{Key: "cosmos", Severity: OK, Message: fmt.Sprintf("relayer Cosmos wallet %s: %s%s", addr, bal, c.minCosmos.Denom)}
+		f := Finding{Key: "cosmos", Severity: OK, Message: fmt.Sprintf("relayer Cosmos wallet %s: %s%s", addr, bal, c.minCosmos.Denom),
+			Short: "Cosmos wallet " + formatCoin(bal, c.minCosmos.Denom), ShortOrder: ShortWallet}
 		if bal.Cmp(c.minCosmos.Amount.BigInt()) < 0 {
 			f.Severity = WARN
 			f.Message = fmt.Sprintf("relayer Cosmos wallet %s balance %s%s is below %s", addr, bal, c.minCosmos.Denom, c.minCosmos)

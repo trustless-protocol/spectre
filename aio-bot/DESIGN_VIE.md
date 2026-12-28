@@ -175,7 +175,7 @@ Mọi tuỳ chọn mặc định đều bật. Tắt từng cái trong `alerts.j
 | `suppress_when_endpoint_down` | `true` | Khi `endpoint_down` đang báo cho một endpoint, các check cần endpoint đó không gửi gì |
 | `check_error_alert` | `true` | Báo WARN khi một check lỗi 5 vòng liên tiếp (nếu không thì đó là chỗ mù) |
 | `startup_message` | `true` | Lúc khởi động: các check đang bật, các check bị `skipped` |
-| `daily_summary` | `true` | Mỗi ngày một tin: cảnh báo đang bật, check bị `skipped`, thời gian tin cậy còn lại của hai client. Ngày nào không có tin này = bot đã chết |
+| `daily_summary` | `true` | Mỗi ngày một tin ngắn: mỗi cảnh báo đang bật hoặc check không chạy một dòng, các check bình thường gộp một dòng ✅, kèm thời gian tin cậy còn lại của hai client, số packet đang chờ và số dư hai ví relayer. Ngày nào không có tin này = bot đã chết |
 | `daily_summary_utc` | `"08:00"` | Giờ gửi tin tóm tắt (UTC) |
 
 - Mỗi cảnh báo được nhận diện bằng `check + Finding.Key`.
@@ -183,7 +183,7 @@ Mọi tuỳ chọn mặc định đều bật. Tắt từng cái trong `alerts.j
 - Finding có `Once = true` chỉ gửi một lần.
 - Trạng thái cảnh báo lưu trong state file. Khởi động lại không gửi lại mọi thứ.
 - Tiêu đề tin ghi tên hai chain mà hai light client theo dõi, ví dụ `cosmoshub-4 <-> Sepolia (11155111)`. Chưa đọc được thì ghi hai client ID. gRPC `relay_path` luôn là hai client ID.
-- Tin khởi động, tin tóm tắt hằng ngày và lệnh `status` có thêm dòng `Clients:`: mỗi client ID nằm trên chain nào.
+- Tin khởi động và lệnh `status` có thêm dòng `Clients:`: mỗi client ID nằm trên chain nào. `status` in dòng trạng thái của từng check; tin tóm tắt hằng ngày thì không.
 
 ## Ví dụ alerts.json
 

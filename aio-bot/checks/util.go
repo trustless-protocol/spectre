@@ -37,8 +37,9 @@ func utc(t time.Time) string {
 	return t.UTC().Format("2006-01-02 15:04:05 UTC")
 }
 
-// expiryFinding grades the time left before a client expires.
-func expiryFinding(key, what string, expiresAt, now time.Time, warn, crit time.Duration) Finding {
+// expiryFinding grades the time left before a client expires. label names
+// the client in the daily summary: "SpectreClient", "ETH client".
+func expiryFinding(key, what, label string, expiresAt, now time.Time, warn, crit time.Duration) Finding {
 	left := expiresAt.Sub(now)
 	msg := fmt.Sprintf("%s: %s of trust left (expires %s)", what, human(left), utc(expiresAt))
 	switch {
@@ -49,7 +50,7 @@ func expiryFinding(key, what string, expiresAt, now time.Time, warn, crit time.D
 	case left <= warn:
 		return Finding{Key: key, Severity: WARN, Message: msg}
 	default:
-		return Finding{Key: key, Severity: OK, Message: msg}
+		return Finding{Key: key, Severity: OK, Message: msg, Short: label + " trust " + human(left), ShortOrder: ShortTrust}
 	}
 }
 
@@ -77,6 +78,22 @@ func formatEther(wei *big.Int) string {
 		s = "0"
 	}
 	return s + " ETH"
+}
+
+// formatCoin prints a Cosmos balance in whole tokens when the base denom
+// names its unit by the usual prefix, u = 10^-6 (uatom) or a = 10^-18 (ario):
+// "1000 RIO", "12.5 ATOM". Any other denom prints as is: "42stake".
+func formatCoin(amount *big.Int, denom string) string {
+	if len(denom) < 3 || strings.ToLower(denom) != denom {
+		return amount.String() + denom
+	}
+	exp := map[byte]int64{'u': 6, 'a': 18}[denom[0]]
+	if exp == 0 {
+		return amount.String() + denom
+	}
+	r := new(big.Rat).SetFrac(amount, new(big.Int).Exp(big.NewInt(10), big.NewInt(exp), nil))
+	s := strings.TrimRight(strings.TrimRight(r.FloatString(6), "0"), ".")
+	return s + " " + strings.ToUpper(denom[1:])
 }
 
 // parseWei parses a non-negative integer wei amount; empty means unset.
